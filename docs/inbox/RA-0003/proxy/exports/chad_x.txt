@@ -1,0 +1,3 @@
+# chad_x: 5 imports, names and signatures UNKNOWN in this session.
+# Fill locally:  cargo run --release -p rtc-proxy-build -- gen --exe <path-to-image>
+default ret=zero

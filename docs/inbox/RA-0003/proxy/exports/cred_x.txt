@@ -1,0 +1,7 @@
+# cred_x: 1 import, name and signature UNKNOWN in this session.
+# Fill locally:  cargo run --release -p rtc-proxy-build -- gen --exe <path-to-image>
+#
+# Policy: this module only logs and returns a plain 0. It never fabricates credentials, tokens,
+# sign-in state or licence/entitlement answers. If the image cannot run without a real answer from
+# this module, that is a finding to report, not something the stub should fake.
+default ret=zero

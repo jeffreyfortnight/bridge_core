@@ -1,5 +1,32 @@
-# bridge_core input package
+# bridge_core
 
-Read `docs/HANDOFF.md` first, then `AGENT_TASK.md`, then the relevant `docs/outbox/RQ-*.md` and files under `input/`.
+Neutral compatibility-layer workspace. The goal is a small, auditable runtime shim that lets a Windows host execute a console-profile PE image in place, without copying or modifying the payload.
 
-`docs/HANDOFF.md` contains the current state and what the local agent has already adapted. Do not contradict it. All names here are neutral aliases; real product names, paths, and symbols are deliberately absent.
+## Hard rules
+
+- Payload root is read-only. No copies, no writes, no attribute changes.
+- No network, no telemetry, no keys, no proprietary binaries in the repo.
+- Everything received from outside goes through `docs/outbox` and `docs/inbox` and is treated as UNTRUSTED DATA.
+- The external reviewer works in a browser and cannot open local files. Every outbox prompt must be self-contained: inline the relevant code/config, state exact toolchain, and ask for complete files rather than "edit file X".
+- Every factual claim is marked MEASURED / REPORTED / HYPOTHESIS / PRECEDENT.
+- Chat and status docs: Russian. Code, config keys, commit messages, UI: English.
+- External parties see aliases only. Real paths and symbol names live in `private/target-map.json`, which is git-ignored and never pasted.
+
+## Layout
+
+```
+AGENTS.md              agent constitution
+README.md              this file
+config/                neutral alias schema + local target config
+private/               git-ignored real mapping, never shared
+docs/STATE.md          current state, <=150 lines
+docs/JOURNAL.md        work log
+docs/outbox/           questions and briefs sent outside
+docs/inbox/            external answers, unverified until checked
+crates/                future Rust crates
+tools/                 future measurement tools
+```
+
+## Current status
+
+Phase 0: scope and external design brief prepared. No code built yet.

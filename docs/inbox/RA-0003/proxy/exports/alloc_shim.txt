@@ -1,0 +1,22 @@
+# alloc_shim: typed wrappers (crates/rtc-proxy/src/typed_alloc.rs).
+#
+# Line grammar:  <symbol-as-imported> [@ordinal] [typed=<key>] [ret=<policy>] [fwd=<dll>!<fn>]   # comment
+#   LEFT column  = symbol name as the image imports it. Here: the neutral aliases from layer.toml.
+#                  If the real names differ locally, edit ONLY the left column (verify with `check`).
+#   typed=<key>  = which Rust implementation is bound. The 12 keys are fixed by typed_alloc.rs.
+#   ret=<policy> = fallback value for "not implemented" wrappers (UNKNOWN, see README, table in section 2).
+#                  zero | true | arg0 | hr_notimpl | hr_fail | 0x<hex> | <decimal>
+# Line order = slot index inside the proxy (independent from the layer's own slot numbers).
+
+alloc                       typed=alloc
+alloc_default               typed=alloc_default
+free                        typed=free
+free_default                typed=free_default
+virtual_alloc               typed=virtual_alloc
+alloc_physical_pages        typed=alloc_physical_pages        ret=zero
+free_physical_pages         typed=free_physical_pages         ret=zero
+map_physical_pages          typed=map_physical_pages          ret=zero
+map_physical_pages_scatter  typed=map_physical_pages_scatter  ret=zero
+transfer_memory             typed=transfer_memory             ret=zero
+get_ws_stats                typed=get_ws_stats                ret=zero
+is_tools_mem_available      typed=is_tools_mem_available      ret=zero

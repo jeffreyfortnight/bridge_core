@@ -1,0 +1,11 @@
+[package]
+name = "rtc-proxy-build"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "rtc-proxy-build"
+path = "src/main.rs"
+
+[dependencies]

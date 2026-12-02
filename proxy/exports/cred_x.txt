@@ -1,0 +1,19 @@
+# cred_x: 1 import — DStorageGetFactory. Signature now MEASURED (P-0007, P-0008).
+#
+# Policy: this module never fabricates credentials, tokens, sign-in state or
+# licence/entitlement answers. A storage factory is not a credential, but it is still an
+# object we cannot honestly provide yet — so it is opt-in and default OFF.
+#
+# MEASURED (run pid 29236): the image calls
+#   HRESULT DStorageGetFactory(const GUID* iid, void** out)
+# with out = IMG+0x78f5e78 (.data BSS) and iid = IDStorageFactoryX2
+# {62959D11-D45F-4884-A0A3-F7862EA243AE}. It then does `test rcx,rcx; je int3` on the
+# out-pointer and does not branch on the HRESULT (A/B: 0x0 and 0x80004001 give the same fault).
+#
+# Default (no env): E_NOTIMPL, out untouched — honest, identical to the P-0007 stub.
+# RTC_CRED_FACTORY=object: S_OK + a DIAG-ONLY object; every method logs its offset and args.
+#   It is not a storage factory: queue/file/status-array creation returns E_NOTIMPL.
+#
+# Rollback: remove `typed=`, rebuild. Or set RTC_CRED_FACTORY=off at runtime.
+default ret=hr_notimpl
+DStorageGetFactory typed=rtc_typed_dstorage_get_factory

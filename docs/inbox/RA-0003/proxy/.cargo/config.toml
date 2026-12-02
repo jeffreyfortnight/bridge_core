@@ -1,0 +1,8 @@
+[net]
+offline = true
+
+# Static CRT: the proxies must not depend on vcruntime140.dll / VC redist, otherwise the
+# proxies themselves can reproduce 0xC0000135 (HYPOTHESIS: harmless if redist is present,
+# but zero cost to remove the variable).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

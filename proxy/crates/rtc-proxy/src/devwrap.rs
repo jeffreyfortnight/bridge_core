@@ -1,0 +1,624 @@
+//! devwrap.rs - ID3D12Device wrapper behind the Xbox device interface.
+//!
+//! Wrapper object layout (fixed, do not reorder):
+//!   +0  vtbl  : *const usize   (our 160-slot table)
+//!   +8  real  : *mut c_void    (real PC ID3D12Device)
+//!   +16 refs  : u32
+//!
+//! Calling-convention facts this file relies on:
+//!   * IMG calls struct-returning slots as   rcx = &ret, rdx = this, r8.., r9..   (MEASURED at slot 26)
+//!   * MOD (PC d3d12.dll) expects            rcx = this, rdx = &ret, r8.., r9..   (REPORTED)
+//!   * every other slot: this in rcx (HYPOTHESIS; the log prints raw rcx/rdx so it can be checked)
+
+#![allow(non_snake_case, non_upper_case_globals, dead_code)]
+#![allow(unsafe_op_in_unsafe_fn)]
+
+use core::ffi::c_void;
+use core::ptr::null_mut;
+use std::sync::Once;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+
+// ---------------------------------------------------------------- constants
+
+const S_OK: i32 = 0;
+const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
+const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
+const E_POINTER: i32 = 0x8000_4003u32 as i32;
+const E_FAIL: i32 = 0x8000_4005u32 as i32;
+
+const SLOT_COUNT: usize = 160; // REPORTED (third-party layer)
+const PC_SLOTS: usize = 44; // 0..=43 exist on a PC ID3D12Device
+const HI_N: usize = SLOT_COUNT - PC_SLOTS; // 116
+const FEATURE_LEVEL_12_0: u32 = 0xC000;
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+
+/// Slots whose return value goes through a hidden pointer (> 8 bytes).
+/// 25 GetResourceAllocationInfo (16 B), 26 GetCustomHeapProperties (20 B).
+/// 43 GetAdapterLuid returns an 8-byte LUID in RAX, so it is NOT here.
+const SRET_SLOTS: [usize; 2] = [25, 26];
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Guid {
+    pub d1: u32,
+    pub d2: u16,
+    pub d3: u16,
+    pub d4: [u8; 8],
+}
+
+const IID_UNKNOWN: Guid = Guid { d1: 0, d2: 0, d3: 0, d4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46] };
+// PC ID3D12Device (REPORTED, from memory)
+const IID_PC_DEV: Guid = Guid {
+    d1: 0x1898_19f1,
+    d2: 0x1db6,
+    d3: 0x4b57,
+    d4: [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7],
+};
+// The IID the image passes to the create call (MEASURED in RQ-0007)
+const IID_XBOX_DEV: Guid = Guid {
+    d1: 0x5405_c344,
+    d2: 0xd457,
+    d3: 0x444e,
+    d4: [0xb4, 0xdd, 0x23, 0x66, 0xe4, 0x5a, 0xee, 0x39],
+};
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct HeapProps {
+    ty: u32,
+    cpu_page: u32,
+    pool: u32,
+    creation_node_mask: u32,
+    visible_node_mask: u32,
+}
+const _: () = assert!(core::mem::size_of::<HeapProps>() == 20);
+const SENTINEL: HeapProps = HeapProps {
+    ty: 0xAAAA_AAAA,
+    cpu_page: 0xAAAA_AAAA,
+    pool: 0xAAAA_AAAA,
+    creation_node_mask: 0xAAAA_AAAA,
+    visible_node_mask: 0xAAAA_AAAA,
+};
+
+const NAMES: [&str; PC_SLOTS] = [
+    "QueryInterface", "AddRef", "Release", "GetPrivateData", "SetPrivateData",
+    "SetPrivateDataInterface", "SetName", "GetNodeCount", "CreateCommandQueue",
+    "CreateCommandAllocator", "CreateGraphicsPipelineState", "CreateComputePipelineState",
+    "CreateCommandList", "CheckFeatureSupport", "CreateDescriptorHeap",
+    "GetDescriptorHandleIncrementSize", "CreateRootSignature", "CreateConstantBufferView",
+    "CreateShaderResourceView", "CreateUnorderedAccessView", "CreateRenderTargetView",
+    "CreateDepthStencilView", "CreateSampler", "CopyDescriptors", "CopyDescriptorsSimple",
+    "GetResourceAllocationInfo", "GetCustomHeapProperties", "CreateCommittedResource",
+    "CreateHeap", "CreatePlacedResource", "CreateReservedResource", "CreateSharedHandle",
+    "OpenSharedHandle", "OpenSharedHandleByName", "MakeResident", "Evict", "CreateFence",
+    "GetDeviceRemovedReason", "GetCopyableFootprints", "CreateQueryHeap",
+    "SetStablePowerState", "CreateCommandSignature", "GetResourceTiling", "GetAdapterLuid",
+];
+
+// ---------------------------------------------------------------- win32
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+    fn OutputDebugStringA(s: *const u8);
+    fn IsBadReadPtr(p: *const c_void, n: usize) -> i32;
+}
+
+// ---------------------------------------------------------------- logging
+
+static LOGGER: AtomicUsize = AtomicUsize::new(0);
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+static NIMPL_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Route devwrap logging into your existing logger: `devwrap::set_logger(my_log)`.
+pub fn set_logger(f: fn(&str)) {
+    LOGGER.store(f as usize, Relaxed);
+}
+
+fn emit(s: &str) {
+    let h = LOGGER.load(Relaxed);
+    if h != 0 {
+        let f: fn(&str) = unsafe { core::mem::transmute(h) };
+        f(s);
+    }
+    let mut b = String::with_capacity(s.len() + 16);
+    b.push_str("[devwrap] ");
+    b.push_str(s);
+    b.push('\n');
+    b.push('\0');
+    unsafe { OutputDebugStringA(b.as_ptr()) };
+}
+
+macro_rules! dlog {
+    ($($a:tt)*) => { emit(&format!($($a)*)) };
+}
+
+fn fmt_guid(g: &Guid) -> String {
+    format!(
+        "{{{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}}}",
+        g.d1, g.d2, g.d3, g.d4[0], g.d4[1], g.d4[2], g.d4[3], g.d4[4], g.d4[5], g.d4[6], g.d4[7]
+    )
+}
+
+unsafe fn guid_at(p: usize) -> Option<String> {
+    if p == 0 || IsBadReadPtr(p as *const c_void, 16) != 0 {
+        return None;
+    }
+    Some(fmt_guid(&*(p as *const Guid)))
+}
+
+/// Index (0 = this) of the REFIID argument for the slots where we want it decoded.
+fn riid_index(slot: usize) -> Option<usize> {
+    match slot {
+        8 | 9 | 14 => Some(2), // (this, x, riid, ppv)
+        36 => Some(3),         // CreateFence(this, value, flags, riid, ppv)
+        _ => None,
+    }
+}
+
+// Called from the naked forwarders. Win64: slot=rcx, a0=rdx, a1=r8, a2=r9, a3=[rsp+0x20].
+// a0..a3 are the ORIGINAL rcx, rdx, r8, r9 of the intercepted call.
+extern "system" fn log_call(slot: u32, a0: usize, a1: usize, a2: usize, a3: usize) {
+    let s = slot as usize;
+    let n = CALLS.fetch_add(1, Relaxed) + 1;
+    let name = NAMES.get(s).copied().unwrap_or("?");
+    let w = WRAPPER.load(Relaxed);
+    if SRET_SLOTS.contains(&s) {
+        dlog!(
+            "DEV slot={:#x} off={:#x} {} (#{}) SRET rcx={:#x} rdx={:#x} r8={:#x} r9={:#x} | rcx_is_wrapper={} rdx_is_wrapper={}",
+            s, s * 8, name, n, a0, a1, a2, a3, a0 == w, a1 == w
+        );
+    } else {
+        dlog!(
+            "DEV slot={:#x} off={:#x} {} (#{}) rcx={:#x} rdx={:#x} r8={:#x} r9={:#x} | rcx_is_wrapper={}",
+            s, s * 8, name, n, a0, a1, a2, a3, a0 == w
+        );
+        if let Some(i) = riid_index(s) {
+            let p = [a0, a1, a2, a3][i];
+            if let Some(g) = unsafe { guid_at(p) } {
+                dlog!("DEV slot={:#x} riid={}", s, g);
+            }
+        }
+    }
+}
+
+extern "system" fn log_nimpl(slot: u32) {
+    let n = NIMPL_CALLS.fetch_add(1, Relaxed) + 1;
+    dlog!(
+        "DEV slot={:#x} off={:#x} (#{}) NOT IMPLEMENTED (Xbox-only slot?) -> E_NOTIMPL",
+        slot, slot as usize * 8, n
+    );
+}
+
+// ---------------------------------------------------------------- naked forwarders
+//
+// Per-slot stub:   mov r11d, SLOT ; jmp COMMON
+// COMMON saves rcx rdx r8 r9 r11 xmm0-3, calls log_call, restores, then tail-jumps
+// into the real vtable slot [rax + r11*8]. Stack arguments are untouched because
+// the frame is removed before the jump.
+//
+// Frame: 0xA8 bytes = 8 (mod 16), so rsp is 16-aligned at the call.
+//   [rsp+0x00..0x20) shadow space      [rsp+0x20) 5th arg of log_call
+//   [rsp+0x30] rcx  [0x38] rdx  [0x40] r8  [0x48] r9  [0x50] r11
+//   [rsp+0x60] xmm0 [0x70] xmm1 [0x80] xmm2 [0x90] xmm3
+
+macro_rules! fwd_common {
+    ($name:ident; $($tail:literal),+) => {
+        #[unsafe(naked)]
+        unsafe extern "system" fn $name() {
+            core::arch::naked_asm!(
+                "sub rsp, 0xA8",
+                "mov [rsp+0x30], rcx",
+                "mov [rsp+0x38], rdx",
+                "mov [rsp+0x40], r8",
+                "mov [rsp+0x48], r9",
+                "mov [rsp+0x50], r11",
+                "movups [rsp+0x60], xmm0",
+                "movups [rsp+0x70], xmm1",
+                "movups [rsp+0x80], xmm2",
+                "movups [rsp+0x90], xmm3",
+                "mov ecx, r11d",
+                "mov rdx, [rsp+0x30]",
+                "mov r8,  [rsp+0x38]",
+                "mov r9,  [rsp+0x40]",
+                "mov rax, [rsp+0x48]",
+                "mov [rsp+0x20], rax",
+                "call {log}",
+                "mov rcx, [rsp+0x30]",
+                "mov rdx, [rsp+0x38]",
+                "mov r8,  [rsp+0x40]",
+                "mov r9,  [rsp+0x48]",
+                "mov r11, [rsp+0x50]",
+                "movups xmm0, [rsp+0x60]",
+                "movups xmm1, [rsp+0x70]",
+                "movups xmm2, [rsp+0x80]",
+                "movups xmm3, [rsp+0x90]",
+                "add rsp, 0xA8",
+                $($tail),+,
+                log = sym log_call,
+            );
+        }
+    };
+}
+
+// Normal COM call: this in rcx. Replace this with the real device, jump into its vtable.
+fwd_common!(
+    fwd_this_rcx;
+    "mov rcx, [rcx + 8]",
+    "mov rax, [rcx]",
+    "jmp qword ptr [rax + r11*8]"
+);
+
+// IMG struct-return call: rcx = &ret, rdx = wrapper. Convert to the PC order:
+// rcx = real, rdx = &ret.
+fwd_common!(
+    fwd_sret;
+    "mov rax, [rdx + 8]",
+    "mov rdx, rcx",
+    "mov rcx, rax",
+    "mov rax, [rax]",
+    "jmp qword ptr [rax + r11*8]"
+);
+
+// Slots >= 44: log and return E_NOTIMPL (no forwarding: PC vtable has nothing there).
+#[unsafe(naked)]
+unsafe extern "system" fn nimpl_common() {
+    core::arch::naked_asm!(
+        "sub rsp, 0x28",
+        "mov ecx, r11d",
+        "call {log}",
+        "mov eax, 0x80004001",
+        "add rsp, 0x28",
+        "ret",
+        log = sym log_nimpl,
+    );
+}
+
+type Stub = unsafe extern "system" fn();
+
+macro_rules! stub_array {
+    ($common:ident; $($n:literal)*) => {
+        [ $( {
+            #[unsafe(naked)]
+            unsafe extern "system" fn s() {
+                core::arch::naked_asm!(
+                    "mov r11d, {n}",
+                    "jmp {c}",
+                    n = const $n,
+                    c = sym $common,
+                )
+            }
+            s as Stub
+        } ),* ]
+    };
+}
+
+static STUB_LO: [Stub; PC_SLOTS] = stub_array!(fwd_this_rcx;
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43);
+
+static STUB_SRET: [Stub; 2] = stub_array!(fwd_sret; 25 26);
+
+static STUB_HI: [Stub; HI_N] = stub_array!(nimpl_common;
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+    64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83
+    84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103
+    104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119
+    120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
+    136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
+    152 153 154 155 156 157 158 159);
+
+// ---------------------------------------------------------------- wrapper object
+
+#[repr(C)]
+struct DevWrap {
+    vtbl: *const usize, // +0
+    real: *mut c_void,  // +8
+    refs: AtomicU32,    // +16
+    freed: AtomicU32,   // +20
+}
+
+static VTBL: [AtomicUsize; SLOT_COUNT] = [const { AtomicUsize::new(0) }; SLOT_COUNT];
+static VTBL_ONCE: Once = Once::new();
+static WRAPPER: AtomicUsize = AtomicUsize::new(0);
+
+fn vtbl_ptr() -> *const usize {
+    VTBL.as_ptr() as *const usize
+}
+
+fn ensure_vtbl() {
+    VTBL_ONCE.call_once(|| {
+        for i in 0..SLOT_COUNT {
+            let p: usize = match i {
+                0 => w_query_interface as usize,
+                1 => w_add_ref as usize,
+                2 => w_release as usize,
+                25 => STUB_SRET[0] as usize,
+                26 => STUB_SRET[1] as usize,
+                i if i < PC_SLOTS => STUB_LO[i] as usize,
+                i => STUB_HI[i - PC_SLOTS] as usize,
+            };
+            VTBL[i].store(p, Relaxed);
+        }
+    });
+}
+
+/// Replace one slot with your own translating function (call after or before
+/// create; it is safe either way). Non-struct slots: PC order, this = wrapper in rcx.
+/// Slots 25/26: IMG order (rcx = &ret, rdx = this).
+pub fn set_override(slot: usize, f: usize) {
+    ensure_vtbl();
+    if slot < SLOT_COUNT {
+        VTBL[slot].store(f, Relaxed);
+    }
+}
+
+pub fn last_wrapper() -> usize {
+    WRAPPER.load(Relaxed)
+}
+
+unsafe extern "system" fn w_query_interface(
+    this: *mut c_void,
+    riid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    if riid.is_null() {
+        return E_POINTER;
+    }
+    let g = *riid;
+    if g == IID_UNKNOWN || g == IID_PC_DEV || g == IID_XBOX_DEV {
+        w_add_ref(this);
+        *out = this;
+        dlog!("DEV QueryInterface iid={} -> wrapper", fmt_guid(&g));
+        S_OK
+    } else {
+        // Do not hand out the raw PC interface: it would bypass the wrapper.
+        dlog!("DEV QueryInterface iid={} -> E_NOINTERFACE", fmt_guid(&g));
+        E_NOINTERFACE
+    }
+}
+
+unsafe extern "system" fn w_add_ref(this: *mut c_void) -> u32 {
+    (*(this as *const DevWrap)).refs.fetch_add(1, Relaxed) + 1
+}
+
+unsafe extern "system" fn w_release(this: *mut c_void) -> u32 {
+    let w = &*(this as *const DevWrap);
+    let prev = w.refs.fetch_sub(1, Relaxed);
+    if prev == 0 {
+        w.refs.store(0, Relaxed);
+        return 0;
+    }
+    let now = prev - 1;
+    if now == 0 && w.freed.swap(1, Relaxed) == 0 {
+        // Release the real device once. The wrapper memory is leaked on purpose
+        // (a stale pointer inside the image must not become a use-after-free).
+        let vt = *(w.real as *const *const usize);
+        let rel: unsafe extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*vt.add(2));
+        rel(w.real);
+    }
+    now
+}
+
+// ---------------------------------------------------------------- creation
+
+type CreateFn = unsafe extern "system" fn(*mut c_void, u32, *const Guid, *mut *mut c_void) -> i32;
+
+static REAL_CREATE: AtomicUsize = AtomicUsize::new(0);
+
+unsafe fn real_create() -> Option<CreateFn> {
+    let c = REAL_CREATE.load(Relaxed);
+    if c != 0 {
+        return Some(core::mem::transmute(c));
+    }
+    // d3d12.dll from System32 only
+    let name: Vec<u16> = "d3d12.dll\0".encode_utf16().collect();
+    let h = LoadLibraryExW(name.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if h.is_null() {
+        dlog!("LoadLibraryExW(d3d12.dll, SYSTEM32) failed");
+        return None;
+    }
+    let p = GetProcAddress(h, b"D3D12CreateDevice\0".as_ptr());
+    if p.is_null() {
+        dlog!("GetProcAddress(D3D12CreateDevice) failed");
+        return None;
+    }
+    REAL_CREATE.store(p as usize, Relaxed);
+    Some(core::mem::transmute(p))
+}
+
+/// Body of the create export. Signature as the image calls it:
+/// (adapter = null, params, iid, out).
+pub unsafe extern "system" fn d3d12_xbox_create_device(
+    adapter: *mut c_void,
+    params: *const c_void,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    ensure_vtbl();
+    install_overrides();
+    dlog!(
+        "D3D12XboxCreateDevice adapter={:p} params={:p} iid={} out={:p}",
+        adapter,
+        params,
+        if iid.is_null() { "null".to_string() } else { fmt_guid(&*iid) },
+        out
+    );
+    if out.is_null() || iid.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+
+    let g = *iid;
+    if !(g == IID_XBOX_DEV || g == IID_PC_DEV || g == IID_UNKNOWN) {
+        dlog!("create: unexpected iid -> E_NOINTERFACE");
+        return E_NOINTERFACE;
+    }
+
+    let Some(create) = real_create() else { return E_FAIL };
+
+    // `adapter` is an Xbox-side value, so we always ask the PC runtime for its default adapter.
+    let mut real: *mut c_void = null_mut();
+    let hr = create(null_mut(), FEATURE_LEVEL_12_0, &IID_PC_DEV, &mut real);
+    dlog!("REAL D3D12CreateDevice level={:#x} dev={:p} -> {:#x}", FEATURE_LEVEL_12_0, real, hr as u32);
+    if hr < 0 || real.is_null() {
+        return if hr < 0 { hr } else { E_FAIL };
+    }
+
+    let w = Box::into_raw(Box::new(DevWrap {
+        vtbl: vtbl_ptr(),
+        real,
+        refs: AtomicU32::new(1),
+        freed: AtomicU32::new(0),
+    }));
+    WRAPPER.store(w as usize, Relaxed);
+    dlog!("wrapper={:p} real={:p} vtbl={:p} (160 slots)", w, real, vtbl_ptr());
+
+    self_test(w);
+
+    *out = w as *mut c_void;
+    S_OK
+}
+
+/// Slot 26 through the wrapper with the IMG order must give the same 20 bytes as
+/// the real device called with the PC order. No image needed.
+unsafe fn self_test(w: *mut DevWrap) {
+    let real = (*w).real;
+    let rvt = *(real as *const *const usize);
+
+    type PcFn = unsafe extern "system" fn(*mut c_void, *mut HeapProps, u32, u32) -> *mut HeapProps;
+    type ImgFn = unsafe extern "system" fn(*mut HeapProps, *mut c_void, u32, u32) -> *mut HeapProps;
+
+    for heap_type in 1..=3u32 {
+        let pc: PcFn = core::mem::transmute(*rvt.add(26));
+        let mut a = SENTINEL;
+        let ra = pc(real, &mut a, 1, heap_type);
+
+        let img: ImgFn = core::mem::transmute(*(*w).vtbl.add(26));
+        let mut b = SENTINEL;
+        let rb = img(&mut b, w as *mut c_void, 1, heap_type);
+
+        let ok = a == b && a != SENTINEL && ra == &mut a as *mut _ && rb == &mut b as *mut _;
+        dlog!(
+            "SELFTEST GetCustomHeapProperties(1,{}) pc={:?} via_wrapper={:?} -> {}",
+            heap_type, a, b, if ok { "OK" } else { "MISMATCH" }
+        );
+    }
+}
+
+// ---------------------------------------------------------------- Xbox-only slots we can serve
+//
+// MEASURED (run pid 30100): after the device is created the image calls
+//   0xd0 GetCustomHeapProperties x3, 0x40 CreateCommandQueue, 0x120 CreateFence,
+// then 0x180 — the first slot past the PC interface.
+// REPORTED (third-party layer): 0x180 is `CreateCommandQueueX`. Its description is the
+// console layout {kind, engine_or_pipe, queue, flags}; the PC runtime wants
+// {Type, Priority, Flags, NodeMask}. Only `kind` and `flags` carry over, priority is 0 and
+// there is one node. The interface id is substituted with the PC queue id, because the image
+// passes an Xbox one and the PC runtime would answer E_NOINTERFACE.
+
+const IID_PC_QUEUE: Guid = Guid {
+    d1: 0x0ec8_70a6,
+    d2: 0x5d7e,
+    d3: 0x4c22,
+    d4: [0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed],
+};
+
+#[repr(C)]
+struct QueueDescPc {
+    ty: u32,
+    priority: i32,
+    flags: u32,
+    node_mask: u32,
+}
+
+type CreateQueueFn =
+    unsafe extern "system" fn(*mut c_void, *const QueueDescPc, *const Guid, *mut *mut c_void) -> i32;
+
+/// `CreateCommandQueueX(this, desc_x, riid, out)` — `this` is the wrapper (MEASURED: the image
+/// uses the normal order for non-struct slots).
+unsafe extern "system" fn create_queue_x(
+    this: *mut c_void,
+    desc: *const u32,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    if desc.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    let d = unsafe { core::slice::from_raw_parts(desc, 4) };
+    let pc = QueueDescPc { ty: d[0], priority: 0, flags: d[3], node_mask: 1 };
+    let asked = if iid.is_null() { "null".to_string() } else { fmt_guid(&unsafe { *iid }) };
+    let w = unsafe { &*(this as *const DevWrap) };
+    let vt = unsafe { *(w.real as *const *const usize) };
+    let f: CreateQueueFn = unsafe { core::mem::transmute(*vt.add(8)) };
+    let hr = unsafe { f(w.real, &pc, &IID_PC_QUEUE, out) };
+    dlog!(
+        "DEV CreateCommandQueueX xbox_desc=[{},{},{},{}] asked={} -> pc_desc={{ty={},prio=0,flags={},node=1}} hr={:#x} out={:p}",
+        d[0], d[1], d[2], d[3], asked, pc.ty, pc.flags, hr as u32, unsafe { *out }
+    );
+    hr
+}
+
+/// Registers the slots that are ours rather than a forward. Called once per create.
+pub fn install_overrides() {
+    set_override(48, create_queue_x as usize);
+    set_override(73, create_list_x as usize);
+}
+
+// 0x248 `CreateCommandListX(this, desc, allocator, pipeline, riid, out)`.
+// REPORTED (third-party layer): the Xbox description carries a `kind` in its first field and
+// replaces the PC `(nodeMask, type)` pair with it; allocator and initial pipeline follow.
+// PC slot 12 is `CreateCommandList(nodeMask, type, allocator, pInitialState, riid, out)`.
+
+const IID_PC_LIST: Guid = Guid {
+    d1: 0x5b16_0d0f,
+    d2: 0xac1b,
+    d3: 0x4185,
+    d4: [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55],
+};
+
+type CreateListFn = unsafe extern "system" fn(
+    *mut c_void,   // this (real device)
+    u32,           // nodeMask
+    u32,           // type
+    *mut c_void,   // allocator
+    *mut c_void,   // initial pipeline state
+    *const Guid,   // riid
+    *mut *mut c_void,
+) -> i32;
+
+unsafe extern "system" fn create_list_x(
+    this: *mut c_void,
+    desc: *const u32,
+    allocator: *mut c_void,
+    pipeline: *mut c_void,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    if desc.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    let kind = unsafe { *desc };
+    let asked = if iid.is_null() { "null".to_string() } else { fmt_guid(&unsafe { *iid }) };
+    let w = unsafe { &*(this as *const DevWrap) };
+    let vt = unsafe { *(w.real as *const *const usize) };
+    let f: CreateListFn = unsafe { core::mem::transmute(*vt.add(12)) };
+    let hr = unsafe { f(w.real, 1, kind, allocator, pipeline, &IID_PC_LIST, out) };
+    dlog!(
+        "DEV CreateCommandListX desc_kind={} allocator={:p} pipeline={:p} asked={} -> pc=(node=1,type={}) hr={:#x} out={:p}",
+        kind, allocator, pipeline, asked, kind, hr as u32, unsafe { *out }
+    );
+    hr
+}
+
+pub fn install_overrides_more() {
+    set_override(73, create_list_x as usize);
+}

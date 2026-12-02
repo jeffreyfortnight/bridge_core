@@ -1,0 +1,81 @@
+
+
+  
+  
+  
+  Compatibility Layer v0 | Files
+  
+  
+
+  
+    
+      
+        runtime compatibility / v0
+
+        MEASURED / HYPOTHESIS / PRECEDENT / UNKNOWN
+      
+
+      
+        
+          Исправленные файлы
+
+          Три блокирующие проблемы, bootstrap вне loader lock и отдельные Rust manifests. Исходники можно просматривать, копировать и скачивать.
+
+        
+
+        9 файлов
+
+      
+
+    
+
+    
+      
+        output/v0
+
+        
+
+        Загрузчик вызывает bootstrap после возврата LoadLibraryW. Первый реальный hook также вызывает идемпотентный initializer после фиксации sample.
+
+      
+
+      
+        
+          
+            file source
+
+            README.md
+
+          
+
+          
+            Копировать
+            Скачать
+          
+
+        
+
+        
+          
+            Ожидание файла
+            UTF-8
+          
+
+          Загрузка...
+
+        
+
+        
+
+      
+
+    
+
+    
+      Локальный просмотрщик читает файлы из output/v0. Для загрузки через браузер откройте index.html через локальный HTTP-сервер.
+
+    
+  
+
+  
+

@@ -1,0 +1,11 @@
+[package]
+name = "rtc-launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rtc-launcher"
+path = "src/main.rs"
+
+[dependencies]

@@ -1,0 +1,16 @@
+# LOCAL ONLY - left column resolved to real imports from the image
+# typed wrappers (crates/rtc-proxy/src/typed_alloc.rs).
+
+XMemAlloc                       typed=alloc
+XMemAllocDefault                typed=alloc_default
+XMemFree                        typed=free
+XMemFreeDefault                 typed=free_default
+XMemVirtualAlloc                typed=rtc_typed_xmem_virtual_alloc
+XMemAllocatePhysicalPages       typed=rtc_typed_xmem_allocate_physical_pages
+XMemFreePhysicalPages           typed=free_physical_pages         ret=zero
+XMemMapPhysicalPages            typed=rtc_typed_xmem_map_physical_pages
+XMemMapPhysicalPagesScatter     typed=rtc_typed_xmem_map_physical_pages_scatter
+XMemTransferMemory              typed=rtc_typed_xmem_transfer_memory
+XMemGetWorkingSetStatistics     typed=get_ws_stats                ret=zero
+XMemIsToolsMemAvailable         typed=is_tools_mem_available      ret=zero
+XMemVirtualQuery                ret=zero

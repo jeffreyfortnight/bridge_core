@@ -1,0 +1,496 @@
+//! diag_veh.rs — наблюдающая диагностика исключений.   (RQ-0005, ревизия поверх RA-0004)
+//!
+//! Поведение образа НЕ меняется: VEH всегда возвращает EXCEPTION_CONTINUE_SEARCH (0); UEF (опционально) —
+//! тоже 0 и цепочка к предыдущему фильтру. Имена модулей образа и пути НЕ пишутся: только
+//! `IMG+rva`, `PROXY+rva`, `NTDLL/KERNELBASE/KERNEL32+rva`, `MOD@base+rva`.
+//!
+//! Что изменено по сравнению с RA-0004 (все строки старого формата сохранены как префикс):
+//!   * Лимит «32 записи на весь процесс» заменён на дедупликацию по (code, хэш стека): первые 2 раза пишется полностью
+//!     (для фатальных кодов — 8), дальше только строка `VEH repeat ... count=` на 10/100/1000...
+//!     Причина: в RA-0004 поток 0xE0000001 мог исчерпать лимит и съесть финальный 0x80000003.
+//!   * Теги системных модулей (ранее `MOD@0x7ff9...`): можно сразу видеть, что RaiseException — в KERNELBASE.
+//!   * Для фатальных кодов (0x80000003, 0x80000004, 0xC*) дополнительно: регистры, [rsp], 128 байт кода вокруг адреса,
+//!     LEDGER последних typed-вызовов, сводка по ключам.
+//!   * UEF-наблюдатель: строка `UEF reached` означает «ни один frame-handler образа это исключение НЕ обработал».
+//!     Отсутствие этой строки после фатального VEH-кода означает «кто-то в процессе его проглотил».
+//!
+//! HYPOTHESIS-ограничение (как в RA-0004): обработчик использует format!/аллокации; при повреждённой куче строка может
+//! не записаться. Это диагностика, не продакшен-путь. Отключение: RTC_DIAG_VEH=0.
+//! Устанавливается лениво из ensure_init() (первый typed-вызов), НЕ из DllMain.
+
+// ---------------------------------------------------------------- чистая логика (тестируется на любом хосте)
+
+/// Имена битов ExceptionFlags. PRECEDENT (winnt.h / ntxcapi.h; на этом образе не проверялось).
+pub fn exception_flag_names(f: u32) -> String {
+    const TABLE: [(u32, &str); 8] = [
+        (0x01, "NONCONTINUABLE"),
+        (0x02, "UNWINDING"),
+        (0x04, "EXIT_UNWIND"),
+        (0x08, "STACK_INVALID"),
+        (0x10, "NESTED_CALL"),
+        (0x20, "TARGET_UNWIND"),
+        (0x40, "COLLIDED_UNWIND"),
+        (0x80, "SOFTWARE_ORIGINATE"),
+    ];
+    let mut v: Vec<String> = TABLE.iter().filter(|(b, _)| f & b != 0).map(|(_, n)| n.to_string()).collect();
+    let rest = f & !0xFF;
+    if rest != 0 {
+        v.push(format!("UNKNOWN_BITS={rest:#x}"));
+    }
+    if v.is_empty() {
+        "-".into()
+    } else {
+        v.join("|")
+    }
+}
+
+/// Классификация кода исключения. Только то, что известно из публичных заголовков (PRECEDENT).
+pub fn exception_class(code: u32) -> &'static str {
+    match code {
+        0x8000_0003 => "BREAKPOINT(int3; ExceptionAddress = адрес int3, PRECEDENT)",
+        0x8000_0004 => "SINGLE_STEP",
+        0xC000_0005 => "ACCESS_VIOLATION",
+        0xC000_001D => "ILLEGAL_INSTRUCTION",
+        0xC000_0094 => "INT_DIVIDE_BY_ZERO",
+        0xC000_00FD => "STACK_OVERFLOW",
+        0xC000_0409 => "FAIL_FAST(__fastfail)",
+        0xE06D_7363 => "MSVC_CPP_THROW",
+        _ if code & 0x2000_0000 != 0 => "APP-DEFINED(customer bit 29 set; смысл UNKNOWN)",
+        _ => "UNCLASSIFIED",
+    }
+}
+
+/// «Похоже на фатальное»: breakpoint/single-step и все коды с severity=error (0xC...).
+pub fn is_fatalish(code: u32) -> bool {
+    matches!(code, 0x8000_0003 | 0x8000_0004) || (code >> 28) == 0xC
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Full,
+    Repeat,
+    Skip,
+}
+
+fn is_power_of_ten(mut n: u32) -> bool {
+    if n == 0 {
+        return false;
+    }
+    while n % 10 == 0 {
+        n /= 10;
+    }
+    n == 1
+}
+
+pub fn level_for(code: u32, count: u32) -> Level {
+    let limit = if is_fatalish(code) { 8 } else { 2 };
+    if count <= limit {
+        Level::Full
+    } else if is_power_of_ten(count) {
+        Level::Repeat
+    } else {
+        Level::Skip
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct KeyEntry {
+    pub code: u32,
+    pub hash: u32,
+    pub addr: usize,
+    pub count: u32,
+}
+
+#[derive(Debug)]
+pub struct KeyTable {
+    pub entries: Vec<KeyEntry>,
+    pub dropped: u32,
+}
+
+const MAX_KEYS: usize = 256;
+
+impl KeyTable {
+    pub const fn new() -> Self {
+        KeyTable { entries: Vec::new(), dropped: 0 }
+    }
+    /// Some(count) — номер попадания по ключу (1 = первое). None — таблица заполнена.
+    pub fn hit(&mut self, code: u32, hash: u32, addr: usize) -> Option<u32> {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.code == code && e.hash == hash) {
+            e.count = e.count.saturating_add(1);
+            return Some(e.count);
+        }
+        if self.entries.len() >= MAX_KEYS {
+            self.dropped = self.dropped.saturating_add(1);
+            return None;
+        }
+        self.entries.push(KeyEntry { code, hash, addr, count: 1 });
+        Some(1)
+    }
+    pub fn summary(&self, max: usize) -> String {
+        let v: Vec<String> = self
+            .entries
+            .iter()
+            .take(max)
+            .map(|e| format!("{:#010x}/{:#010x}@{:#x}=x{}", e.code, e.hash, e.addr, e.count))
+            .collect();
+        format!("distinct={} dropped={} [{}]", self.entries.len(), self.dropped, v.join(" "))
+    }
+}
+
+// ---------------------------------------------------------------- не-Windows заглушки (для host-тестов)
+
+#[cfg(not(windows))]
+pub fn install() {}
+#[cfg(not(windows))]
+pub fn describe_addr(addr: usize) -> String {
+    format!("{addr:#x}")
+}
+#[cfg(not(windows))]
+pub fn backtrace_string(_skip: u32, _n: u32) -> String {
+    String::new()
+}
+
+#[cfg(windows)]
+pub use win::{backtrace_string, describe_addr, install};
+
+// ---------------------------------------------------------------- Windows
+#[cfg(windows)]
+mod win {
+    use core::ffi::c_void;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use super::{exception_class, exception_flag_names, is_fatalish, level_for, KeyTable, Level};
+    use crate::typed_common::{
+        current_tid, hex, last_call_name, ledger_dump_try, readable_len, rq5_policy, trace, trace_try, PROXY_ALIAS,
+    };
+
+    #[repr(C)]
+    struct ExceptionRecord {
+        code: u32,
+        flags: u32,
+        record: *mut ExceptionRecord,
+        address: *mut c_void,
+        num_params: u32,
+        info: [usize; 15],
+    }
+
+    #[repr(C)]
+    struct ExceptionPointers {
+        record: *mut ExceptionRecord,
+        context: *mut c_void,
+    }
+
+    type Filter = unsafe extern "system" fn(*mut ExceptionPointers) -> i32;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AddVectoredExceptionHandler(first: u32, handler: Filter) -> *mut c_void;
+        fn SetUnhandledExceptionFilter(filter: Option<Filter>) -> Option<Filter>;
+        fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetModuleHandleExW(flags: u32, addr: *const c_void, out: *mut *mut c_void) -> i32;
+    }
+
+    // FROM_ADDRESS (0x4) | UNCHANGED_REFCOUNT (0x2)
+    const FROM_ADDR_NOREF: u32 = 0x6;
+
+    static OWN_BASE: AtomicUsize = AtomicUsize::new(0);
+    static NTDLL_BASE: AtomicUsize = AtomicUsize::new(0);
+    static KERNELBASE_BASE: AtomicUsize = AtomicUsize::new(0);
+    static KERNEL32_BASE: AtomicUsize = AtomicUsize::new(0);
+    static PREV_UEF: AtomicUsize = AtomicUsize::new(0);
+    static FULL_TABLE_LOGGED: AtomicU32 = AtomicU32::new(0);
+    static KEYS: Mutex<KeyTable> = Mutex::new(KeyTable::new());
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(core::iter::once(0)).collect()
+    }
+
+    /// `IMG+rva` / `PROXY+rva` / `NTDLL+rva` / `KERNELBASE+rva` / `KERNEL32+rva` / `MOD@base+rva`.
+    pub fn describe_addr(addr: usize) -> String {
+        let mut m: *mut c_void = core::ptr::null_mut();
+        let ok = unsafe { GetModuleHandleExW(FROM_ADDR_NOREF, addr as *const c_void, &mut m) };
+        if ok == 0 || m.is_null() {
+            return format!("{addr:#x}(no-module)");
+        }
+        let base = m as usize;
+        let img = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
+        let tag = if base == img {
+            "IMG".to_string()
+        } else if base == OWN_BASE.load(Ordering::Relaxed) {
+            "PROXY".to_string()
+        } else if base == NTDLL_BASE.load(Ordering::Relaxed) {
+            "NTDLL".to_string()
+        } else if base == KERNELBASE_BASE.load(Ordering::Relaxed) {
+            "KERNELBASE".to_string()
+        } else if base == KERNEL32_BASE.load(Ordering::Relaxed) {
+            "KERNEL32".to_string()
+        } else {
+            format!("MOD@{base:#x}")
+        };
+        format!("{tag}+{:#x}", addr - base)
+    }
+
+    /// Backtrace текущего потока в формате `A <- B <- C` (для typed-wrapper'ов: кто нас вызвал).
+    pub fn backtrace_string(skip: u32, n: u32) -> String {
+        let n = n.clamp(1, 32);
+        let mut frames: [*mut c_void; 32] = [core::ptr::null_mut(); 32];
+        let got = unsafe { RtlCaptureStackBackTrace(skip, n, frames.as_mut_ptr(), core::ptr::null_mut()) } as usize;
+        let v: Vec<String> = frames[..got].iter().map(|f| describe_addr(*f as usize)).collect();
+        v.join(" <- ")
+    }
+
+    fn code_bytes_line(address: usize) -> String {
+        const BEFORE: usize = 0x60;
+        const AFTER: usize = 0x20;
+        let start = address.saturating_sub(BEFORE);
+        let n = readable_len(start, BEFORE + AFTER);
+        let (s, len, split) = if n > BEFORE {
+            (start, n, BEFORE)
+        } else {
+            (address, readable_len(address, AFTER), 0)
+        };
+        if len == 0 || s == 0 {
+            return format!("VEH code_bytes unreadable at {}", describe_addr(address));
+        }
+        let bytes = unsafe { core::slice::from_raw_parts(s as *const u8, len) };
+        let (a, b) = bytes.split_at(split.min(len));
+        format!(
+            "VEH code_bytes start={} len={len} split_at_exception_address={split}: {} | {}",
+            describe_addr(s),
+            hex(a),
+            hex(b)
+        )
+    }
+
+    unsafe fn fatal_extras(info: *mut ExceptionPointers, rec: *mut ExceptionRecord, code: u32, address: usize) {
+        let ctx = unsafe { (*info).context } as *const u8;
+        if !ctx.is_null() {
+            // Смещения x64 CONTEXT (PRECEDENT: winnt.h): Rax 0x78, Rcx 0x80, Rdx 0x88, Rbx 0x90, Rsp 0x98, Rbp 0xA0,
+            // Rsi 0xA8, Rdi 0xB0, R8 0xB8, R9 0xC0, Rip 0xF8, EFlags 0x44 (u32).
+            let r = |off: usize| unsafe { core::ptr::read_unaligned(ctx.add(off) as *const u64) };
+            let eflags = unsafe { core::ptr::read_unaligned(ctx.add(0x44) as *const u32) };
+            let rsp = r(0x98) as usize;
+            let (top0, top1) = if readable_len(rsp, 16) >= 16 {
+                unsafe {
+                    (
+                        core::ptr::read_unaligned(rsp as *const u64) as usize,
+                        core::ptr::read_unaligned((rsp + 8) as *const u64) as usize,
+                    )
+                }
+            } else {
+                (0, 0)
+            };
+            let rip = r(0xF8) as usize;
+            trace_try(&format!(
+                "VEH regs rip={} rsp={rsp:#x} rax={:#x} rcx={:#x} rdx={:#x} r8={:#x} r9={:#x} rbx={:#x} rbp={:#x} \
+                 rsi={:#x} rdi={:#x} eflags={eflags:#x} [rsp]={} [rsp+8]={}",
+                describe_addr(rip),
+                r(0x78),
+                r(0x80),
+                r(0x88),
+                r(0xB8),
+                r(0xC0),
+                r(0x90),
+                r(0xA0),
+                r(0xA8),
+                r(0xB0),
+                if top0 != 0 { describe_addr(top0) } else { "unreadable".into() },
+                if top1 != 0 { describe_addr(top1) } else { "unreadable".into() },
+            ));
+        }
+        if code == 0xC000_0005 {
+            let np = unsafe { (*rec).num_params };
+            if np >= 2 {
+                let (kind, va) = unsafe { ((*rec).info[0], (*rec).info[1]) };
+                let k = match kind {
+                    0 => "read",
+                    1 => "write",
+                    8 => "execute(DEP)",
+                    _ => "unknown",
+                };
+                trace_try(&format!("VEH av kind={k} target={va:#x}"));
+            }
+        }
+        if rq5_policy().veh_bytes {
+            trace_try(&code_bytes_line(address));
+        }
+        trace_try(&format!("VEH ledger[last 12]: {}", ledger_dump_try(12)));
+        if let Ok(g) = KEYS.try_lock() {
+            trace_try(&format!("VEH summary: {}", g.summary(24)));
+        }
+    }
+
+    unsafe extern "system" fn handler(info: *mut ExceptionPointers) -> i32 {
+        if info.is_null() {
+            return 0;
+        }
+        let rec = unsafe { (*info).record };
+        if rec.is_null() {
+            return 0;
+        }
+        let (code, flags, address) = unsafe { ((*rec).code, (*rec).flags, (*rec).address as usize) };
+        // Шум: именование потоков, C++ throw, OutputDebugString.
+        if matches!(code, 0x406D_1388 | 0xE06D_7363 | 0x4001_0006 | 0x4001_000A) {
+            return 0;
+        }
+
+        let mut frames: [*mut c_void; 32] = [core::ptr::null_mut(); 32];
+        let mut hash: u32 = 0;
+        let n = unsafe { RtlCaptureStackBackTrace(0, 32, frames.as_mut_ptr(), &mut hash) } as usize;
+
+        let hit = match KEYS.try_lock() {
+            Ok(mut g) => g.hit(code, hash, address),
+            Err(_) => Some(1), // лок занят (исключение внутри нашего же логгера) — лучше записать
+        };
+        let count = match hit {
+            Some(c) => c,
+            None => {
+                if FULL_TABLE_LOGGED.fetch_add(1, Ordering::Relaxed) >= 16 {
+                    return 0;
+                }
+                1
+            }
+        };
+
+        match level_for(code, count) {
+            Level::Skip => return 0,
+            Level::Repeat => {
+                trace_try(&format!("VEH repeat code={code:#010x} key={hash:#010x} count={count}"));
+                return 0;
+            }
+            Level::Full => {}
+        }
+
+        // Префикс строки совместим с RA-0004 (`VEH code=... flags=... at=... last_typed_call=...`).
+        trace_try(&format!(
+            "VEH code={code:#010x} flags={flags:#x} at={} last_typed_call={} veh_owner={PROXY_ALIAS} tid={} class={} \
+             flag_names=[{}] key={hash:#010x} n={count}",
+            describe_addr(address),
+            last_call_name(),
+            current_tid(),
+            exception_class(code),
+            exception_flag_names(flags),
+        ));
+        let bt: Vec<String> = frames[..n].iter().map(|f| describe_addr(*f as usize)).collect();
+        trace_try(&format!("VEH bt[{n}]: {}", bt.join(" <- ")));
+
+        if is_fatalish(code) {
+            unsafe { fatal_extras(info, rec, code, address) };
+        }
+        0 // EXCEPTION_CONTINUE_SEARCH
+    }
+
+    unsafe extern "system" fn uef(info: *mut ExceptionPointers) -> i32 {
+        if !info.is_null() {
+            let rec = unsafe { (*info).record };
+            if !rec.is_null() {
+                let (code, flags, address) = unsafe { ((*rec).code, (*rec).flags, (*rec).address as usize) };
+                trace_try(&format!(
+                    "UEF reached (no frame handler handled it) code={code:#010x} flags={flags:#x} at={} \
+                     last_typed_call={} veh_owner={PROXY_ALIAS} tid={}",
+                    describe_addr(address),
+                    last_call_name(),
+                    current_tid()
+                ));
+            }
+        }
+        let p = PREV_UEF.load(Ordering::SeqCst);
+        if p != 0 {
+            let f: Filter = unsafe { core::mem::transmute::<usize, Filter>(p) };
+            return unsafe { f(info) };
+        }
+        0 // EXCEPTION_CONTINUE_SEARCH: штатная обработка UnhandledExceptionFilter
+    }
+
+    pub fn install() {
+        let mut m: *mut c_void = core::ptr::null_mut();
+        if unsafe { GetModuleHandleExW(FROM_ADDR_NOREF, install as *const () as *const c_void, &mut m) } != 0 {
+            OWN_BASE.store(m as usize, Ordering::Relaxed);
+        }
+        let ntdll = wide("ntdll.dll");
+        let kbase = wide("kernelbase.dll");
+        let k32 = wide("kernel32.dll");
+        NTDLL_BASE.store(unsafe { GetModuleHandleW(ntdll.as_ptr()) } as usize, Ordering::Relaxed);
+        KERNELBASE_BASE.store(unsafe { GetModuleHandleW(kbase.as_ptr()) } as usize, Ordering::Relaxed);
+        KERNEL32_BASE.store(unsafe { GetModuleHandleW(k32.as_ptr()) } as usize, Ordering::Relaxed);
+
+        let h = unsafe { AddVectoredExceptionHandler(1, handler) };
+        trace(&format!("VEH installed ok={} owner={PROXY_ALIAS}", !h.is_null()));
+
+        if rq5_policy().veh_uef {
+            let prev = unsafe { SetUnhandledExceptionFilter(Some(uef)) };
+            PREV_UEF.store(prev.map(|f| f as usize).unwrap_or(0), Ordering::SeqCst);
+            // Если образ позже поставит свой фильтр, наш будет заменён: тогда `UEF reached` не появится (ограничение).
+            trace(&format!("UEF observer installed prev_present={}", prev.is_some()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_0x80_is_software_originate() {
+        // MEASURED из RQ-0005: 0xe0000001 пришёл с flags=0x80; имя бита — PRECEDENT.
+        assert_eq!(exception_flag_names(0x80), "SOFTWARE_ORIGINATE");
+        assert_eq!(exception_flag_names(0), "-");
+        assert_eq!(exception_flag_names(0x81), "NONCONTINUABLE|SOFTWARE_ORIGINATE");
+        assert!(exception_flag_names(0x100).contains("UNKNOWN_BITS=0x100"));
+    }
+
+    #[test]
+    fn classes_for_measured_codes() {
+        assert!(exception_class(0x8000_0003).starts_with("BREAKPOINT"));
+        assert!(exception_class(0xE000_0001).starts_with("APP-DEFINED"));
+        assert_eq!(exception_class(0xE06D_7363), "MSVC_CPP_THROW");
+        assert!(is_fatalish(0x8000_0003));
+        assert!(is_fatalish(0xC000_0005));
+        assert!(!is_fatalish(0xE000_0001));
+    }
+
+    #[test]
+    fn key_table_dedups_by_code_and_stack() {
+        let mut t = KeyTable::new();
+        assert_eq!(t.hit(0xE000_0001, 1, 0x10), Some(1));
+        assert_eq!(t.hit(0xE000_0001, 1, 0x10), Some(2));
+        assert_eq!(t.hit(0xE000_0001, 2, 0x10), Some(1)); // тот же адрес RaiseException, другой стек
+        assert_eq!(t.hit(0x8000_0003, 1, 0x20), Some(1));
+        assert_eq!(t.entries.len(), 3);
+        assert!(t.summary(8).contains("distinct=3"));
+    }
+
+    #[test]
+    fn key_table_full_is_reported_not_silent() {
+        let mut t = KeyTable::new();
+        for i in 0..MAX_KEYS as u32 {
+            assert!(t.hit(0xE000_0001, i, 0).is_some());
+        }
+        assert_eq!(t.hit(0xE000_0001, 99_999, 0), None);
+        assert_eq!(t.dropped, 1);
+    }
+
+    #[test]
+    fn noisy_code_cannot_starve_the_breakpoint() {
+        // Регрессия RA-0004: глобальный лимит 32 мог съесть финальный 0x80000003.
+        let mut t = KeyTable::new();
+        for _ in 0..10_000 {
+            t.hit(0xE000_0001, 7, 0x10);
+        }
+        let c = t.hit(0x8000_0003, 7, 0x20).unwrap();
+        assert_eq!(level_for(0x8000_0003, c), Level::Full);
+    }
+
+    #[test]
+    fn levels() {
+        assert_eq!(level_for(0xE000_0001, 1), Level::Full);
+        assert_eq!(level_for(0xE000_0001, 2), Level::Full);
+        assert_eq!(level_for(0xE000_0001, 3), Level::Skip);
+        assert_eq!(level_for(0xE000_0001, 10), Level::Repeat);
+        assert_eq!(level_for(0xE000_0001, 100), Level::Repeat);
+        assert_eq!(level_for(0x8000_0003, 8), Level::Full);
+        assert_eq!(level_for(0x8000_0003, 9), Level::Skip);
+    }
+}

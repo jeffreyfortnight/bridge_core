@@ -1,0 +1,302 @@
+//! Shared runtime of every proxy: counting, argument/caller sampling, return policy, forwarding,
+//! lazy wake-up of rtc_layer.dll. Nothing here allocates on the heap (the typed `alloc` lives under it).
+use crate::abi::{Slot, KIND_FORWARD, RET_ARG0, RET_CONST, SAMPLES};
+use crate::generated::SLOTS;
+use std::ffi::c_void;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    fn GetProcAddress(m: *mut c_void, name: *const u8) -> *const c_void;
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+    fn GetEnvironmentVariableW(name: *const u16, buf: *mut u16, size: u32) -> u32;
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlCaptureStackBackTrace(skip: u32, count: u32, trace: *mut *mut c_void, hash: *mut u32) -> u16;
+}
+
+pub const MODULE: &str = env!("RTC_PROXY_MODULE");
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+
+// ---------------------------------------------------------------------------------------------
+// entry points used by thunks / typed wrappers
+// ---------------------------------------------------------------------------------------------
+
+/// Argument-agnostic path. `args` = rcx, rdx, r8, r9 as received (garbage beyond the real arity).
+/// Safe under the x64 ABI: the caller owns the stack arguments, nothing is popped by the callee.
+pub fn dispatch(idx: usize, args: [u64; 4]) -> u64 {
+    let slot = &SLOTS[idx];
+    let n = slot.calls.fetch_add(1, Relaxed);
+    poke_layer();
+    let ret = run(slot, args);
+    sample(slot, n, args, ret);
+    ret
+}
+
+/// Typed path: the wrapper computed `ret` itself and only reports.
+pub fn note(idx: usize, args: [u64; 4], ret: u64) {
+    let Some(slot) = SLOTS.get(idx) else { return };
+    let n = slot.calls.fetch_add(1, Relaxed);
+    poke_layer();
+    sample(slot, n, args, ret);
+}
+
+/// Policy value for typed wrappers that have no real implementation (UNKNOWN semantics).
+pub fn typed_ret(idx: usize, args: [u64; 4]) -> u64 {
+    match SLOTS.get(idx) {
+        Some(s) => effective_ret(s, args),
+        None => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// return policy
+// ---------------------------------------------------------------------------------------------
+
+fn run(slot: &Slot, args: [u64; 4]) -> u64 {
+    if slot.kind == KIND_FORWARD {
+        if let Some(v) = forward(slot, args) {
+            return v;
+        }
+    }
+    effective_ret(slot, args)
+}
+
+fn effective_ret(slot: &Slot, args: [u64; 4]) -> u64 {
+    if slot.ret_ready.load(Acquire) == 0 {
+        let (k, v) = env_override(slot).unwrap_or((slot.default_ret_kind, slot.default_ret_val));
+        slot.ret_kind.store(k, Relaxed);
+        slot.ret_val.store(v, Relaxed);
+        slot.ret_ready.store(1, Release);
+    }
+    match slot.ret_kind.load(Relaxed) {
+        RET_ARG0 => args[0],
+        _ => slot.ret_val.load(Relaxed),
+    }
+}
+
+struct Buf16 {
+    a: [u16; 192],
+    n: usize,
+}
+impl Buf16 {
+    fn push(&mut self, c: u8) {
+        if self.n < 191 {
+            self.a[self.n] = c as u16;
+            self.n += 1;
+        }
+    }
+}
+
+fn sanitize(b: u8) -> u8 {
+    if b.is_ascii_alphanumeric() {
+        b.to_ascii_uppercase()
+    } else {
+        b'_'
+    }
+}
+
+unsafe fn cstr<'a>(p: *const u8) -> &'a [u8] {
+    if p.is_null() {
+        return &[];
+    }
+    let mut n = 0usize;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    std::slice::from_raw_parts(p, n)
+}
+
+/// env RTC_PROXY_RET_<MODULE>_<SYMBOL> = arg0 | zero | true | 0x<hex> | <decimal> | -<decimal>
+/// Lets the operator try alternative return values WITHOUT rebuilding (the answer to UNKNOWN stubs).
+fn env_override(slot: &Slot) -> Option<(u32, u64)> {
+    let mut name = Buf16 { a: [0; 192], n: 0 };
+    for b in b"RTC_PROXY_RET_" {
+        name.push(*b);
+    }
+    for b in MODULE.bytes() {
+        name.push(sanitize(b));
+    }
+    name.push(b'_');
+    for &b in unsafe { cstr(slot.name) } {
+        name.push(sanitize(b));
+    }
+    let mut val = [0u16; 48];
+    let len = unsafe { GetEnvironmentVariableW(name.a.as_ptr(), val.as_mut_ptr(), 48) } as usize;
+    if len == 0 || len >= 48 {
+        return None;
+    }
+    let mut bytes = [0u8; 48];
+    for i in 0..len {
+        bytes[i] = if val[i] < 128 { val[i] as u8 } else { b'?' };
+    }
+    let s = core::str::from_utf8(&bytes[..len]).ok()?.trim();
+    if s.eq_ignore_ascii_case("arg0") {
+        return Some((RET_ARG0, 0));
+    }
+    if s.eq_ignore_ascii_case("zero") || s.eq_ignore_ascii_case("false") || s.eq_ignore_ascii_case("null") {
+        return Some((RET_CONST, 0));
+    }
+    if s.eq_ignore_ascii_case("true") {
+        return Some((RET_CONST, 1));
+    }
+    let v = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(h, 16).ok()?
+    } else if s.starts_with('-') {
+        s.parse::<i64>().ok()? as u64
+    } else {
+        s.parse::<u64>().ok()?
+    };
+    Some((RET_CONST, v))
+}
+
+// ---------------------------------------------------------------------------------------------
+// opt-in forwarder: fwd=<dll>!<function>, at most 4 integer arguments are passed through
+// ---------------------------------------------------------------------------------------------
+
+fn forward(slot: &Slot, args: [u64; 4]) -> Option<u64> {
+    let mut p = slot.fwd_fn.load(Relaxed);
+    if p == usize::MAX {
+        return None; // resolution failed once, do not retry on every call
+    }
+    if p == 0 {
+        p = resolve_fwd(slot);
+        slot.fwd_fn.store(if p == 0 { usize::MAX } else { p }, Relaxed);
+        if p == 0 {
+            return None;
+        }
+    }
+    let f: extern "system" fn(u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(p) };
+    Some(f(args[0], args[1], args[2], args[3]))
+}
+
+fn resolve_fwd(slot: &Slot) -> usize {
+    let spec = unsafe { cstr(slot.fwd) };
+    let Some(pos) = spec.iter().position(|&b| b == b'!') else { return 0 };
+    let (dll, func) = (&spec[..pos], &spec[pos + 1..]);
+    if dll.is_empty() || dll.len() > 100 || func.is_empty() || func.len() > 100 {
+        return 0;
+    }
+    let mut wide = [0u16; 128];
+    for (i, &b) in dll.iter().enumerate() {
+        wide[i] = b as u16;
+    }
+    let mut fname = [0u8; 128];
+    fname[..func.len()].copy_from_slice(func);
+    unsafe {
+        // System32 only: never resolve a forward target through the proxy directory on PATH.
+        let h = LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if h.is_null() {
+            return 0;
+        }
+        GetProcAddress(h, fname.as_ptr()) as usize
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// sampling: first SAMPLES calls per slot keep args + caller RVA + returned value
+// ---------------------------------------------------------------------------------------------
+
+fn sample(slot: &Slot, n: u64, args: [u64; 4], ret: u64) {
+    let i = n as usize;
+    if i >= SAMPLES {
+        return;
+    }
+    let s = &slot.samples[i];
+    for k in 0..4 {
+        s.args[k].store(args[k], Relaxed);
+    }
+    s.ret.store(ret, Relaxed);
+    s.caller_rva.store(caller_rva(), Relaxed);
+}
+
+static IMG_BASE: AtomicUsize = AtomicUsize::new(0);
+static IMG_SIZE: AtomicUsize = AtomicUsize::new(0);
+
+fn image_range() -> (usize, usize) {
+    let b = IMG_BASE.load(Acquire);
+    if b != 0 {
+        return (b, IMG_SIZE.load(Relaxed));
+    }
+    unsafe {
+        let base = GetModuleHandleW(std::ptr::null()) as usize;
+        if base == 0 {
+            return (0, 0);
+        }
+        let lfanew = ((base + 0x3C) as *const u32).read_unaligned() as usize;
+        // OptionalHeader starts at lfanew+24; SizeOfImage is at +56 in both PE32 and PE32+.
+        let size = ((base + lfanew + 24 + 56) as *const u32).read_unaligned() as usize;
+        IMG_SIZE.store(size, Relaxed);
+        IMG_BASE.store(base, Release);
+        (base, size)
+    }
+}
+
+/// RVA of the return address that lies inside the main image: tells where in the image the call
+/// was made, so the instructions right after it (how the result is tested) can be read locally.
+#[inline(never)]
+fn caller_rva() -> u64 {
+    let (base, size) = image_range();
+    if base == 0 {
+        return 0;
+    }
+    let mut frames = [null_mut::<c_void>(); 12];
+    let n = unsafe { RtlCaptureStackBackTrace(1, 12, frames.as_mut_ptr(), null_mut()) } as usize;
+    for f in &frames[..n.min(12)] {
+        let a = *f as usize;
+        if a >= base && a < base + size {
+            return (a - base) as u64;
+        }
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------------------------
+// wake-up of the layer: its init is deferred to "first trampoline call", but calls that only go to
+// proxies would never trigger it. If rtc_layer.dll is already loaded and exports `rtc_layer_poke`,
+// call it once (outside DllMain, never during DLL_PROCESS_ATTACH of the layer itself).
+// ---------------------------------------------------------------------------------------------
+
+const fn wide_layer_name() -> [u16; 14] {
+    let s = b"rtc_layer.dll\0";
+    let mut out = [0u16; 14];
+    let mut i = 0;
+    while i < 14 {
+        out[i] = s[i] as u16;
+        i += 1;
+    }
+    out
+}
+static LAYER_DLL: [u16; 14] = wide_layer_name();
+static LAYER_POKED: AtomicU32 = AtomicU32::new(0);
+static LAYER_TRIES: AtomicU32 = AtomicU32::new(0);
+
+fn poke_layer() {
+    if LAYER_POKED.load(Relaxed) != 0 {
+        return;
+    }
+    // GetModuleHandleW is cheap but not free: try on each of the first 64 calls, then rarely.
+    let t = LAYER_TRIES.fetch_add(1, Relaxed);
+    if t >= 64 && t % 4096 != 0 {
+        return;
+    }
+    unsafe {
+        let h = GetModuleHandleW(LAYER_DLL.as_ptr());
+        if h.is_null() {
+            return;
+        }
+        // Claim before calling: the layer's init may itself reach a proxy export (no recursion).
+        if LAYER_POKED.compare_exchange(0, 1, AcqRel, Relaxed).is_err() {
+            return;
+        }
+        let p = GetProcAddress(h, b"rtc_layer_poke\0".as_ptr());
+        if !p.is_null() {
+            let f: extern "C" fn() = std::mem::transmute(p);
+            f();
+        }
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "rtc-layer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "rtc_layer"
+crate-type = ["cdylib"]
+
+[dependencies]

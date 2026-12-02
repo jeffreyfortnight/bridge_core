@@ -1,0 +1,35 @@
+# exports/alloc_shim.txt — модуль-псевдоним alloc_shim.   (RA-0004 + RQ-0005 + RQ-0006)
+# Формат (build.rs из RA-0004): ExportName [typed=rust_symbol]. Строка без typed= остаётся argument-agnostic stub.
+#
+# ВАЖНО: это НЕ ваш полный локальный файл. В вашем локальном exports/alloc_shim.txt есть остальные строки с РЕАЛЬНЫМИ
+# именами импортов (UNKNOWN для меня). Не заменяйте файл целиком: оставьте свои строки, а у указанных ниже
+# ДОБАВЬТЕ ` typed=<символ>` (и больше нигде не оставляйте второй экспорт с тем же именем — одно имя = один источник).
+
+# --- RA-0004 / RQ-0005: без изменений ---------------------------------------------------------------------------
+XMemVirtualAlloc            typed=rtc_typed_xmem_virtual_alloc
+XMemMapPhysicalPages        typed=rtc_typed_xmem_map_physical_pages
+XMemMapPhysicalPagesScatter typed=rtc_typed_xmem_map_physical_pages_scatter
+XMemAllocatePhysicalPages   typed=rtc_typed_xmem_allocate_physical_pages
+XMemTransferMemory          typed=rtc_typed_xmem_transfer_memory
+
+# --- RQ-0006 (observe-only; поведение = старый stub, ПРЕДПОЛОЖИТЕЛЬНО 0; см. typed_observe::stub_ret) ---------------
+
+# Имя импорта известно (MEASURED: HANDOFF, добавлен в E1b). Сигнатура UNKNOWN → wrapper берёт 4 сырых слова и ничего не читает.
+# ПРИМЕЧАНИЕ (HYPOTHESIS): в 12 импортах образа (RQ-0003) его НЕТ; его импортирует другой модуль набора (см. HANDOFF).
+XMemVirtualQuery            typed=rtc_typed_xmem_virtual_query
+
+# Остальные 7 — имена импортов UNKNOWN (имена из SDK-заголовка в RQ-0003 — без префикса и могут не совпадать, см. F-5 в RQ-0005).
+# ВЫ берёте реальное имя из СВОЕГО файла (или из `iat_callsites --list --proxy alloc_shim`), и ставите его в ЛЕВУЮ колонку.
+# Подсказка по форме аргументов (чтобы не перепутать alloc и alloc_default — у них одинаковая форма, различает только имя):
+#
+#   <имя импорта «alloc»>                  typed=rtc_typed_alloc_alloc                   # (size, attributes)  -> ptr
+#   <имя импорта «alloc_default»>          typed=rtc_typed_alloc_alloc_default           # (size, attributes)  -> ptr
+#   <имя импорта «free»>                   typed=rtc_typed_alloc_free                    # (addr, attributes)  -> void
+#   <имя импорта «free_default»>           typed=rtc_typed_alloc_free_default            # (addr, attributes)  -> void
+#   <имя импорта «free_physical_pages»>    typed=rtc_typed_alloc_free_physical_pages     # (pages, page_array) -> BOOL
+#   <имя импорта «get_ws_stats»>           typed=rtc_typed_alloc_get_ws_stats            # (flags, stats_ptr)  -> BOOL
+#   <имя импорта «is_tools_mem_available»> typed=rtc_typed_alloc_is_tools_mem_available  # ()                  -> BOOL
+#
+# ПЕРЕД включением alloc/alloc_default/free/free_default: убедитесь по per-module untyped-trace (там есть `ret=`), что
+# старый stub возвращал 0. Если нет — правьте typed_observe::stub_ret(), иначе поведение изменится.
+# Они могут вызываться очень часто: в trace пишутся первые 32 вызова каждого символа и каждый 4096-й.

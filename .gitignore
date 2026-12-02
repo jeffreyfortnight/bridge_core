@@ -1,0 +1,13 @@
+private/
+target/
+vendor/
+vendor-src/
+quarantine/
+attic/
+logs/
+*.log
+config/local.target.json
+rtc/config/layer.toml
+proxy/modules.toml
+proxy-out/
+.workbuddy-ai/

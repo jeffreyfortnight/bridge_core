@@ -1,0 +1,88 @@
+# JOURNAL — bridge_core
+
+## 2026-12-02 — entry 001
+
+- [Done] Created neutral workspace `C:/unreal_project/bridge_core`. Read a local reference project without modifying it. Ran static PE import census on the payload exe and read its export table. Prepared alias-only external brief RQ-0001.
+- [What it means] We have a clean starting point: real data locally, neutral names externally.
+- [Next] Send RQ-0001 to external AI; bring the answer back into `docs/inbox/RA-0001.md` and verify before using.
+- [Risks] Nothing built or run yet. All performance numbers are REPORTED from the reference, not measured here.
+
+## 2026-12-02 — entry 002
+
+- [Done] Received external answer as `runtime-compatibility-engineering-brief.zip`; extracted `index.html` into `docs/inbox/RA-0001/` as UNTRUSTED, converted text, recovered 9 code blocks and the Q1-Q12/E0-E9 lists. Checked local toolchain: rustc 1.98.0, cargo 1.98.0, x86_64-pc-windows-msvc.
+- [What it means] Design direction is usable, but code has three blockers: DllMain loader-lock init/file I/O/thread spawn, invalid BCrypt pseudo-handle, and unverified global_asm syntax. Manifests also need splitting.
+- [Next] Sent self-contained RQ-0002 asking for complete corrected files. No build until it arrives.
+- [Risks] External answer explicitly says it was never compiled or run; nothing here is trusted until local E0-E1.
+
+## 2026-12-02 — entry 003
+
+- [Done] Created GitHub repo package for a fresh browser session: `AGENT_TASK.md`, `README.md`, RA-0001 code/inputs, neutral alias schema. Pushed to `https://github.com/jeffreyfortnight/bridge_core` as commit `f101afe` on `main`; verified remote HEAD.
+- [What it means] The browser agent no longer needs chat history: it can read the repo and return corrected files.
+- [Next] User sends the short repo-reading message to the new chat; returned files go to `docs/inbox/RA-0002/`.
+- [Risks] Repo is neutral-only; private target map was not uploaded. Build still blocked until corrected code arrives.
+
+## 2026-12-02 — entry 004
+
+- [Done] Received `fixing-bridge-core-issues.zip`, extracted to `docs/inbox/RA-0002/`. Fixed local RA-0001 extraction error for `allocator.rs`. Assembled `rtc/` tree from corrected files plus unchanged `config.rs`/`iat.rs`. Ran E0: `cargo generate-lockfile --offline` and `cargo build --release --locked` succeeded in 2.52 s with only 3 dead-code warnings. Verified artifacts, exports, and import census (no network imports). Prepared git-ignored real config.
+- [What it means] Three blockers from RQ-0002 are resolved at source level; the layer compiles offline.
+- [Next] Ask user for permission to run E1 (first host run of the built launcher).
+- [Risks] E1 still unverified: entry-spin, mode A/B, mitigations, PEB/LDR offsets, naked_asm runtime behavior. No target process has been started yet.
+
+## 2026-12-02 — entry 005
+
+- [Done] User authorized E1. Made layer DLL path absolute in git-ignored config. Ran launcher under 45 s timeout. Result: exit code 0xC0000135 (STATUS_DLL_NOT_FOUND) before entry point; no log created. Static import census separated 47 virtual API sets from 7 real missing modules. Prepared RQ-0003 for mode B proxy-DLL pack, with typed alloc-shim signatures from local SDK headers.
+- [What it means] Mode A is impossible on this host; the layer needs to supply the missing modules itself.
+- [Next] Send RQ-0003 to the external agent, integrate proxy pack, re-run as E1b.
+- [Risks] The game did not start; nothing was changed in the payload directory. No graphics/profile settings are applied by v0 yet.
+
+## 2026-12-02 — entry 006
+
+- [Done] Received RA-0003 mode-B pack. Fixed local `alloc_shim` left column to real import names, generated unknown-module exports from the image, built 7 proxy DLLs. Recursive import/export check found one real gap: `xboxbvhbuilder.dll` imports `XMemVirtualQuery`; added it. Integrated `proxy_bridge.rs`, `child_env.rs`, `rtc_layer_poke`, writer-thread bridge ticks, and child PATH. E1b now reaches entry point after ~20 ms but exits 0x80000003. Direct launch with proxy PATH and scan_only=true give same result. Added synchronous proxy trace: two XMemVirtualAlloc calls, then D3D12ConfigureVirtualMemoryX, then breakpoint. Prepared RQ-0004.
+- [What it means] Mode B loading works; remaining failure is in typed memory/graphics stubs.
+- [Next] Send RQ-0004, integrate typed wrappers, re-run E1b.
+- [Risks] Layer log still empty because target exits before writer thread starts. No game settings are applied yet.
+
+## 2026-12-02 — entry 007
+
+- [Done] Received `implement-typed-memory-wrappers.zip` as RA-0004. Merged typed modules into the proxy crate; extended build.rs for explicit typed symbols; added region_bridge; kept the local fail-fast untyped tracer. Fixed a real third allocation failure by stripping bare MEM_PHYSICAL/MEM_LARGE_PAGES under the existing strip policy. E1c-0 located the first breakpoint precisely after D3D12ConfigureVirtualMemoryX returned E_NOTIMPL. E1c-B with `RTC_GFX_VM=precedent` moved startup much further: seven allocations succeeded, final breakpoint now IMG+0x1d8e505. Cleaned root-level duplicates: all external archives are now `docs/inbox/RA-*/source.zip`; removed duplicate `output/`. Created local `docs/HANDOFF.md` and a neutral version in GitHub; pushed commit ce673d5.
+- [What it means] A new session can resume from HANDOFF; the browser agent has the current state in the repo.
+- [Next] RQ-0005 for the next contract after the later breakpoint.
+- [Risks] Still no stable run; no frame/render validation yet. Game settings are still untouched.
+
+## 2026-12-02 — entry 008
+
+- [Done] Prepared RQ-0005 with the latest E1c-B trace and pushed it to GitHub (d3ca1ba). Created local `docs/ROADMAP.md` and `docs/REFERENCES.md`; neutral versions pushed to the repository. Reference policy agreed with user: reuse ideas and verified patterns, rewrite code, never copy files or data blindly.
+- [What it means] New session has both next task and documented provenance of borrowed approaches.
+- [Next] Send RQ-0005 to the browser agent, integrate answer.
+- [Risks] No stable run yet; no capability registry or launcher UI yet.
+
+## 2026-12-02 — entry 009
+
+- [Done] User supplied a screenshot with REPORTED results from a closed project; metrics copied into `docs/ROADMAP.md` as "must reach" targets plus STRETCH goals with priority to exceed. Screenshot moved to `docs/inbox/RA-0005/targets_screenshot.png`.
+- [Done] Received RA-0005 answer (`implement-rq-0005-contract-wrappers.zip`), extracted and integrated five typed candidates, replaced common/VEH modules, fixed local import path to `typed_alloc_xmem`, removed old stub exports, added `RTC_PROXY_ALIAS` in build.rs. Proxy build and export check OK.
+- [Done] E1d-0: `RTC_GFX_VM=precedent`, seven successful allocations, then `0x80000003` at IMG+0x1d8e505. New ledger shows only XMemVirtualAlloc and D3D12ConfigureVirtualMemoryX before it; all five new typed candidates are absent. `0xe0000001` confirmed app-defined software-origin from KERNELBASE. Prepared RQ-0006.
+- [Done] Received RA-0006 (`implement-rq-0006-typed-wrappers.zip`), filed as `docs/inbox/RA-0006/` with `NOTES.md`.
+- [Done] Followed the answer's cheap path instead of its heavy instrument. Step A: the per-module traces show exactly one untyped call in run 29236 — `cred_x DStorageGetFactory ret=0x0`. Step B: decoding `code_bytes` from the real function entry `IMG+0x1d8e4d0` gives `mov rcx,[IMG+0x78f5e78]; test rcx,rcx; je int3`, and `regs rcx=0 eflags=0x246` confirms that branch. Cross-check: `0x7ff649625e78 - base = 0x78f5e78` is the same out-pointer the image passed to `DStorageGetFactory`. Root cause: our stub answered `S_OK` without writing the pointer; the image kept a NULL factory and hit its own null check.
+- [Done] P-0007 applied (`exports/cred_x.txt`: `ret=hr_notimpl`), proxy pack rebuilt, `check --exe` OK for all 7 modules. Step C skipped, step D (`typed_observe.rs`) deferred as an instrument that now answers a settled question.
+- [Done] P-0007 verified by two runs (A/B). Run A (E_NOTIMPL): `rax=0x80004001`, same fault `IMG+0x1d8e505`, `rcx=0`. Run B (`RTC_PROXY_RET_CRED_X_DSTORAGEGETFACTORY=zero`): `rax=0x0`, same fault. The value propagates into `rax` but the outcome does not change — the image ignores the HRESULT.
+- [Done] Closed the chain statically, read-only: `call IMG+0x5f3ff80` is `jmp [IMG+0x6793fb8]`, the single `XCRDAPI.dll` IAT slot; the out-pointer `IMG+0x78f5e78` is `.data` BSS (zero in file); the first argument is a `.text` pointer, so the signature is not `(REFIID, void**)`.
+- [Done] P-0008: implemented `typed_cred.rs` — an opt-in storage factory object. `RTC_CRED_FACTORY=object` returns `S_OK` + a 16-slot object; default stays `E_NOTIMPL`. Verified the GUID the image asks for is `IDStorageFactoryX2` `{62959D11-D45F-4884-A0A3-F7862EA243AE}` (read from the image at `IMG+0x62fc7d8`; an earlier `.text` claim in P-0007 was an arithmetic slip and is corrected).
+- [Done] Run pid 7244: the factory was accepted, the image called `SetStagingBufferSize(32 MB)` at slot `0x40`, and the `IMG+0x1d8e505` assert is gone. New stop `IMG+0x2237178`, `rax=0 rcx=0 rdx=0x66`, decoded as `if (obj->field_0xc == 0) __debugbreak()`.
+- [Done] The reference project documents this exact address as the package-mount step, with the same register signature for a missing/unreadable `appdata0.rpf`. The archive exists in the payload (8880 bytes, valid `RPF9`), and the child cwd is already the payload folder. Whether the image uses a `G:` path is UNKNOWN.
+- [Done] P-0009: added file-access tracing to the layer (`filetrace.rs`) and the console drive view (`dosdev.rs`). The trace proved the image asks for `G:\appdata0.rpf` and gets `ERROR_PATH_NOT_FOUND`; the drive is now mapped inside the game process, because a launcher-local `DefineDosDeviceW` is not usable by the child (MEASURED).
+- [Done] P-0010: `OpenFile` now returns a real object over `CreateFileW` (`Close`, `GetHandle`, honest `E_NOTIMPL` for the rest). Result: the image opened all twelve archives and the mount assert is gone.
+- [Done] P-0011: `XMemAllocatePhysicalPages` now returns real backing — one pagefile section per allocation, page numbers in 4 KiB frames (16 per 64 KiB page). The image accepted 11360 pages (744 MB) and the assert at `IMG+0x5eb27be` is gone.
+- [Done] P-0012: `RTC_GFX_DEVICE=real` creates a real `ID3D12Device` on the host GPU (S_OK) and hands it over through a 160-slot logging wrapper. Learned: the image asks for the Xbox device IID, its first call is slot `0xd0`, and that call uses the MSVC struct-return ABI (`this` in `rdx`, not `rcx`). Fixed our stub; the fault moved into `d3d12.dll` itself.
+- [Done] P-0013: integrated RA-0007. Its diagnosis was correct and ours was wrong: the image calls struct-returning slots as `rcx = &ret, rdx = this`, the PC runtime expects the opposite, and our stub only replaced `rdx`. With the answer's `devwrap.rs` (logging routed to our trace) plus two Xbox slots we can serve (`0x180 CreateCommandQueueX`, `0x248 CreateCommandListX`), the image now creates the device, four queues, four fences, an allocator and a command list — all `hr=0x0`, all with PC IIDs.
+- [Done] Self-test from the answer passes for all three heap types: the wrapper returns byte-identical `D3D12_HEAP_PROPERTIES` to a direct PC call.
+- [Next] Wrap the handed-out objects (list first). The image calls `[list+0x418]` and `[list+0x420]` on a raw PC list — nothing there — and then `Close()` fails.
+- [Risks] Wrapping objects needs the PC slot count per interface; guessing it repeats today's mistake.
+
+
+
+
+
+
+
+
+
