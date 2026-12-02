@@ -10,6 +10,8 @@ Updated: 2026-12-02 16:02
 4. `AGENTS.md` — rules (read-only payload, alias discipline, permission gates).
 5. `private/target-map.json` — LOCAL ONLY, git-ignored, never paste into external briefs.
 
+The new session follows the same alias discipline and report format because they are written in `AGENTS.md`, not stored in chat history. If an external request is needed, write a self-contained `docs/outbox/RQ-####.md`, mirror its neutral version to the GitHub repo, and give the user a short copy-paste message. Do not expect the user to reconstruct prompts.
+
 ## Layout
 
 | Path | Role |
