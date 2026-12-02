@@ -36,15 +36,18 @@ returned `E_FAIL`. Immediately before, the same object was called at `[rax+0x418
 `[rax+0x420]`; that object is the raw PC list, whose table ends far below `0x418`, so those
 calls went into unrelated memory and left the list unusable.
 
-This is the failure RA-0007 predicted for handed-out objects (its section 5.2).
+REPORTED (third-party layer): `0x418` is `SyncTopOfPipeX`, `0x420` is `SyncBottomOfPipeX` —
+console-only pipe synchronisation markers, not PC D3D12 methods.
 
 ## Next
 
-1. Wrap the objects handed to the image (list first, then queue, fence, allocator): standard
-   slots forward, Xbox-only slots answer `E_NOTIMPL` and log.
-2. Measure each PC interface's real slot count before bounding the forward range — guessing it
-   is what produced the `0x418` call in the first place.
-3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
+1. Wrap the command list: forward its real PC range, and answer `0x418`/`0x420` as no-ops
+   (`S_OK`) since they carry no data.
+2. Measure the real list's slot count before bounding the forward range: create it with the
+   highest `ID3D12GraphicsCommandListN` the runtime accepts and count that vtable. Guessing the
+   bound is what produced the `0x418` call in the first place.
+3. Then queue, fence and allocator the same way.
+4. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
 
 ## Decisions
 
