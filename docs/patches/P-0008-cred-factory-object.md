@@ -54,10 +54,10 @@ It is not a storage factory. Any code that actually reads a file through it will
 `test ecx,ecx; setne al; ret` — i.e. `if (obj->field_0xc == 0) __debugbreak()`.
 
 The reference project documents this exact address (`+0x2237178`) as the package-mount step:
-"the game opens `appdata0.rpf` and one step failed"; the register signature `rax=rbx=rcx=0,
-rdx=0x66` is what a missing/unreadable `appdata0.rpf` gives. Our registers match exactly.
+"the game opens `<archive>.rpf` and one step failed"; the register signature `rax=rbx=rcx=0,
+rdx=0x66` is what a missing/unreadable `<archive>.rpf` gives. Our registers match exactly.
 
-`appdata0.rpf` is present in the payload (8880 bytes, valid `RPF9` header), and the launcher
+`<archive>.rpf` is present in the payload (8880 bytes, valid `RPF9` header), and the launcher
 already sets the child's working directory to the payload folder. Whether the image opens it
 through a `G:` path is UNKNOWN — the reference maps `G:` to the executable's folder, and this
 host has no `G:`.

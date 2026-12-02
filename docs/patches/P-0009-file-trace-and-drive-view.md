@@ -24,7 +24,7 @@ First attempt hooked `CreateFileW` only and caught nothing but the crash-dump wr
 attribute/find APIs found the real call:
 
 ```text
-FILE GetFileAttributesW path="G:\appdata0.rpf" ret=0xffffffff gle=3
+FILE GetFileAttributesW path="G:\<archive>.rpf" ret=0xffffffff gle=3
 ```
 
 `gle=3` is `ERROR_PATH_NOT_FOUND`. The image is a console build and names its archives through
@@ -46,8 +46,8 @@ the log (`resolved="\??\C:\…"`).
 ## Result (MEASURED, run pid 30780)
 
 ```text
-FILE GetFileAttributesW path="G:\appdata0.rpf" ret=0x20 gle=0
-CRED factory 0x20 OpenFile path="G:\appdata0.rpf" … -> S_OK
+FILE GetFileAttributesW path="G:\<archive>.rpf" ret=0x20 gle=0
+CRED factory 0x20 OpenFile path="G:\<archive>.rpf" … -> S_OK
 … 12 archives opened: appdata0, common, movies, shaders, anim, data, levels,
   navmeshes, packs, textures, audio, script
 ```

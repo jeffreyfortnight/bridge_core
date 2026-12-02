@@ -11,7 +11,7 @@ placeholder.
 ## What the image asked for (MEASURED)
 
 ```text
-CRED factory 0x20 OpenFile path="G:\appdata0.rpf"
+CRED factory 0x20 OpenFile path="G:\<archive>.rpf"
      iid={43704F9F-27C6-4A9F-8815-D16527894DF4}
 ```
 
