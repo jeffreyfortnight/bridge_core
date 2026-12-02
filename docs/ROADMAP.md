@@ -6,6 +6,26 @@
 
 Слой совместимости, который запускает образ в read-only папке, даёт честные измерения и eventually позволяет управлять памятью/картинкой без снижения качества. Сейчас приоритет — стабильный запуск и честные данные, не FPS.
 
+## Target envelope — закреплено 2026-12-02
+
+Источник: `docs/inbox/RA-0005/targets_screenshot.png`. **REPORTED**, закрытый проект Whiplash NVIDIA (Victory base), не наш замер. Условия источника: Ryzen 7 5800X3D / 32 GB / RTX 5070 Ti, Series X, 4K DLSS Quality, Chapter 1 Boat Scene, RT OFF. Наши условия отличаются (другой CPU/GPU и 1440p), поэтому сравнение — по normalize-метрикам кадра, а не по «как есть».
+
+| Метрика | REPORTED source | REPORTED target (должны достичь) | STRETCH (приоритет — превзойти) |
+|---|---|---|---|
+| Submitting thread total | 63.7 → 26.2 ms | ≤ 26.2 ms | ≤ 20 ms |
+| Copies in card memory | 12.8 → 1.7 ms | ≤ 1.7 ms | ≤ 1.2 ms |
+| CPU buffer copies / frame | 24.5–30.8 → 8.4–14.3 ms (41–56 MB) | ≤ 14.3 ms и ≤ 56 MB | ≤ 8 ms и ≤ 40 MB |
+| SEND_OWN runs / bytes | 446 / 31.5 MB → 48 / 16.9 MB | ≤ 48 runs, ≤ 16.9 MB | ≤ 32 runs, ≤ 12 MB |
+| GPU→CPU copy-back | 22.5–27.7 → 8.7–11.9 ms (2.0–2.4 MB) | ≤ 11.9 ms и ≤ 2.4 MB | ≤ 7 ms и ≤ 1.8 MB |
+| Front-pass refresh work + join | 16.0 + 2.1 → 9.2 + 0.62 ms | ≤ 9.2 + 0.62 ms | ≤ 7 + 0.4 ms |
+| Command-list steps | 33.9 → 16.4 ms | ≤ 16.4 ms | ≤ 12 ms |
+| Write-watch queries | 7.9 → 5.0 ms | ≤ 5.0 ms | ≤ 4 ms |
+| Sending lists + Present on submit | 3.3 → 0.0 ms | 0 ms | 0 ms + нет регресса Present |
+| Submit-thread sweep | 1.7 → 0.0 ms | 0 ms | 0 ms |
+| Result FPS | 14.7 → 22.2 (+51%) | ≥ 22.2 fps в comparability-сценарии | ≥ 25 fps render при 1440p DLSS Q, RT OFF; затем FG-лестница |
+
+Правило: STRETCH — цель, а не измерение. Ни одна строка не может быть названа «достигнутой» без нашего лога с dt/counters и p50/p95/p99. Приоритет пользователя: **превзойти**.
+
 ## E0 — офлайн-сборка (DONE, MEASURED)
 
 - Workspace `rtc/` и `proxy/` собираются из исходников, без внешних crates.

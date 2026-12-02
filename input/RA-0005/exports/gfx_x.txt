@@ -1,0 +1,11 @@
+# exports/gfx_x.txt — модуль-псевдоним gfx_x (3 импорта образа).   (RA-0004 + RQ-0005)
+# Формат (предположение RA-0004, см. build.rs): ExportName [typed=rust_symbol]
+# Строка без typed= остаётся argument-agnostic (как раньше).
+
+D3D12ConfigureVirtualMemoryX typed=rtc_typed_d3d12_configure_virtual_memory_x
+
+# RQ-0005: НОВАЯ строка. Старый stub-экспорт D3D12XboxCreateDevice (возвращал E_NOTIMPL) УДАЛИТЬ —
+# одно имя экспорта = один источник. Поведение по умолчанию (RTC_GFX_DEVICE не задан) = то же E_NOTIMPL.
+D3D12XboxCreateDevice typed=rtc_typed_d3d12_xbox_create_device
+
+# UNKNOWN: имя третьего экспорта gfx_x в репозитории отсутствует — оставьте вашу существующую строку как есть.

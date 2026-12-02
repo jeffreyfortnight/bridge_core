@@ -1,0 +1,15 @@
+# exports/alloc_shim.txt — модуль-псевдоним alloc_shim (12 импортов образа).   (RA-0004 + RQ-0005)
+# Формат (предположение RA-0004, см. build.rs): ExportName [typed=rust_symbol]
+
+XMemVirtualAlloc typed=rtc_typed_xmem_virtual_alloc
+
+# RQ-0005: четыре НОВЫЕ строки. Старые stub-экспорты с этими именами (возвращали 0) УДАЛИТЬ.
+# Имена слева — как в тексте RQ-0005; если ваши локальные импорты называются иначе, меняйте ТОЛЬКО левую колонку.
+# Поведение по умолчанию = старый stub (FALSE), плюс декодирование аргументов и запись в ledger.
+XMemMapPhysicalPages        typed=rtc_typed_xmem_map_physical_pages
+XMemMapPhysicalPagesScatter typed=rtc_typed_xmem_map_physical_pages_scatter
+XMemAllocatePhysicalPages   typed=rtc_typed_xmem_allocate_physical_pages
+XMemTransferMemory          typed=rtc_typed_xmem_transfer_memory
+
+# UNKNOWN: остальные строки (XMemVirtualQuery и др.) оставьте как есть. XMemVirtualQuery в RQ-0005 не типизируется:
+# если ledger покажет, что он предшествует IMG+0x1d8e505, это тема RQ-0006.
