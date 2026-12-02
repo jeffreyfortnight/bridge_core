@@ -1,13 +1,14 @@
 # STATE — bridge_core
 
-Updated: 2026-12-02 18:56
+Updated: 2026-12-02 19:10
 
 ## Current phase
 
-Phase E1i: child objects are wrapped (P-0014). `RA-0008` was filed as UNTRUSTED and only its
-diagnostic ideas were integrated locally (P-0015). The image creates the device, queues, fences,
-allocators and command lists successfully; console-only list slots `0x418`/`0x420` are answered
-`S_OK`. The stop is still two Xbox-only **device** slots. `RQ-0009` is prepared and published.
+Phase E1j: `RA-0009` was filed as UNTRUSTED and only its local frame-pacing probe was integrated
+(P-0016, default off). Device/queues/fences/allocators/lists still create successfully, and
+console-only list slots `0x418`/`0x420` are `S_OK`. Device slots `0x270`/`0x278` now have a
+MEASURED argument-to-signature fit, but the process stops later at `IMG+0x19f4f58`. `RQ-0010`
+is prepared and published.
 
 ## What is true locally (MEASURED)
 
@@ -30,17 +31,17 @@ allocators and command lists successfully; console-only list slots `0x418`/`0x42
 | 5 | `IMG+0x19f4f58` | `D3D12XboxCreateDevice` returned `E_NOTIMPL`; image asserts | P-0012/RA-0007 real device + 160-slot wrapper |
 | 6 | `d3d12.dll+0x2430e` | our stub swapped the wrong register: `rcx`/`rdx` carry return-slot/`this` in the opposite order on the PC side | P-0013 |
 
-## Current stop (E1i, MEASURED, run 28720)
+## Current stop (E1j, MEASURED, runs 30948/31220)
 
-`IMG+0x2478dee`: `call [rax+0x278]; test eax,eax; jns +0x34; int3`. Immediately before, the
-image called device slots `0x270` and `0x278`; our 160-slot device wrapper answered `E_NOTIMPL`
-for both. `rax=0x80004001` at the fault, so the image asserts on that HRESULT.
+`IMG+0x19f4f58`, `rax=0`, after `SetFrameIntervalX(0, 33333, 3, 0) -> S_OK` and
+`ScheduleFrameEventX(type=0 and 2, 0, NULL, 0) -> S_OK` (MEASURED runs 30948/31220). The
+`0x2478dee` device-slot assert is gone when the opt-in frame-pacing module is enabled.
+Level 2 produced **no slot 80 call** and the same stop; the answer's slot-80 prediction is
+REJECTED.
 
-MEASURED (runs 29984/24156/28312/12420): the preceding `QueryInterface` IID is the public
-IDXGIDevice interface; the real PC device also returns `E_NOINTERFACE` for it. Returning our
-device wrapper for that IID instead AVs at `IMG+0x2481d37` with `rax=0`. Returning `S_OK` from
-slots 78/79 moves the fault back to `IMG+0x19f4f58`. Both are DIAG-ONLY probes in P-0015,
-default off, not fixes.
+The 96 bytes before `int3` contain four `call rel32` targets: `IMG+0x58aad70`, `IMG+0x1f76810`,
+`IMG+0x24781d0`, `IMG+0x2478440`. The last three are followed by `test al,al; jne +1; int3`,
+so one of those booleans is false. `code_bytes` are filed in `RQ-0010`.
 
 A live executable-pointer vtable scan is NOT a safe bound (MEASURED: 160/41/30/160 for
 list/queue/fence/allocator because it walks into adjacent tables). Bounds now come from the
@@ -48,9 +49,10 @@ local SDK header count: list 81, queue 19, fence 11, allocator 9.
 
 ## Next
 
-1. Wait for `RA-0009`. It asks for a derived IDXGIDevice path or exact signatures for device
-   slots `0x270`/`0x278`, now with the raw argument trace and both experiment outcomes.
-2. Do not call either DIAG-ONLY probe a fix. `E_NOTIMPL` is honest and the image asserts on it.
+1. Wait for `RA-0009`-follow-up `RA-0010`: identify the three calls before `IMG+0x19f4f58` and
+   what consumes the frame-pacing registration.
+2. Keep `RTC_FRAMEPACE_X` off by default. `RA-0009`'s mapping is a DIAG-ONLY HYPOTHESIS until a
+   run survives the first tick.
 3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
 
 ## Decisions

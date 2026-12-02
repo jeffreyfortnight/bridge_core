@@ -139,6 +139,11 @@ fn emit(s: &str) {
     unsafe { OutputDebugStringA(b.as_ptr()) };
 }
 
+/// Shared log entry for sibling diagnostic modules (framepace).
+pub fn log(msg: &str) {
+    emit(msg);
+}
+
 macro_rules! dlog {
     ($($a:tt)*) => { emit(&format!($($a)*)) };
 }
@@ -724,6 +729,8 @@ pub fn install_overrides() {
     set_override(36, create_fence_x as usize);
     set_override(48, create_queue_x as usize);
     set_override(73, create_list_x as usize);
+    // RA-0009 DIAG-ONLY: off by default; slots 78/79/80 stay E_NOTIMPL otherwise.
+    crate::framepace::install(set_override);
 }
 
 // 0x248 `CreateCommandListX(this, desc, allocator, pipeline, riid, out)`.

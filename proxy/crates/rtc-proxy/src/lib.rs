@@ -24,6 +24,8 @@ mod diag_veh;
 #[cfg(rtc_module = "gfx_x")]
 mod devwrap;
 #[cfg(rtc_module = "gfx_x")]
+mod framepace;
+#[cfg(rtc_module = "gfx_x")]
 mod objwrap;
 #[cfg(rtc_module = "gfx_x")]
 mod typed_gfx;

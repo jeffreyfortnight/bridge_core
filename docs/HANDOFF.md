@@ -1,6 +1,6 @@
 # HANDOFF — bridge_core
 
-Updated: 2026-12-02 18:56
+Updated: 2026-12-02 19:10
 
 ## If the session changes, read this first
 
@@ -67,27 +67,28 @@ requires a written out-pointer.** Returning a failure cannot unblock it.
 - `exports/cred_x.txt` (P-0007): `DStorageGetFactory ret=hr_notimpl` — no more `S_OK` without
   a written out-pointer.
 
-## Current stop (E1i, MEASURED, runs 29984/24156/28312/12420)
+## Current stop (E1j, MEASURED, runs 20376/30948/31220)
 
-P-0014 wraps queues, fences, allocators and command lists handed to the image. Console-only
-list slots `0x418`/`0x420` are answered `S_OK` as no-ops; the old `IMG+0x2478bd4` stop is gone.
-`RA-0008` was filed as UNTRUSTED in `docs/inbox/RA-0008/`; only local diagnostics were integrated
-(P-0015). The proposed `devwrap.rs` was NOT copied — it is not drop-in and still calls 78/79 UNKNOWN.
+P-0014 wraps child objects. P-0015 filed RA-0008 as UNTRUSTED and added DIAG-ONLY probes.
+P-0016 filed RA-0009 as UNTRUSTED and added an opt-in `framepace.rs` probe (default off). The
+external `devwrap.rs` replacements were NOT copied: not drop-in, and the claimed struct-return
+defect is contradicted by our local SELFTEST.
 
-Stop remains `IMG+0x2478dee` (`call [rax+0x278]; test eax,eax; jns +0x34; int3`). New facts:
-the preceding QI IID is IDXGIDevice (identified locally in the SDK header); the real PC device
-also returns `E_NOINTERFACE` for it. Our DIAG-ONLY probe returning our wrapper for that IID
-AVs at `IMG+0x2481d37` with `rax=0`; the probe returning `S_OK` for 78/79 moves the fault back
-to `IMG+0x19f4f58`. Neither is a fix; both are env-gated and default off.
+With `RTC_FRAMEPACE_X=1`, device slots `0x270`/`0x278` are accepted as
+`SetFrameIntervalX(0,33333,3,0)` and `ScheduleFrameEventX(type=0/2,0,NULL,0)`, both `S_OK`.
+`0x8235=33333` and `30.0003 Hz` are MEASURED. The `0x2478dee` assert is gone. Level 2 adds
+**no slot 80 call** and the same new stop: `IMG+0x19f4f58`, `rax=0`. Four `call rel32` targets
+were decoded before the `int3`: `IMG+0x58aad70`, `IMG+0x1f76810`, `IMG+0x24781d0`,
+`IMG+0x2478440`; the last three are followed by `test al,al; jne +1; int3`.
 
-`RQ-0009` is prepared, alias-only and published (commit `cca1c79`).
+`RQ-0010` is prepared, alias-only and published (commit `6ffbe2e`).
 
 ## Next step
 
-Wait for `RA-0009`. Do not call the DIAG-ONLY probes fixes and do not guess slots `0x270`/`0x278`
-locally. Keep the child-wrapper bounds from the SDK header count (list 81, queue 19, fence 11,
-allocator 9); the live executable-pointer scan overcounts into adjacent vtables and is
-diagnostic only.
+Wait for `RA-0010`. Keep `RTC_FRAMEPACE_X` off by default — the mapping is a DIAG-ONLY
+HYPOTHESIS until a run survives the first tick. Keep the child-wrapper bounds from the SDK
+header count (list 81, queue 19, fence 11, allocator 9); the live executable-pointer scan
+overcounts into adjacent vtables and is diagnostic only.
 
 Reproduce:
 

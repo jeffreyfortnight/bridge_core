@@ -103,6 +103,18 @@
 - [Next] Wait for `RA-0009`; do not label either DIAG-ONLY probe a fix.
 - [Risks] The external answer did not derive the ABI. Without a real IDXGIDevice path or exact slot signatures, the process still never reaches the first tick; E2 metrics remain blocked.
 
+## 2026-12-02 — entry 012
+
+- [Done] Received `implement-rq-0009-rust-replacements.zip`, filed it in `docs/inbox/RA-0009/` (`source.zip`, `source/`, `ANSWER.md`, `NOTES.md`) and marked it UNTRUSTED. No prebuilt binary was run; only Rust/Markdown text was in the archive.
+- [Done] Rejected the proposed complete `devwrap.rs` for the same drop-in reasons as RA-0008; its `IID_XBOX_DEV=None` would remove a working contract and its struct-return "defect" claim is contradicted by our MEASURED P-0013 SELFTEST.
+- [Done] P-0016: added locally rewritten `framepace.rs`, opt-in via `RTC_FRAMEPACE_X` (also accepts `BRIDGE_FRAMEPACE_X`). Levels 1/2 install slots 78/79/(80); default Off changes nothing. The invented `third>16` rejection was removed because that argument's meaning is UNKNOWN.
+- [Done] Run 20376 (MEASURED, baseline): `FRAME opt-in level=Off`, old stop unchanged.
+- [Done] Run 30948 (MEASURED, level 1): `SetFrameIntervalX(0,33333,3,0) -> S_OK` and `ScheduleFrameEventX(type=0/2,0,NULL,0) -> S_OK`; `0x8235=33333`, 30.0003 Hz. New stop `IMG+0x19f4f58`, `rax=0`.
+- [Done] Run 31220 (MEASURED, level 2): no slot 80 call, same stop; the answer's slot-80 prediction is REJECTED. Decoded four `call rel32` targets before the new `int3`.
+- [Done] Final `check --exe` OK, 0 missing imports. Prepared alias-only `docs/outbox/RQ-0010.md` and published it (commit `6ffbe2e`).
+- [Next] Wait for `RA-0010`; keep `RTC_FRAMEPACE_X` off by default.
+- [Risks] The frame-pacing mapping is still a DIAG-ONLY HYPOTHESIS: no run survives the first tick, so E2 metrics remain blocked.
+
 
 
 
