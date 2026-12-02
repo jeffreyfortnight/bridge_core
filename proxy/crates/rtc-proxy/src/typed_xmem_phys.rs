@@ -58,6 +58,18 @@ pub fn describe_region(va: usize, regions: &[Region]) -> String {
     }
 }
 
+/// Read the full word array (bounded) for actual mapping, not just the trace preview.
+pub fn read_all_words(ptr: usize, count: usize) -> Vec<usize> {
+    if ptr == 0 || count == 0 || count > (1 << 20) {
+        return Vec::new();
+    }
+    let bytes = read_bytes_guarded(ptr, count * core::mem::size_of::<usize>());
+    bytes
+        .chunks_exact(core::mem::size_of::<usize>())
+        .map(|c| usize::from_le_bytes(c.try_into().unwrap()))
+        .collect()
+}
+
 pub fn preview_words(words: &[usize], total: usize) -> String {
     let v: Vec<String> = words.iter().map(|w| format!("{w:#x}")).collect();
     let more = total.saturating_sub(words.len());
@@ -116,21 +128,41 @@ pub unsafe extern "system" fn rtc_typed_xmem_map_physical_pages(
     let _ = ensure_init();
     let seq = set_last_call(CALL_XMEM_MAP_PHYSICAL_PAGES);
     let regions = regions_snapshot();
-    let pages = read_words(page_array as usize, number_of_pages, PREVIEW_MAX);
-    // PRECEDENT (Win32 MapUserPhysicalPages): PageArray==NULL означает «снять отображение». Для X-варианта UNKNOWN.
-    let null_note = if page_array.is_null() { " page_array=NULL(unmap? UNKNOWN for X variant)" } else { "" };
-    finish(
-        seq,
-        "XMemMapPhysicalPages",
-        format!("a0={:#x} a1={number_of_pages:#x} a2={:#x}", virtual_address as usize, page_array as usize),
-        format!(
-            "va {} | pages{} (read {}/{}){null_note}",
-            describe_region(virtual_address as usize, &regions),
-            preview_words(&pages, number_of_pages),
-            pages.len(),
-            number_of_pages
-        ),
-    )
+    let preview = read_words(page_array as usize, number_of_pages, PREVIEW_MAX);
+    let head = format!(
+        "CALL typed XMemMapPhysicalPages a0={:#x} a1={number_of_pages:#x} a2={:#x} | va {} | pages{} (read {}/{})",
+        virtual_address as usize,
+        page_array as usize,
+        describe_region(virtual_address as usize, &regions),
+        preview_words(&preview, number_of_pages),
+        preview.len(),
+        number_of_pages
+    );
+
+    let result = if page_array.is_null() {
+        // PRECEDENT (Win32 MapUserPhysicalPages): NULL page array means unmap.
+        crate::phys_map::unmap(virtual_address, number_of_pages)
+    } else {
+        let full = read_all_words(page_array as usize, number_of_pages);
+        if full.len() != number_of_pages {
+            Err(87)
+        } else {
+            crate::phys_map::map_contiguous(virtual_address, &full)
+        }
+    };
+    match result {
+        Ok(mapped) => {
+            ledger_ret(seq, 1);
+            trace(&format!("{head} | ret=1 gle=0 grade=MEASURED-MAPPING mapped={mapped} | caller={}", crate::diag_veh::backtrace_string(0, 6)));
+            1
+        }
+        Err(e) => {
+            unsafe { SetLastError(e) };
+            ledger_ret(seq, 0);
+            trace(&format!("{head} | ret=0 gle={e} grade=HONEST-FAILURE reason=\"section mapping refused\" | caller={}", crate::diag_veh::backtrace_string(0, 6)));
+            0
+        }
+    }
 }
 
 /// `XMemMapPhysicalPagesScatter`: 3 аргумента; первый — МАССИВ адресов.
@@ -144,19 +176,41 @@ pub unsafe extern "system" fn rtc_typed_xmem_map_physical_pages_scatter(
     let _ = ensure_init();
     let seq = set_last_call(CALL_XMEM_MAP_PHYSICAL_PAGES_SCATTER);
     let regions = regions_snapshot();
-    let vas = read_words(virtual_address_array as usize, number_of_pages, PREVIEW_MAX);
-    let pages = read_words(page_array as usize, number_of_pages, PREVIEW_MAX);
-    let first = vas.first().map(|v| describe_region(*v, &regions)).unwrap_or_else(|| "no_va_read".into());
-    finish(
-        seq,
-        "XMemMapPhysicalPagesScatter",
-        format!("a0={:#x} a1={number_of_pages:#x} a2={:#x}", virtual_address_array as usize, page_array as usize),
-        format!(
-            "va_array{} first_va {first} | pages{}",
-            preview_words(&vas, number_of_pages),
-            preview_words(&pages, number_of_pages)
-        ),
-    )
+    let va_preview = read_words(virtual_address_array as usize, number_of_pages, PREVIEW_MAX);
+    let page_preview = read_words(page_array as usize, number_of_pages, PREVIEW_MAX);
+    let first = va_preview.first().map(|v| describe_region(*v, &regions)).unwrap_or_else(|| "no_va_read".into());
+    let head = format!(
+        "CALL typed XMemMapPhysicalPagesScatter a0={:#x} a1={number_of_pages:#x} a2={:#x} | va_array{} first_va {first} | pages{}",
+        virtual_address_array as usize,
+        page_array as usize,
+        preview_words(&va_preview, number_of_pages),
+        preview_words(&page_preview, number_of_pages)
+    );
+
+    let vas = read_all_words(virtual_address_array as usize, number_of_pages);
+    let pages = read_all_words(page_array as usize, number_of_pages);
+    let mut mapped = 0usize;
+    let mut error = 0u32;
+    if vas.len() == number_of_pages && pages.len() == number_of_pages {
+        for (va, number) in vas.iter().zip(pages.iter()) {
+            match crate::phys_map::map_contiguous(*va as *mut c_void, &[*number]) {
+                Ok(_) => mapped += 1,
+                Err(e) => { error = e; break; }
+            }
+        }
+    } else {
+        error = 87;
+    }
+    if error == 0 {
+        ledger_ret(seq, 1);
+        trace(&format!("{head} | ret=1 gle=0 grade=MEASURED-MAPPING mapped={mapped} | caller={}", crate::diag_veh::backtrace_string(0, 6)));
+        1
+    } else {
+        unsafe { SetLastError(error) };
+        ledger_ret(seq, 0);
+        trace(&format!("{head} | ret=0 gle={error} grade=HONEST-FAILURE mapped={mapped} | caller={}", crate::diag_veh::backtrace_string(0, 6)));
+        0
+    }
 }
 
 /// `XMemAllocatePhysicalPages`: `XMemFlags` — u64 по значению; `NumberOfPages` — in/out указатель.

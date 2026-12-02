@@ -16,7 +16,8 @@
 use core::ffi::c_void;
 use core::ptr::null_mut;
 use crate::objwrap::{self, Kind};
-use std::sync::{Once, OnceLock};
+use crate::stop_ring::StopRing;
+use std::sync::{Mutex, Once, OnceLock};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 // ---------------------------------------------------------------- constants
@@ -119,6 +120,7 @@ unsafe extern "system" {
 static LOGGER: AtomicUsize = AtomicUsize::new(0);
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 static NIMPL_CALLS: AtomicUsize = AtomicUsize::new(0);
+static SLOT_RING: OnceLock<Mutex<StopRing>> = OnceLock::new();
 
 /// Route devwrap logging into your existing logger: `devwrap::set_logger(my_log)`.
 pub fn set_logger(f: fn(&str)) {
@@ -227,10 +229,15 @@ extern "system" fn high_slot_hit(slot: u32, regs: *const u64, frame: *const u64)
     let ret = unsafe { *frame };
     let experiment = (i == 78 || i == 79) && experiment_s_ok_78_79();
     let result = if experiment { S_OK } else { E_NOTIMPL };
+    let ring = {
+        let m = SLOT_RING.get_or_init(|| Mutex::new(StopRing::new()));
+        let mut guard = m.lock().unwrap_or_else(|e| e.into_inner());
+        guard.note(i as u16, result)
+    };
     dlog!(
         "DEV slot={:#x} off={:#x} (#{}) rcx={:#x} rdx={:#x} r8={:#x} r9={:#x} \
-         stk0={:#x} stk1={:#x} stk2={:#x} stk3={:#x} ret={:#x} -> {}",
-        i, i * 8, n, r[0], r[1], r[2], r[3], s[0], s[1], s[2], s[3], ret,
+         stk0={:#x} stk1={:#x} stk2={:#x} stk3={:#x} ret={:#x} ring={:?} -> {}",
+        i, i * 8, n, r[0], r[1], r[2], r[3], s[0], s[1], s[2], s[3], ret, ring,
         if experiment { "S_OK (DIAG-ONLY EXPERIMENT, not a fix)" } else { "E_NOTIMPL (honest failure)" }
     );
     result

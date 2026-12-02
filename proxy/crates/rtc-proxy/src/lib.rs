@@ -22,17 +22,23 @@ mod typed_common;
 #[cfg(any(rtc_module = "alloc_shim", rtc_module = "gfx_x"))]
 mod diag_veh;
 #[cfg(rtc_module = "gfx_x")]
+mod code_scan;
+#[cfg(rtc_module = "gfx_x")]
 mod devwrap;
 #[cfg(rtc_module = "gfx_x")]
 mod framepace;
 #[cfg(rtc_module = "gfx_x")]
 mod objwrap;
 #[cfg(rtc_module = "gfx_x")]
+mod stop_ring;
+#[cfg(rtc_module = "gfx_x")]
 mod typed_gfx;
 #[cfg(rtc_module = "gfx_x")]
 mod typed_gfx_device;
 #[cfg(rtc_module = "alloc_shim")]
 mod page_pool;
+#[cfg(rtc_module = "alloc_shim")]
+mod phys_map;
 #[cfg(rtc_module = "alloc_shim")]
 mod typed_xmem_phys;
 #[cfg(rtc_module = "cred_x")]

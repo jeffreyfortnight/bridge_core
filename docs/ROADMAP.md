@@ -36,16 +36,17 @@
 - Proxy-DLL для всех реально недостающих модулей, child PATH, entry-spin injection.
 - Критерий: entry point достигнут; `rtc-proxy-build check` OK; рекурсивная проверка импортов OK.
 
-## E1c–E1j — контракты запуска (IN PROGRESS, фаза E1j; REPORTED из STATE/HANDOFF)
+## E1c–E1k — контракты запуска (IN PROGRESS, фаза E1k; REPORTED из STATE/HANDOFF)
 
 - Typed wrappers для `XMemVirtualAlloc`, `D3D12ConfigureVirtualMemoryX`.
 - Локально добавлены strip large pages, region_bridge, VEH trace.
 - Закрыты семь стен: storage factory, drive view, archive open, physical pages, real device, struct-return ABI, child objects (`P-0008`…`P-0014`).
 - Критерий выхода остаётся прежним: образ живёт дольше первого тика, лог содержит `IDENT`, `PATCH`, `PFIRST`. `IDENT`/`PATCH` подтверждены в логе run 28720, `PFIRST` — нет.
-- Текущий факт (REPORTED): device, queues, fences, allocators и command lists создаются с `hr=0x0`; консольные слоты list `0x418`/`0x420` отвечают `S_OK`. `RA-0008`/`RA-0009` зафиксированы как UNTRUSTED; встроены только локальные DIAG-ONLY probe (P-0015/P-0016, default off).
-- MEASURED: при `RTC_FRAMEPACE_X=1` слоты `0x270`/`0x278` приняты как `SetFrameIntervalX(0,33333,3,0)` и `ScheduleFrameEventX(type=0/2,0,NULL,0)`, оба `S_OK`; `0x8235=33333` = 30.0003 Hz. Stop `IMG+0x2478dee` ушёл. Level 2 не вызвал слот 80 и дал тот же новый stop `IMG+0x19f4f58`, `rax=0`.
-- Новый stop (MEASURED): перед `int3` четыре `call rel32` — `IMG+0x58aad70`, `IMG+0x1f76810`, `IMG+0x24781d0`, `IMG+0x2478440`; последние три проверяются через `test al,al; jne +1`.
-- Следующий шаг: ждать `RA-0010` на эти три вызова и на то, кто потребляет frame-pacing регистрацию. `RTC_FRAMEPACE_X` остаётся off по умолчанию.
+- Текущий факт (REPORTED): device, queues, fences, allocators и command lists создаются с `hr=0x0`; консольные слоты list `0x418`/`0x420` отвечают `S_OK`. `RA-0008`/`RA-0009` зафиксированы как UNTRUSTED, `RA-0010` — как безопасный архив с проверяемыми утверждениями; встроены локально переписанные диагностика и контракты (P-0015…P-0017).
+- MEASURED (run 22484): placeholder reserve/split/replace через `VirtualAlloc2` и physical-page map/unmap через `MapViewOfFileEx`/`UnmapViewOfFile` теперь возвращают успех (`gle=0`), включая 752/1600/160/16/432 страницы. Unit-тесты 29+35 зелёные, `check --exe` OK.
+- Stop (MEASURED): `IMG+0x19f4f58`, `rax=0`. Из четырёх `call rel32` перед `int3` напрямую проверяется только последний — `IMG+0x2478440` (return address `IMG+0x19f4f54`), `test al,al; jne +1; int3`.
+- GDKX подтвердил сигнатуры frame pacing и event types; `SetFrameIntervalX` может вернуть `S_FALSE`, но мы оставили `S_OK` ради DIAG-ONLY преемственности — это возможный источник ошибки.
+- Следующий шаг: ждать `RA-0011` на `IMG+0x2478440` и ожидаемый HRESULT. `RTC_FRAMEPACE_X` остаётся off по умолчанию. Списки внешних репозиториев и что мы берём — `docs/REPOSITORY_REVIEW.md`.
 
 ## E2 — первый честный кадр
 

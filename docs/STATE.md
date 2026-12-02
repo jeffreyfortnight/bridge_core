@@ -1,14 +1,13 @@
 # STATE — bridge_core
 
-Updated: 2026-12-02 19:10
+Updated: 2026-12-02 19:40
 
 ## Current phase
 
-Phase E1j: `RA-0009` was filed as UNTRUSTED and only its local frame-pacing probe was integrated
-(P-0016, default off). Device/queues/fences/allocators/lists still create successfully, and
-console-only list slots `0x418`/`0x420` are `S_OK`. Device slots `0x270`/`0x278` now have a
-MEASURED argument-to-signature fit, but the process stops later at `IMG+0x19f4f58`. `RQ-0010`
-is prepared and published.
+Phase E1k: `RA-0010` diagnostics and GDKX-derived memory contracts are integrated (P-0017).
+Placeholder reserve/split/replace and physical-page map/unmap now succeed. Frame pacing is still
+a DIAG-ONLY opt-in probe. The process stops later at the same `IMG+0x19f4f58` guard; the asserted
+call is `IMG+0x2478440`. `RQ-0011` is prepared and published.
 
 ## What is true locally (MEASURED)
 
@@ -31,17 +30,21 @@ is prepared and published.
 | 5 | `IMG+0x19f4f58` | `D3D12XboxCreateDevice` returned `E_NOTIMPL`; image asserts | P-0012/RA-0007 real device + 160-slot wrapper |
 | 6 | `d3d12.dll+0x2430e` | our stub swapped the wrong register: `rcx`/`rdx` carry return-slot/`this` in the opposite order on the PC side | P-0013 |
 
-## Current stop (E1j, MEASURED, runs 30948/31220)
+## Current stop (E1k, MEASURED, run 22484)
 
-`IMG+0x19f4f58`, `rax=0`, after `SetFrameIntervalX(0, 33333, 3, 0) -> S_OK` and
-`ScheduleFrameEventX(type=0 and 2, 0, NULL, 0) -> S_OK` (MEASURED runs 30948/31220). The
-`0x2478dee` device-slot assert is gone when the opt-in frame-pacing module is enabled.
-Level 2 produced **no slot 80 call** and the same stop; the answer's slot-80 prediction is
-REJECTED.
+`IMG+0x19f4f58`, `rax=0`. All `XMemVirtualAlloc` placeholder reserve/split/replace calls and all
+`XMemMapPhysicalPages` map/unmap calls now return success with `gle=0` (752, 1600, 160, 16 and
+432 pages mapped in run 22484). The stop is therefore not a memory-contract failure.
 
-The 96 bytes before `int3` contain four `call rel32` targets: `IMG+0x58aad70`, `IMG+0x1f76810`,
-`IMG+0x24781d0`, `IMG+0x2478440`. The last three are followed by `test al,al; jne +1; int3`,
-so one of those booleans is false. `code_bytes` are filed in `RQ-0010`.
+Of the four `call rel32` candidates in the 96 bytes before `int3`, only the last one is directly
+guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, followed by
+`test al,al; jne +1; int3`. Earlier wording that said "last three" was imprecise; corrected by
+the local `code_scan` module and filed in `RQ-0011`.
+
+Frame pacing remains DIAG-ONLY: `SetFrameIntervalX(0,33333,3,0) -> S_OK` and
+`ScheduleFrameEventX(type=0 ORIGIN and type=2 DISPLAY_FLIP,0,NULL,0) -> S_OK`. GDKX says
+`SetFrameIntervalX` may return `S_FALSE`; keeping `S_OK` is deliberate for trace continuity and
+could be wrong. Slot 80 is trace-only E_NOTIMPL and was never called.
 
 A live executable-pointer vtable scan is NOT a safe bound (MEASURED: 160/41/30/160 for
 list/queue/fence/allocator because it walks into adjacent tables). Bounds now come from the
@@ -49,10 +52,9 @@ local SDK header count: list 81, queue 19, fence 11, allocator 9.
 
 ## Next
 
-1. Wait for `RA-0009`-follow-up `RA-0010`: identify the three calls before `IMG+0x19f4f58` and
-   what consumes the frame-pacing registration.
-2. Keep `RTC_FRAMEPACE_X` off by default. `RA-0009`'s mapping is a DIAG-ONLY HYPOTHESIS until a
-   run survives the first tick.
+1. Wait for `RA-0011`: identify `IMG+0x2478440` and the expected HRESULT/boolean now that the
+   memory contracts succeed.
+2. Keep `RTC_FRAMEPACE_X` off by default until a run survives the first tick.
 3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
 
 ## Decisions

@@ -21,6 +21,7 @@
 //! Метки: MEASURED / HYPOTHESIS / PRECEDENT / UNKNOWN.
 
 use core::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 
 use crate::typed_common::*;
@@ -31,6 +32,9 @@ pub const MEM_RESERVE: u32 = 0x0000_2000;
 /// То же значение, что MEM_DECOMMIT (0x4000); в VirtualAlloc2-контексте — MEM_REPLACE_PLACEHOLDER.
 pub const MEM_REPLACE_PLACEHOLDER: u32 = 0x0000_4000;
 pub const MEM_RESERVE_PLACEHOLDER: u32 = 0x0004_0000;
+/// VirtualFree flags used to split a placeholder before replacing part of it (PRECEDENT).
+pub const MEM_RELEASE: u32 = 0x0000_8000;
+pub const MEM_PRESERVE_PLACEHOLDER: u32 = 0x0000_0002;
 pub const MEM_RESET: u32 = 0x0008_0000;
 pub const MEM_TOP_DOWN: u32 = 0x0010_0000;
 pub const MEM_WRITE_WATCH: u32 = 0x0020_0000;
@@ -142,10 +146,16 @@ pub fn translate(size: usize, alloc_type: u32, xmem_flags: u64, protect_raw: u32
     if alloc_type & (MEM_RESET | MEM_RESET_UNDO | MEM_ROTATE) != 0 {
         reject!(ERROR_INVALID_PARAMETER, "MEM_RESET/RESET_UNDO/ROTATE not valid for XMemVirtualAlloc (PRECEDENT)");
     }
-    if alloc_type & (MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER) != 0 {
-        reject!(
-            ERROR_NOT_SUPPORTED,
-            "placeholder semantics need VirtualAlloc2; not implemented here (UNKNOWN whether image uses them)"
+    if alloc_type & MEM_REPLACE_PLACEHOLDER != 0 {
+        // MEASURED (run 4016): the image reserves a placeholder, then replaces a smaller
+        // subrange of it. GDKX docs say this is the documented placeholder workflow.
+        t.notes.push(
+            "MEM_REPLACE_PLACEHOLDER -> VirtualAlloc2 replace/split placeholder (PRECEDENT)".into(),
+        );
+    }
+    if alloc_type & MEM_RESERVE_PLACEHOLDER != 0 {
+        t.notes.push(
+            "MEM_RESERVE_PLACEHOLDER -> VirtualAlloc2 reserve placeholder (PRECEDENT)".into(),
         );
     }
     if alloc_type & (MEM_COMMIT | MEM_RESERVE) == 0 {
@@ -292,8 +302,47 @@ pub fn clear_regions_for_test() {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn VirtualAlloc(addr: *mut c_void, size: usize, alloc_type: u32, protect: u32) -> *mut c_void;
+    fn VirtualFree(addr: *mut c_void, size: usize, free_type: u32) -> i32;
+    fn GetModuleHandleW(name: *const u16) -> isize;
+    fn GetProcAddress(module: isize, name: *const u8) -> isize;
     fn GetLastError() -> u32;
     fn SetLastError(code: u32);
+}
+
+#[cfg(windows)]
+type VirtualAlloc2Fn = unsafe extern "system" fn(
+    isize,
+    *mut c_void,
+    usize,
+    u32,
+    u32,
+    *mut c_void,
+    u32,
+) -> *mut c_void;
+
+#[cfg(windows)]
+static VIRTUAL_ALLOC2: AtomicUsize = AtomicUsize::new(0);
+
+/// Resolve VirtualAlloc2 lazily: avoids a hard import and works when the API is absent.
+#[cfg(windows)]
+unsafe fn virtual_alloc2() -> Option<VirtualAlloc2Fn> {
+    let mut p = VIRTUAL_ALLOC2.load(Relaxed);
+    if p == 0 {
+        // MEASURED on this host: kernel32.dll does NOT export VirtualAlloc2;
+        // kernelbase.dll and the memory API-set do. Try both before refusing.
+        for dll in ["kernelbase.dll\0", "api-ms-win-core-memory-l1-1-4.dll\0"] {
+            let name: Vec<u16> = dll.encode_utf16().collect();
+            let module = unsafe { GetModuleHandleW(name.as_ptr()) };
+            if module != 0 {
+                p = unsafe { GetProcAddress(module, b"VirtualAlloc2\0".as_ptr()) } as usize;
+                if p != 0 {
+                    break;
+                }
+            }
+        }
+        VIRTUAL_ALLOC2.store(p, Relaxed);
+    }
+    if p == 0 { None } else { Some(unsafe { core::mem::transmute(p) }) }
 }
 
 /// Экспортируется под именем `XMemVirtualAlloc` через `typed=` в exports/alloc_shim.txt (см. build.rs).
@@ -327,7 +376,37 @@ pub unsafe extern "system" fn rtc_typed_xmem_virtual_alloc(
             core::ptr::null_mut()
         }
         Decision::Call { alloc_type: host_type, protect } => {
-            let r = unsafe { VirtualAlloc(base, size, host_type, protect) };
+            let r = unsafe {
+                if host_type & MEM_REPLACE_PLACEHOLDER != 0 {
+                    if base.is_null() {
+                        SetLastError(ERROR_INVALID_PARAMETER);
+                        core::ptr::null_mut()
+                    } else {
+                        // MEASURED (run 4016): the image replaces a smaller subrange of a
+                        // previously reserved placeholder. Split it first, then replace.
+                        unsafe {
+                            VirtualFree(base, size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
+                        }
+                        match virtual_alloc2() {
+                            Some(f) => f(-1, base, size, host_type, protect, core::ptr::null_mut(), 0),
+                            None => {
+                                SetLastError(ERROR_NOT_SUPPORTED);
+                                core::ptr::null_mut()
+                            }
+                        }
+                    }
+                } else if host_type & MEM_RESERVE_PLACEHOLDER != 0 {
+                    match virtual_alloc2() {
+                        Some(f) => f(-1, base, size, host_type, protect, core::ptr::null_mut(), 0),
+                        None => {
+                            SetLastError(ERROR_NOT_SUPPORTED);
+                            core::ptr::null_mut()
+                        }
+                    }
+                } else {
+                    VirtualAlloc(base, size, host_type, protect)
+                }
+            };
             let gle = if r.is_null() { unsafe { GetLastError() } } else { 0 };
             let recorded = if r.is_null() {
                 false
@@ -401,10 +480,10 @@ mod tests {
         let pol = Policy::default();
         assert!(matches!(translate(1, MEM_RESERVE | 0x0000_0001, 1, 4, &pol).decision, Decision::Reject { .. }));
         assert!(matches!(translate(1, MEM_RESET, 1, 4, &pol).decision, Decision::Reject { .. }));
-        assert!(matches!(
-            translate(1, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, 1, 1, &pol).decision,
-            Decision::Reject { error: ERROR_NOT_SUPPORTED, .. }
-        ));
+        let ph = translate(0xB9_0000, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, 1, 4, &pol);
+        assert!(matches!(ph.decision, Decision::Call { alloc_type, .. } if alloc_type & MEM_RESERVE_PLACEHOLDER != 0));
+        let rp = translate(0xA0_0000, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, 3, 0x1004, &pol);
+        assert!(matches!(rp.decision, Decision::Call { alloc_type, .. } if alloc_type & MEM_REPLACE_PLACEHOLDER != 0));
         assert!(matches!(translate(0, MEM_RESERVE, 1, 4, &pol).decision, Decision::Reject { .. }));
     }
 

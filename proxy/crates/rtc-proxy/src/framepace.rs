@@ -1,255 +1,308 @@
-//! framepace.rs — DIAG-ONLY software translation of console frame-pacing device slots.
+//! framepace.rs — DIAG-ONLY frame-pacing device slots 78/79, trace-only slot 80.
 //!
-//! Derived from RA-0009 (UNTRUSTED until local verification):
-//!   slot 78 / 0x270: SetFrameIntervalX(output, length_us, third, flags)
-//!   slot 79 / 0x278: ScheduleFrameEventX(type, offset_us, params, flags)
-//!   slot 80 / 0x280: WaitFrameEventX(type, timeout_ms, params, flags, token*)
+//! Slots (MEASURED mapping in RQ-0010, signatures now MEASURED from local GDKX docs):
+//!   78 / 0x270 SetFrameIntervalX(IDXGIOutput* pOutputSyncTarget,
+//!                                UINT LengthInMicroseconds,
+//!                                UINT PeriodInIntervals,
+//!                                D3D12XBOX_FRAME_INTERVAL_FLAGS Flags)
+//!   79 / 0x278 ScheduleFrameEventX(D3D12XBOX_FRAME_EVENT_TYPE Type,
+//!                                  UINT IntervalOffsetInMicroseconds,
+//!                                  D3D12XBOX_SCHEDULE_FRAME_OBJECT_LIST* pAncillarySignalList,
+//!                                  D3D12XBOX_SCHEDULE_FRAME_EVENT_FLAGS Flags)
+//!   80 / 0x280 WaitFrameEventX(Type, TimeOutInMs, pAncillaryWaitList, Flags, pToken)
 //!
-//! MEASURED locally: 0x8235 = 33333 us = 30.0003 Hz; slot 78 has rdx=0, r8=0x8235,
-//! r9=3, stack flags=0; slot 79 has type=2, offset=0, params=NULL, flags=0.
-//! HYPOTHESIS: those registers match the signatures above. Event type 2, the third
-//! SetFrameIntervalX argument, token width and parameter layouts remain UNKNOWN.
+//! GDKX 10.0.26100.9661 (local archive, read-only):
+//!   - event type 0 = ORIGIN, 1 = DISPLAY_VBLANK, 2 = DISPLAY_FLIP;
+//!   - SetFrameIntervalX may return S_FALSE: the interval takes effect on the next
+//!     ORIGIN schedule; E_INVALIDARG on unsupported interval/period/flags;
+//!   - WaitFrameEventX writes a frame token and returns S_OK / S_FALSE, not E_NOTIMPL.
+//! We do NOT emulate display timing or token generation: slot 80 stays honest E_NOTIMPL
+//! with a trace line. The record is exposed for a future E2 present hook via `plan_for`.
 //!
-//! Nothing runs unless RTC_FRAMEPACE_X (or BRIDGE_FRAMEPACE_X) is 1 or 2:
-//!   1 = slots 78 and 79;  2 = also slot 80.
-//! Slot 81 and every other local slot keep the honest E_NOTIMPL logging stub.
-//! Any success from this module is DIAG-ONLY until a local run proves progress.
+//! Control: RTC_FRAMEPACE_X (or BRIDGE_FRAMEPACE_X) unset = Off; "1" records and answers
+//! S_OK for 78/79; "2" additionally traces slot 80. Default Off. Nothing here sleeps.
 
 use core::ffi::c_void;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
 
 use crate::devwrap::log;
 
 const S_OK: i32 = 0;
 const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
-const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
-const HR_TIMEOUT: i32 = 0x8007_05B4u32 as i32; // HRESULT_FROM_WIN32(ERROR_TIMEOUT), UNKNOWN on console
-const INFINITE: u32 = 0xFFFF_FFFF;
 
-const MIN_INTERVAL_US: u32 = 1_000;
-const MAX_INTERVAL_US: u32 = 1_000_000;
-const MAX_OFFSET_US: u32 = 1_000_000;
-const MAX_LOG_PER_SLOT: u32 = 6;
+pub const SLOT_SET_FRAME_INTERVAL: usize = 78;
+pub const SLOT_SCHEDULE_FRAME_EVENT: usize = 79;
+pub const SLOT_WAIT_FRAME_EVENT: usize = 80;
+pub const MAX_RECORDED_EVENTS: usize = 256;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub const EVENT_ORIGIN: u32 = 0;
+pub const EVENT_DISPLAY_VBLANK: u32 = 1;
+pub const EVENT_DISPLAY_FLIP: u32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Off = 0,
-    SetAndSchedule = 1,
-    WithWait = 2,
+    Intervals = 1,
+    IntervalsAndWaitTrace = 2,
+}
+
+impl Level {
+    pub fn parse(value: Option<&str>) -> Level {
+        match value.map(str::trim) {
+            Some("1") => Level::Intervals,
+            Some("2") => Level::IntervalsAndWaitTrace,
+            _ => Level::Off,
+        }
+    }
 }
 
 pub fn level() -> Level {
-    static L: OnceLock<Level> = OnceLock::new();
-    *L.get_or_init(|| {
+    static LEVEL: OnceLock<Level> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
         let v = std::env::var("RTC_FRAMEPACE_X")
             .or_else(|_| std::env::var("BRIDGE_FRAMEPACE_X"))
-            .unwrap_or_default();
-        match v.as_str() {
-            "1" => Level::SetAndSchedule,
-            "2" => Level::WithWait,
-            _ => Level::Off,
-        }
+            .ok();
+        Level::parse(v.as_deref())
     })
 }
 
-struct Sched {
-    ty: u32,
-    base: Instant,
-    offset_us: u32,
-    last_n: u64,
+/// Arguments of slot 78 as observed. `period` was labelled "third" in earlier traces;
+/// GDKX identifies it as PeriodInIntervals. Kept in the log under the old name for
+/// continuity with measured lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interval {
+    pub output: usize,
+    pub length_us: u32,
+    pub period: u32,
+    pub flags: u32,
 }
 
-struct State {
-    interval_us: u32,
-    third: u32,
-    output: usize,
-    scheds: Vec<Sched>,
-    token: u32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameEvent {
+    pub event_type: u32,
+    pub offset_us: u32,
+    pub params: usize,
+    pub flags: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct State {
+    pub interval: Option<Interval>,
+    pub events: Vec<FrameEvent>,
+    pub dropped_events: u64,
+    pub wait_calls: u64,
+}
+
+fn hz_text(length_us: u32) -> String {
+    if length_us == 0 {
+        "n/a Hz".to_string()
+    } else {
+        format!("{:.2} Hz", 1_000_000.0 / length_us as f64)
+    }
+}
+
+fn event_name(t: u32) -> &'static str {
+    match t {
+        EVENT_ORIGIN => "ORIGIN",
+        EVENT_DISPLAY_VBLANK => "DISPLAY_VBLANK",
+        EVENT_DISPLAY_FLIP => "DISPLAY_FLIP",
+        _ => "UNKNOWN",
+    }
+}
+
+pub fn set_frame_interval(st: &mut State, level: Level, iv: Interval) -> (i32, String) {
+    let head = format!(
+        "FRAME slot=0x4e SetFrameIntervalX(HYPOTHESIS) output=0x{:x} length_us={} third={} flags=0x{:x}",
+        iv.output, iv.length_us, iv.period, iv.flags
+    );
+    if level < Level::Intervals {
+        return (E_NOTIMPL, format!("{head} -> 0x{:x} (control off)", E_NOTIMPL as u32));
+    }
+    st.interval = Some(iv);
+    // GDKX says S_FALSE is valid when the interval is not yet in effect. We keep S_OK for
+    // DIAG-ONLY continuity with MEASURED run 30948; a default change needs a new test.
+    (S_OK, format!("{head} -> 0x0 ({})", hz_text(iv.length_us)))
+}
+
+pub fn schedule_frame_event(st: &mut State, level: Level, ev: FrameEvent) -> (i32, String) {
+    let head = format!(
+        "FRAME slot=0x4f ScheduleFrameEventX(HYPOTHESIS) type={} ({}) offset_us={} params=0x{:x} flags=0x{:x}",
+        ev.event_type, event_name(ev.event_type), ev.offset_us, ev.params, ev.flags
+    );
+    if level < Level::Intervals {
+        return (E_NOTIMPL, format!("{head} -> 0x{:x} (control off)", E_NOTIMPL as u32));
+    }
+    if st.events.len() >= MAX_RECORDED_EVENTS {
+        st.dropped_events += 1;
+    } else {
+        st.events.push(ev);
+    }
+    (S_OK, format!("{head} -> 0x0"))
+}
+
+/// Slot 80 is trace-only: no display timing or token is invented.
+pub fn wait_frame_event(st: &mut State, level: Level) -> (i32, Option<String>) {
+    st.wait_calls += 1;
+    let line = (level >= Level::IntervalsAndWaitTrace).then(|| {
+        format!(
+            "FRAME slot=0x50 WaitFrameEventX(GDKX signature) call#{} -> 0x{:x} (honest E_NOTIMPL: no display timing/token)",
+            st.wait_calls, E_NOTIMPL as u32
+        )
+    });
+    (E_NOTIMPL, line)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PacePlan {
+    NotSet,
+    /// PRECEDENT: IDXGISwapChain::Present(SyncInterval=n), n in 1..=4.
+    Sync(u32),
+    Unrepresentable { ratio_milli: u32 },
+}
+
+/// Translate a recorded interval into a Present sync interval for a refresh given in
+/// millihertz (60 Hz = 60_000). Pure; not wired by default.
+pub fn plan_for(interval: Option<Interval>, refresh_mhz: u32) -> PacePlan {
+    let Some(iv) = interval else { return PacePlan::NotSet };
+    if refresh_mhz == 0 {
+        return PacePlan::Unrepresentable { ratio_milli: 0 };
+    }
+    let ratio_milli = ((iv.length_us as u64 * refresh_mhz as u64 + 500_000) / 1_000_000) as u32;
+    let nearest = (ratio_milli + 500) / 1000;
+    let err = ratio_milli.abs_diff(nearest * 1000);
+    if (1..=4).contains(&nearest) && err <= 50 {
+        PacePlan::Sync(nearest)
+    } else {
+        PacePlan::Unrepresentable { ratio_milli }
+    }
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    interval_us: 0,
-    third: 0,
-    output: 0,
-    scheds: Vec::new(),
-    token: 0,
+    interval: None,
+    events: Vec::new(),
+    dropped_events: 0,
+    wait_calls: 0,
 });
-static HITS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static SINK: OnceLock<fn(&str)> = OnceLock::new();
 
-fn lock() -> MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+pub fn set_log_sink(f: fn(&str)) -> bool {
+    SINK.set(f).is_ok()
 }
 
-fn trace(idx: usize, msg: String) {
-    let n = HITS[idx].fetch_add(1, Relaxed) + 1;
-    if n <= MAX_LOG_PER_SLOT {
-        log(&msg);
+fn emit(line: &str) {
+    match SINK.get() {
+        Some(f) => f(line),
+        None => log(line),
     }
 }
 
-/// Slot 78. Win64 args: this=rcx, p1=rdx, p2=r8, p3=r9, p4=[rsp+0x28].
-/// 32-bit values are masked: the high dwords in the trace are residue.
-pub extern "system" fn set_frame_interval_x(
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard)
+}
+
+pub fn recorded_interval() -> Option<Interval> {
+    with_state(|s| s.interval)
+}
+
+pub extern "system" fn slot78_set_frame_interval(
     _this: *mut c_void,
-    output: usize,
-    length_us: usize,
-    third: usize,
-    flags: usize,
-    _unused: usize,
+    output: *mut c_void,
+    length_us: u32,
+    period: u32,
+    flags: u32,
 ) -> i32 {
-    let len = length_us as u32;
-    let third = third as u32;
-    let flags = flags as u32;
-    let hr = if !(MIN_INTERVAL_US..=MAX_INTERVAL_US).contains(&len) {
-        E_INVALIDARG
-    } else if flags != 0 {
-        E_NOTIMPL // UNKNOWN flag semantics: refuse instead of guessing
-    } else {
-        let mut st = lock();
-        st.interval_us = len;
-        st.third = third;
-        st.output = output;
-        let now = Instant::now();
-        for s in st.scheds.iter_mut() {
-            s.base = now;
-            s.last_n = 0;
-        }
-        S_OK
-    };
-    trace(
-        0,
-        format!(
-            "FRAME slot=0x4e SetFrameIntervalX(HYPOTHESIS) output={output:#x} length_us={len} \
-             third={third} flags={flags:#x} -> {hr:#x} ({:.2} Hz)",
-            1_000_000.0 / len.max(1) as f64
-        ),
-    );
+    let iv = Interval { output: output as usize, length_us, period, flags };
+    let (hr, line) = with_state(|s| set_frame_interval(s, level(), iv));
+    emit(&line);
     hr
 }
 
-/// Slot 79. Type meaning is UNKNOWN; accepted as bookkeeping only.
-pub extern "system" fn schedule_frame_event_x(
+pub extern "system" fn slot79_schedule_frame_event(
     _this: *mut c_void,
-    ty: usize,
-    offset_us: usize,
-    params: usize,
-    flags: usize,
-    _unused: usize,
+    event_type: u32,
+    offset_us: u32,
+    params: *const c_void,
+    flags: u32,
 ) -> i32 {
-    let ty = ty as u32;
-    let off = offset_us as u32;
-    let flags = flags as u32;
-    let hr = if off > MAX_OFFSET_US {
-        E_INVALIDARG
-    } else if params != 0 || flags != 0 {
-        E_NOTIMPL // UNKNOWN struct layout / flag semantics
-    } else {
-        let mut st = lock();
-        if st.interval_us == 0 {
-            E_NOTIMPL
-        } else {
-            let now = Instant::now();
-            if let Some(s) = st.scheds.iter_mut().find(|s| s.ty == ty) {
-                s.base = now;
-                s.offset_us = off;
-                s.last_n = 0;
-            } else {
-                st.scheds.push(Sched { ty, base: now, offset_us: off, last_n: 0 });
-            }
-            S_OK
-        }
-    };
-    trace(
-        1,
-        format!(
-            "FRAME slot=0x4f ScheduleFrameEventX(HYPOTHESIS) type={ty} (UNKNOWN meaning) \
-             offset_us={off} params={params:#x} flags={flags:#x} -> {hr:#x}"
-        ),
-    );
+    let ev = FrameEvent { event_type, offset_us, params: params as usize, flags };
+    let (hr, line) = with_state(|s| schedule_frame_event(s, level(), ev));
+    emit(&line);
     hr
 }
 
-fn sleep_until(deadline: Instant) {
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            return;
-        }
-        let rem = deadline - now;
-        if rem > Duration::from_millis(2) {
-            std::thread::sleep(rem - Duration::from_millis(1));
-        } else {
-            std::hint::spin_loop();
-        }
+pub extern "system" fn slot80_wait_frame_event_trace(_this: *mut c_void) -> i32 {
+    let (hr, line) = with_state(|s| wait_frame_event(s, level()));
+    if let Some(line) = line {
+        emit(&line);
     }
+    hr
 }
 
-/// Slot 80, level 2 only. Token is written as 32 bits (HYPOTHESIS from RA-0009).
-pub extern "system" fn wait_frame_event_x(
-    _this: *mut c_void,
-    ty: usize,
-    timeout_ms: usize,
-    params: usize,
-    flags: usize,
-    ptoken: usize,
-) -> i32 {
-    let ty = ty as u32;
-    let timeout = timeout_ms as u32;
-    let flags = flags as u32;
-    if params != 0 || flags != 0 {
-        trace(
-            2,
-            format!("FRAME slot=0x50 WaitFrameEventX(HYPOTHESIS) type={ty} -> E_NOTIMPL (params/flags UNKNOWN)"),
-        );
-        return E_NOTIMPL;
-    }
-    let (deadline, n, token, interval_us) = {
-        let mut st = lock();
-        let interval = st.interval_us as u64;
-        if interval == 0 {
-            return E_NOTIMPL;
-        }
-        let next_token = st.token.wrapping_add(1).max(1);
-        let Some(s) = st.scheds.iter_mut().find(|s| s.ty == ty) else {
-            return E_NOTIMPL;
-        };
-        let elapsed = Instant::now().saturating_duration_since(s.base).as_micros() as u64;
-        let floor_n = elapsed.saturating_sub(s.offset_us as u64) / interval;
-        let n = (floor_n + 1).max(s.last_n + 1);
-        let deadline = s.base + Duration::from_micros(s.offset_us as u64 + n * interval);
-        let wait = deadline.saturating_duration_since(Instant::now());
-        if timeout != INFINITE && wait > Duration::from_millis(timeout as u64) {
-            return HR_TIMEOUT;
-        }
-        s.last_n = n;
-        st.token = next_token;
-        (deadline, n, next_token, interval)
-    };
-    sleep_until(deadline);
-    if ptoken != 0 {
-        unsafe { core::ptr::write_unaligned(ptoken as *mut u32, token) };
-    }
-    trace(
-        2,
-        format!(
-            "FRAME slot=0x50 WaitFrameEventX(HYPOTHESIS) type={ty} timeout_ms={timeout} tick={n} \
-             interval_us={interval_us} token={token} ptoken={ptoken:#x} -> S_OK"
-        ),
-    );
-    S_OK
-}
-
-/// Install only when the opt-in switch is set. Default: nothing changes.
 pub fn install(mut set: impl FnMut(usize, usize)) {
     let lvl = level();
     log(&format!("FRAME opt-in level={lvl:?} (default Off)"));
-    if lvl >= Level::SetAndSchedule {
-        set(78, set_frame_interval_x as usize);
-        set(79, schedule_frame_event_x as usize);
+    if lvl >= Level::Intervals {
+        set(SLOT_SET_FRAME_INTERVAL, slot78_set_frame_interval as usize);
+        set(SLOT_SCHEDULE_FRAME_EVENT, slot79_schedule_frame_event as usize);
     }
-    if lvl >= Level::WithWait {
-        set(80, wait_frame_event_x as usize);
+    if lvl >= Level::IntervalsAndWaitTrace {
+        set(SLOT_WAIT_FRAME_EVENT, slot80_wait_frame_event_trace as usize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IV: Interval = Interval { output: 0, length_us: 33333, period: 3, flags: 0 };
+
+    #[test]
+    fn strict_level_parse() {
+        assert_eq!(Level::parse(None), Level::Off);
+        assert_eq!(Level::parse(Some("0")), Level::Off);
+        assert_eq!(Level::parse(Some("1")), Level::Intervals);
+        assert_eq!(Level::parse(Some(" 2 ")), Level::IntervalsAndWaitTrace);
+    }
+
+    #[test]
+    fn interval_and_event_stay_honest() {
+        let mut st = State::default();
+        assert_eq!(set_frame_interval(&mut st, Level::Off, IV).0, E_NOTIMPL);
+        let (hr, line) = set_frame_interval(&mut st, Level::Intervals, IV);
+        assert_eq!(hr, S_OK);
+        assert!(line.contains("length_us=33333") && line.contains("third=3"));
+        let ev = FrameEvent { event_type: EVENT_DISPLAY_FLIP, offset_us: 0, params: 0, flags: 0 };
+        let (hr, line) = schedule_frame_event(&mut st, Level::Intervals, ev);
+        assert_eq!(hr, S_OK);
+        assert!(line.contains("DISPLAY_FLIP"));
+    }
+
+    #[test]
+    fn wait_never_succeeds() {
+        let mut st = State::default();
+        for lvl in [Level::Off, Level::Intervals, Level::IntervalsAndWaitTrace] {
+            assert_eq!(wait_frame_event(&mut st, lvl).0, E_NOTIMPL);
+        }
+    }
+
+    #[test]
+    fn event_buffer_is_bounded() {
+        let mut st = State::default();
+        let ev = FrameEvent { event_type: 0, offset_us: 0, params: 0, flags: 0 };
+        for _ in 0..(MAX_RECORDED_EVENTS + 5) {
+            schedule_frame_event(&mut st, Level::Intervals, ev);
+        }
+        assert_eq!(st.events.len(), MAX_RECORDED_EVENTS);
+        assert_eq!(st.dropped_events, 5);
+    }
+
+    #[test]
+    fn present_plan_uses_present_sync_interval() {
+        assert_eq!(plan_for(None, 60_000), PacePlan::NotSet);
+        assert_eq!(plan_for(Some(IV), 60_000), PacePlan::Sync(2));
+        assert_eq!(plan_for(Some(IV), 120_000), PacePlan::Sync(4));
+        assert_eq!(plan_for(Some(IV), 30_000), PacePlan::Sync(1));
+        assert!(matches!(plan_for(Some(IV), 144_000), PacePlan::Unrepresentable { .. }));
     }
 }

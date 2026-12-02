@@ -115,6 +115,20 @@
 - [Next] Wait for `RA-0010`; keep `RTC_FRAMEPACE_X` off by default.
 - [Risks] The frame-pacing mapping is still a DIAG-ONLY HYPOTHESIS: no run survives the first tick, so E2 metrics remain blocked.
 
+## 2026-12-02 — entry 013
+
+- [Done] Recorded user preferences in user/workspace memory: external ZIPs are safe files, use the local GDKX archive when needed, and borrow etalon patterns from the reference project without copying foreign names.
+- [Done] Filed `implement-rq-0009-rust-replacements.zip` normally under `docs/inbox/RA-0009/`, no quarantine and no foreign binary execution.
+- [Done] Read authoritative GDKX Markdown docs through a nested-ZIP seek view: frame-pacing signatures/event types and XMemVirtualAlloc placeholder workflow. The reference project's `gdkx_probe.py` supplied the pattern; our reader was rewritten, not copied.
+- [Done] Reviewed four external repos and their issues/PRs; conclusions and adopted ideas recorded in `docs/REPOSITORY_REVIEW.md`. Security protocol remains `AGENTS.md`; reference `docs/SECURITY.md` was read.
+- [Done] P-0017: rewrote frame pacing from RA-0010 + GDKX (slot 80 trace-only E_NOTIMPL, no invented sleep/token); added `code_scan.rs` and `stop_ring.rs`; implemented placeholder reserve/split/replace and real section-view map/unmap.
+- [Done] Runs 4016/31188: placeholder reserve and split/replace succeed with `gle=0`; previous `ERROR_NOT_SUPPORTED` rejection is gone.
+- [Done] Run 22484 (MEASURED): all `XMemMapPhysicalPages` map/unmap calls return `1`, including 752, 1600, 160, 16, 432 pages; `gle=0`. Stop remains `IMG+0x19f4f58`, `rax=0`.
+- [Done] Corrected the call-table wording with local `code_scan`: only `IMG+0x2478440` (call offset `+0x57`) is directly guarded by `test al,al; jne +1; int3`.
+- [Done] Final unit tests 29 (alloc_shim) + 35 (gfx_x) passed; `check --exe` OK. Prepared and published alias-only `docs/outbox/RQ-0011.md` (commit `77d4a39`).
+- [Next] Wait for `RA-0011`; keep `RTC_FRAMEPACE_X` off by default.
+- [Risks] No first tick yet, so E2 metrics remain blocked. `S_OK` from `SetFrameIntervalX` may be wrong because GDKX allows `S_FALSE`; UNTRUSTED until measured.
+
 
 
 
