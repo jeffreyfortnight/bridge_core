@@ -1,0 +1,7 @@
+# exports/alloc_shim.txt — модуль-псевдоним alloc_shim (12 импортов образа).
+# Формат (предположение, см. build.rs): ExportName [typed=rust_symbol]
+
+XMemVirtualAlloc typed=rtc_typed_xmem_virtual_alloc
+
+# UNKNOWN: остальные 11 строк (имена в репозитории не приведены) оставьте как есть.
+# Typed-обёртки для них — вне RQ-0004.

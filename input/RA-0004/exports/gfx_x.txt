@@ -1,0 +1,8 @@
+# exports/gfx_x.txt — модуль-псевдоним gfx_x (3 импорта образа).
+# Формат (предположение, см. build.rs): ExportName [typed=rust_symbol]
+# Строка без typed= остаётся argument-agnostic (как раньше).
+
+D3D12ConfigureVirtualMemoryX typed=rtc_typed_d3d12_configure_virtual_memory_x
+
+# UNKNOWN: имена двух остальных экспортов gfx_x в репозитории отсутствуют — оставьте ваши
+# существующие строки как есть (без typed=). Сюда их не выдумываю.
