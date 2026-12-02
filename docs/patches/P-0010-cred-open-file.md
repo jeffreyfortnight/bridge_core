@@ -35,7 +35,7 @@ Win32 error.
 
 ## Result (MEASURED)
 
-All twelve archives opened: `appdata0, common, movies, shaders, anim, data, levels, navmeshes,
+All twelve archives opened (names kept in the local notes).
 packs, textures, audio, script`. The mount step completed.
 
 ## New stop

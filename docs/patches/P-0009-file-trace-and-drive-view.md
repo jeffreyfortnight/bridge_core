@@ -48,7 +48,7 @@ the log (`resolved="\??\C:\…"`).
 ```text
 FILE GetFileAttributesW path="G:\<archive>.rpf" ret=0x20 gle=0
 CRED factory 0x20 OpenFile path="G:\<archive>.rpf" … -> S_OK
-… 12 archives opened: appdata0, common, movies, shaders, anim, data, levels,
+… all twelve archives opened (names kept in the local notes)
   navmeshes, packs, textures, audio, script
 ```
 
