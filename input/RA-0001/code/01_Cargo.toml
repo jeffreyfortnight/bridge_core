@@ -1,0 +1,48 @@
+# Cargo.toml  (workspace root)
+[workspace]
+resolver = "2"
+members = ["crates/rtc-launcher", "crates/rtc-layer"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.80"       # needs inline const in array repeat (1.79+)
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+debug = 1                    # PDB for crash analysis
+
+[profile.dev]
+panic = "abort"
+
+# ---------------------------------------------------------------
+# crates/rtc-launcher/Cargo.toml
+# [package]
+# name = "rtc-launcher"
+# version.workspace = true
+# edition.workspace = true
+# [[bin]]
+# name = "rtc-launcher"
+# path = "src/main.rs"
+# [dependencies]            # intentionally empty (offline)
+#
+# crates/rtc-layer/Cargo.toml
+# [package]
+# name = "rtc-layer"
+# version.workspace = true
+# edition.workspace = true
+# [lib]
+# name = "rtc_layer"
+# crate-type = ["cdylib"]
+# [dependencies]            # intentionally empty (offline)
+#
+# .cargo/config.toml
+# [net]
+# offline = true
+# [target.x86_64-pc-windows-msvc]
+# rustflags = ["-C", "target-feature=+crt-static"]   # no VC runtime dependency
+#
+# Pin the toolchain to whatever "rustc -V" prints locally (rust-toolchain.toml).

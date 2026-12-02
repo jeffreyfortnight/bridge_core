@@ -1,0 +1,14 @@
+{
+  "target_exe": "target.exe",
+  "payload_root": "PAYLOAD_ROOT",
+  "alloc_shim": "alloc_shim",
+  "gfx_x": "gfx_x",
+  "bvh_x": "bvh_x",
+  "apu_x": "apu_x",
+  "media_x": "media_x",
+  "net_x": "net_x",
+  "input_x": "input_x",
+  "upscale_x": "upscale_x",
+  "video_x": "video_x",
+  "console_profile": "profile_x"
+}

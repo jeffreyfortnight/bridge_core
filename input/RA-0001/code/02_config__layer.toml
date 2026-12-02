@@ -1,0 +1,59 @@
+# config/layer.toml   (lives OUTSIDE the read-only payload directory)
+
+[target]
+exe               = "D:/payload/target.exe"      # filled locally; never written to
+cwd               = "D:/payload"
+args              = ""
+expect_size       = 0                            # filled locally, 0 = skip
+expect_sha256     = ""                           # filled locally, empty = skip with WARN
+expect_image_base = "0x140000000"
+export_name       = "hook_export"                # alias, substituted locally
+expect_export_rva = "0x6844380"                  # identity fingerprint
+
+[layer]
+dll               = "target/release/rtc_layer.dll"
+log_dir           = "%LOCALAPPDATA%/rtc/logs"
+inject_timeout_ms = 15000
+modules           = "alloc_shim,gfx_x,apu_x"
+scan_only         = "false"                      # true: log IAT slots, patch nothing (E3)
+tick_ms           = 1000
+
+[alloc_shim]
+enabled  = "true"
+dll_name = "alloc_shim.dll"                      # alias, substituted locally
+
+[alloc_shim.fn]                                  # key = import symbol, value = observe | off
+alloc                       = "observe"
+alloc_default               = "observe"
+alloc_physical_pages        = "observe"
+free                        = "observe"
+free_default                = "observe"
+free_physical_pages         = "observe"
+get_ws_stats                = "observe"
+is_tools_mem_available      = "observe"
+map_physical_pages          = "observe"
+map_physical_pages_scatter  = "observe"
+transfer_memory             = "observe"
+virtual_alloc               = "observe"
+
+[gfx_x]
+enabled  = "true"
+dll_name = "gfx_x.dll"
+
+[gfx_x.fn]
+create_device                      = "observe"
+configure_virtual_memory           = "observe"
+serialize_versioned_root_signature = "observe"
+
+[apu_x]
+enabled  = "true"
+dll_name = "apu_x.dll"
+
+[apu_x.fn]
+create_heap = "observe"
+
+# Phase 3+ (not read by v0):
+# [memory]
+# vram_headroom_mb = 1536
+# coalesce_gap_kb  = 16
+# heat_freeze_after_frames = 120
