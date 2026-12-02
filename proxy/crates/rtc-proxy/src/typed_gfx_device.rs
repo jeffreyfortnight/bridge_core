@@ -193,6 +193,7 @@ pub unsafe extern "system" fn rtc_typed_d3d12_xbox_create_device(
     if rp.gfx_device == DeviceMode::Real {
         let hr = if out_ok {
             crate::devwrap::set_logger(trace as fn(&str));
+            crate::objwrap::set_logger(trace as fn(&str));
             unsafe {
                 crate::devwrap::d3d12_xbox_create_device(
                     adapter,

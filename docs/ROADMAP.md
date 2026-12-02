@@ -36,12 +36,14 @@
 - Proxy-DLL для всех реально недостающих модулей, child PATH, entry-spin injection.
 - Критерий: entry point достигнут; `rtc-proxy-build check` OK; рекурсивная проверка импортов OK.
 
-## E1c — контракты запуска (IN PROGRESS)
+## E1c–E1i — контракты запуска (IN PROGRESS, фаза E1i; REPORTED из STATE/HANDOFF)
 
 - Typed wrappers для `XMemVirtualAlloc`, `D3D12ConfigureVirtualMemoryX`.
 - Локально добавлены strip large pages, region_bridge, VEH trace.
-- Критерий выхода: образ живёт дольше первого тика, лог содержит `IDENT`, `PATCH`, `PFIRST`.
-- Текущий факт: breakpoint смещён на `IMG+0x1d8e505`; следующий контракт в RQ-0005.
+- Закрыты семь стен: storage factory, drive view, archive open, physical pages, real device, struct-return ABI, child objects (`P-0008`…`P-0014`).
+- Критерий выхода остаётся прежним: образ живёт дольше первого тика, лог содержит `IDENT`, `PATCH`, `PFIRST`. `IDENT`/`PATCH` подтверждены в логе run 28720, `PFIRST` — нет.
+- Текущий факт (REPORTED): device, queues, fences, allocators и command lists создаются с `hr=0x0`; консольные слоты list `0x418`/`0x420` отвечают `S_OK`; новый stop — `IMG+0x2478dee`, device-слоты `0x270`/`0x278` вернули `E_NOTIMPL`.
+- Следующий шаг: ждать `RA-0008` на семантику этих двух device-слотов. Локально не гадать.
 
 ## E2 — первый честный кадр
 

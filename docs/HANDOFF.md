@@ -1,6 +1,6 @@
 # HANDOFF — bridge_core
 
-Updated: 2026-12-02 17:15
+Updated: 2026-12-02 18:40
 
 ## If the session changes, read this first
 
@@ -67,23 +67,23 @@ requires a written out-pointer.** Returning a failure cannot unblock it.
 - `exports/cred_x.txt` (P-0007): `DStorageGetFactory ret=hr_notimpl` — no more `S_OK` without
   a written out-pointer.
 
-## Current stop (E1h, MEASURED)
+## Current stop (E1i, MEASURED, run 28720)
 
-RA-0007 is integrated (P-0013). Its diagnosis replaced ours: the image calls struct-returning
-slots as `rcx = &ret, rdx = this`; the PC runtime wants the opposite, and our stub only
-replaced `rdx`. With `devwrap.rs` from the answer, the image now creates the device, four
-queues, four fences, a command allocator and a command list — all `hr=0x0`, all PC IIDs.
+P-0014 wraps queues, fences, allocators and command lists handed to the image. Console-only
+list slots `0x418`/`0x420` are answered `S_OK` as no-ops; the old `IMG+0x2478bd4` stop is gone.
+Device, queues, fences, allocators and lists are all created with `hr=0x0`.
 
-New stop: `IMG+0x2478bd4` — `Close()` on the list returns `E_FAIL`, because just before it the
-image called `[list+0x418]` and `[list+0x420]` on the **raw PC list**, where nothing exists.
-That is RA-0007's predicted failure for handed-out objects.
+New stop: `IMG+0x2478dee` — `call [rax+0x278]; test eax,eax; jns +0x34; int3`. The image called
+device slots `0x270` and `0x278` just before it; our device wrapper returned `E_NOTIMPL` for
+both (`rax=0x80004001` at the fault). `RQ-0008` is prepared, alias-only and published to the
+neutral repository (commit `66d5d06`).
 
 ## Next step
 
-Wrap the objects handed to the image — list first, then queue, fence, allocator — the way the
-device is wrapped: standard slots forward, Xbox-only slots answer `E_NOTIMPL` and log.
-Measure each PC interface's real slot count before bounding the forward range; guessing it is
-exactly what produced the `0x418` call.
+Wait for `RA-0008`. Do not guess slots `0x270`/`0x278` locally: `E_NOTIMPL` is honest but the
+image asserts on it. Keep the child-wrapper bounds from the SDK header count (list 81, queue 19,
+fence 11, allocator 9); the live executable-pointer scan overcounts into adjacent vtables and
+is diagnostic only.
 
 Reproduce:
 

@@ -78,6 +78,18 @@
 - [Next] Wrap the handed-out objects (list first). The image calls `[list+0x418]` and `[list+0x420]` on a raw PC list — nothing there — and then `Close()` fails.
 - [Risks] Wrapping objects needs the PC slot count per interface; guessing it repeats today's mistake.
 
+## 2026-12-02 — entry 010
+
+- [Done] Updated stale docs: `ROADMAP.md` now shows E1c–E1i instead of the old E1c breakpoint; `STATE.md` no longer has the duplicate "Wait for RA-0007" block.
+- [Done] P-0014: added `objwrap.rs` — generic wrappers for list/queue/fence/allocator. Device slots 8/9/36/48/73 now wrap their outputs; `create_list_x` probes list IIDs newest-first and unwraps the allocator argument. Logging routed into our trace.
+- [Done] Run 28440 (MEASURED): substituting the IID on device slot `0x40` produced `E_NOINTERFACE` at `IMG+0x19f4f58`. Reverted to preserving original arguments; slot 8 is a queue create, not an allocator create.
+- [Done] Run 29004 (MEASURED): a live executable-pointer vtable scan returned bounds 160/41/30/160 and forwarded console slots `0x418`/`0x420` into adjacent tables. Reverted to SDK-header counts (81/19/11/9) and kept the scan diagnostic only.
+- [Done] Run 28720 (MEASURED): proxy pack builds, `check --exe` OK, 0 missing imports. Device, queues, fences, allocators and lists all create with `hr=0x0`. `OBJ LIST slot=0x84/0x83 console sync marker -> S_OK (no-op)` appears; the old `IMG+0x2478bd4` stop is gone. Many lists are created and closed successfully.
+- [Done] New stop (MEASURED): `IMG+0x2478dee`, `call [rax+0x278]; test eax,eax; jns +0x34; int3`. Device slots `0x270`/`0x278` returned `E_NOTIMPL`; `rax=0x80004001` at the fault.
+- [Done] Prepared self-contained alias-only `docs/outbox/RQ-0008.md` and published it to the neutral repo (commit `66d5d06`).
+- [Next] Wait for `RA-0008`; do not guess those two device slots locally.
+- [Risks] `E_NOTIMPL` is honest but fatal for this image; the process still never reaches the first tick, so E2 measurements remain blocked.
+
 
 
 

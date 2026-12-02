@@ -15,6 +15,7 @@
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
+use crate::objwrap::{self, Kind};
 use std::sync::Once;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
@@ -559,15 +560,103 @@ unsafe extern "system" fn create_queue_x(
     let vt = unsafe { *(w.real as *const *const usize) };
     let f: CreateQueueFn = unsafe { core::mem::transmute(*vt.add(8)) };
     let hr = unsafe { f(w.real, &pc, &IID_PC_QUEUE, out) };
+    let raw = if out.is_null() { null_mut() } else { unsafe { *out } };
     dlog!(
-        "DEV CreateCommandQueueX xbox_desc=[{},{},{},{}] asked={} -> pc_desc={{ty={},prio=0,flags={},node=1}} hr={:#x} out={:p}",
-        d[0], d[1], d[2], d[3], asked, pc.ty, pc.flags, hr as u32, unsafe { *out }
+        "DEV CreateCommandQueueX xbox_desc=[{},{},{},{}] asked={} -> pc_desc={{ty={},prio=0,flags={},node=1}} hr={:#x} raw={:p}",
+        d[0], d[1], d[2], d[3], asked, pc.ty, pc.flags, hr as u32, raw
     );
+    if hr >= 0 && !raw.is_null() {
+        unsafe { objwrap::bind_from_header(Kind::Queue, raw) };
+        unsafe { *out = objwrap::wrap(Kind::Queue, raw) };
+    }
+    hr
+}
+
+type CreateAllocatorFn =
+    unsafe extern "system" fn(*mut c_void, u32, *const Guid, *mut *mut c_void) -> i32;
+type CreateFenceFn =
+    unsafe extern "system" fn(*mut c_void, u64, u32, *const Guid, *mut *mut c_void) -> i32;
+
+/// Device slot 0x40. Preserve the original arguments exactly; only replace the
+/// returned raw PC object with our wrapper. (MEASURED: substituting the IID here
+/// made the PC runtime answer E_NOINTERFACE.)
+unsafe extern "system" fn create_queue_base_x(
+    this: *mut c_void,
+    desc: *mut c_void,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    let w = unsafe { &*(this as *const DevWrap) };
+    let vt = unsafe { *(w.real as *const *const usize) };
+    let f: CreateQueueFn = unsafe { core::mem::transmute(*vt.add(8)) };
+    let hr = unsafe { f(w.real, desc as *const QueueDescPc, iid, out) };
+    let raw = unsafe { *out };
+    dlog!("DEV CreateCommandQueue(base) hr={:#x} raw={:p}", hr as u32, raw);
+    if hr >= 0 && !raw.is_null() {
+        unsafe { objwrap::bind_from_header(Kind::Queue, raw) };
+        unsafe { *out = objwrap::wrap(Kind::Queue, raw) };
+    }
+    hr
+}
+
+/// Device slot 0x48: same rule, wrap the output without changing the call.
+unsafe extern "system" fn create_allocator_base_x(
+    this: *mut c_void,
+    ty: u32,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    let w = unsafe { &*(this as *const DevWrap) };
+    let vt = unsafe { *(w.real as *const *const usize) };
+    let f: CreateAllocatorFn = unsafe { core::mem::transmute(*vt.add(9)) };
+    let hr = unsafe { f(w.real, ty, iid, out) };
+    let raw = unsafe { *out };
+    dlog!("DEV CreateCommandAllocator type={} hr={:#x} raw={:p}", ty, hr as u32, raw);
+    if hr >= 0 && !raw.is_null() {
+        unsafe { objwrap::bind_from_header(Kind::Allocator, raw) };
+        unsafe { *out = objwrap::wrap(Kind::Allocator, raw) };
+    }
+    hr
+}
+
+/// Device slot 0x120: wrap the fence output, keep the original IID.
+unsafe extern "system" fn create_fence_x(
+    this: *mut c_void,
+    initial: u64,
+    flags: u32,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    let w = unsafe { &*(this as *const DevWrap) };
+    let vt = unsafe { *(w.real as *const *const usize) };
+    let f: CreateFenceFn = unsafe { core::mem::transmute(*vt.add(36)) };
+    let hr = unsafe { f(w.real, initial, flags, iid, out) };
+    let raw = unsafe { *out };
+    dlog!("DEV CreateFence initial={} flags={:#x} hr={:#x} raw={:p}", initial, flags, hr as u32, raw);
+    if hr >= 0 && !raw.is_null() {
+        unsafe { objwrap::bind_from_header(Kind::Fence, raw) };
+        unsafe { *out = objwrap::wrap(Kind::Fence, raw) };
+    }
     hr
 }
 
 /// Registers the slots that are ours rather than a forward. Called once per create.
 pub fn install_overrides() {
+    set_override(8, create_queue_base_x as usize);
+    set_override(9, create_allocator_base_x as usize);
+    set_override(36, create_fence_x as usize);
     set_override(48, create_queue_x as usize);
     set_override(73, create_list_x as usize);
 }
@@ -611,11 +700,40 @@ unsafe extern "system" fn create_list_x(
     let w = unsafe { &*(this as *const DevWrap) };
     let vt = unsafe { *(w.real as *const *const usize) };
     let f: CreateListFn = unsafe { core::mem::transmute(*vt.add(12)) };
-    let hr = unsafe { f(w.real, 1, kind, allocator, pipeline, &IID_PC_LIST, out) };
+    // Child objects we handed out earlier must not reach the PC runtime.
+    let allocator = unsafe { objwrap::unwrap(allocator) };
+    let pipeline = unsafe { objwrap::unwrap(pipeline) };
+
+    // Create with the highest PC interface the installed runtime accepts, so the
+    // measured vtable is the real upper bound instead of a guessed one.
+    let mut raw: *mut c_void = null_mut();
+    let mut hr: i32 = E_FAIL;
+    let mut used_iid = "none".to_string();
+    for candidate_iid in objwrap::LIST_IIDS.iter() {
+        let pc_iid = candidate_iid as *const objwrap::Guid as *const Guid;
+        let mut candidate: *mut c_void = null_mut();
+        let h = unsafe { f(w.real, 1, kind, allocator, pipeline, pc_iid, &mut candidate) };
+        used_iid = fmt_guid(&*pc_iid);
+        if h >= 0 && !candidate.is_null() {
+            hr = h;
+            raw = candidate;
+            break;
+        }
+        hr = h;
+        if !candidate.is_null() {
+            let cvt = *(candidate as *const *const usize);
+            let rel: unsafe extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*cvt.add(2));
+            unsafe { rel(candidate) };
+        }
+    }
     dlog!(
-        "DEV CreateCommandListX desc_kind={} allocator={:p} pipeline={:p} asked={} -> pc=(node=1,type={}) hr={:#x} out={:p}",
-        kind, allocator, pipeline, asked, kind, hr as u32, unsafe { *out }
+        "DEV CreateCommandListX desc_kind={} allocator={:p} pipeline={:p} asked={} -> pc=(node=1,type={}) iid={} hr={:#x} raw={:p}",
+        kind, allocator, pipeline, asked, kind, used_iid, hr as u32, raw
     );
+    if hr >= 0 && !raw.is_null() {
+        unsafe { objwrap::bind_from_header(Kind::List, raw) };
+        unsafe { *out = objwrap::wrap(Kind::List, raw) };
+    }
     hr
 }
 

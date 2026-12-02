@@ -1,12 +1,13 @@
 # STATE — bridge_core
 
-Updated: 2026-12-02 17:45
+Updated: 2026-12-02 18:40
 
 ## Current phase
 
-Phase E1h: RA-0007 integrated. The image creates the device, four command queues, four fences,
-a command allocator and a command list, all successfully. It now calls Xbox-only methods on a
-**raw** PC list, which is the next thing to fix.
+Phase E1i: child objects are wrapped (P-0014). The image creates the device, queues, fences,
+allocators and command lists successfully; console-only list slots `0x418`/`0x420` are answered
+`S_OK` and the old `IMG+0x2478bd4` stop is gone. New stop: two Xbox-only **device** slots
+return `E_NOTIMPL` and the image asserts. `RQ-0008` is prepared and published.
 
 ## What is true locally (MEASURED)
 
@@ -29,25 +30,23 @@ a command allocator and a command list, all successfully. It now calls Xbox-only
 | 5 | `IMG+0x19f4f58` | `D3D12XboxCreateDevice` returned `E_NOTIMPL`; image asserts | P-0012/RA-0007 real device + 160-slot wrapper |
 | 6 | `d3d12.dll+0x2430e` | our stub swapped the wrong register: `rcx`/`rdx` carry return-slot/`this` in the opposite order on the PC side | P-0013 |
 
-## Current stop (E1h, MEASURED)
+## Current stop (E1i, MEASURED, run 28720)
 
-`IMG+0x2478bd4`: `call [rax+0x48]; test eax,eax; jns +1; int3` — `Close()` on the command list
-returned `E_FAIL`. Immediately before, the same object was called at `[rax+0x418]` and
-`[rax+0x420]`; that object is the raw PC list, whose table ends far below `0x418`, so those
-calls went into unrelated memory and left the list unusable.
+`IMG+0x2478dee`: `call [rax+0x278]; test eax,eax; jns +0x34; int3`. Immediately before, the
+image called device slots `0x270` and `0x278`; our 160-slot device wrapper answered `E_NOTIMPL`
+for both. `rax=0x80004001` at the fault, so the image asserts on that HRESULT.
 
-REPORTED (third-party layer): `0x418` is `SyncTopOfPipeX`, `0x420` is `SyncBottomOfPipeX` —
-console-only pipe synchronisation markers, not PC D3D12 methods.
+A live executable-pointer vtable scan is NOT a safe bound (MEASURED: 160/41/30/160 for
+list/queue/fence/allocator because it walks into adjacent tables). Bounds now come from the
+local SDK header count: list 81, queue 19, fence 11, allocator 9.
 
 ## Next
 
-1. Wrap the command list: forward its real PC range, and answer `0x418`/`0x420` as no-ops
-   (`S_OK`) since they carry no data.
-2. Measure the real list's slot count before bounding the forward range: create it with the
-   highest `ID3D12GraphicsCommandListN` the runtime accepts and count that vtable. Guessing the
-   bound is what produced the `0x418` call in the first place.
-3. Then queue, fence and allocator the same way.
-4. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
+1. Wait for `RA-0008`. It asks for the semantics of Xbox device slots `0x270`/`0x278` and the
+   preceding `QueryInterface` result. The request is self-contained, alias-only and published
+   to the neutral repository.
+2. Do not guess those two slots locally. `E_NOTIMPL` is honest but the image asserts on it.
+3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
 
 ## Decisions
 
@@ -58,12 +57,6 @@ console-only pipe synchronisation markers, not PC D3D12 methods.
 - Diagnostics stay opt-in and default off (`RTC_CRED_FACTORY=object`, `[file_trace]`).
 - The console drive view is created in the game process, not the launcher (MEASURED: a
   launcher-local mapping is not usable by the child).
-
-## Next
-
-1. Wait for RA-0007. Do not guess further on the device ABI.
-2. In parallel, `XMemMapPhysicalPages` can be implemented (pages exist, mapping does not).
-3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
 
 ## Risks
 

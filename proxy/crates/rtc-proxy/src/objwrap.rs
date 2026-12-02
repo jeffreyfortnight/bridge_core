@@ -1,0 +1,575 @@
+//! objwrap.rs - generic wrappers for the D3D12 child objects handed to the image.
+//!
+//! Layout (fixed, do not reorder):
+//!   +0  vtbl  : *const usize   (our 160-slot table)
+//!   +8  real  : *mut c_void    (real PC object)
+//!   +16 refs  : u32
+//!   +20 freed : u32
+//!   +24 magic : u64            (used by `unwrap`)
+//!
+//! Forwarding rule: slots `< pc_slots[kind]` tail-jump into the real PC vtable with
+//! `this` replaced by `real`. Slots `>= pc_slots[kind]` are answered locally:
+//! `0x418`/`0x420` on a command list are console-only pipe markers and return S_OK;
+//! everything else returns E_NOTIMPL and is logged. The forward bound is derived
+//! from the local Windows SDK headers (MEASURED there), not guessed. A live
+//! executable-pointer scan is logged for comparison but is NOT used as the bound:
+//! MEASURED in run 29004 that it overcounts into adjacent vtables (160 vs 81).
+
+#![allow(non_snake_case, dead_code, unsafe_op_in_unsafe_fn)]
+
+use core::ffi::c_void;
+use core::mem::size_of;
+use core::ptr::null_mut;
+use std::sync::Once;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+
+const MAX_SLOTS: usize = 160;
+const S_OK: i32 = 0;
+const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
+const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
+const E_POINTER: i32 = 0x8000_4003u32 as i32;
+
+const LIST_SYNC_TOP: usize = 0x418 / 8;    // 131
+const LIST_SYNC_BOTTOM: usize = 0x420 / 8; // 132
+
+const MAGIC_BASE: u64 = 0x5254_4F42_4A57_0000; // "RTCOBJW"
+const MAGIC_KIND_MASK: u64 = 0xFF;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    List = 0,
+    Queue = 1,
+    Fence = 2,
+    Allocator = 3,
+}
+
+impl Kind {
+    fn idx(self) -> usize {
+        self as usize
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Kind::List => "LIST",
+            Kind::Queue => "QUEUE",
+            Kind::Fence => "FENCE",
+            Kind::Allocator => "ALLOCATOR",
+        }
+    }
+}
+
+// Counted from C:/Program Files (x86)/Windows Kits/10/Include/10.0.22621.0/um/d3d12.h
+// including IUnknown slots 0..2: GCL7=81, CommandQueue=16+3, Fence=8+3, Allocator=6+3.
+// MEASURED from the local SDK header. The live scan overcounts into adjacent tables.
+const HEADER_PC_SLOTS: [usize; 4] = [81, 19, 11, 9];
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Guid {
+    pub d1: u32,
+    pub d2: u16,
+    pub d3: u16,
+    pub d4: [u8; 8],
+}
+
+const IID_UNKNOWN: Guid = Guid { d1: 0, d2: 0, d3: 0, d4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46] };
+pub const IID_PC_LIST: Guid = Guid {
+    d1: 0x5b16_0d0f, d2: 0xac1b, d3: 0x4185, d4: [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55],
+};
+pub const IID_PC_LIST7: Guid = Guid {
+    d1: 0xdd17_1223, d2: 0x8b61, d3: 0x4769, d4: [0x90, 0xe3, 0x16, 0x0c, 0xcd, 0xe4, 0xe2, 0xc1],
+};
+pub const IID_PC_LIST6: Guid = Guid {
+    d1: 0xc382_7890, d2: 0xe548, d3: 0x4cfa, d4: [0x96, 0xcf, 0x56, 0x89, 0xa9, 0x37, 0x0f, 0x80],
+};
+pub const IID_PC_LIST5: Guid = Guid {
+    d1: 0x5505_0859, d2: 0x4024, d3: 0x474c, d4: [0x87, 0xf5, 0x64, 0x72, 0xea, 0xee, 0x44, 0xea],
+};
+pub const IID_PC_LIST4: Guid = Guid {
+    d1: 0x8754_318e, d2: 0xd3a9, d3: 0x4541, d4: [0x98, 0xcf, 0x64, 0x5b, 0x50, 0xdc, 0x48, 0x74],
+};
+pub const IID_PC_LIST3: Guid = Guid {
+    d1: 0x6fda_83a7, d2: 0xb84c, d3: 0x4e38, d4: [0x9a, 0xc8, 0xc7, 0xbd, 0x22, 0x01, 0x6b, 0x3d],
+};
+pub const IID_PC_LIST2: Guid = Guid {
+    d1: 0x38c3_e585, d2: 0xff17, d3: 0x412c, d4: [0x91, 0x50, 0x4f, 0xc6, 0xf9, 0xd7, 0x2a, 0x28],
+};
+pub const IID_PC_LIST1: Guid = Guid {
+    d1: 0x5531_03fb, d2: 0x1fe7, d3: 0x4557, d4: [0xbb, 0x38, 0x94, 0x6d, 0x7d, 0x0e, 0x7c, 0xa7],
+};
+pub const IID_PC_QUEUE: Guid = Guid {
+    d1: 0x0ec8_70a6, d2: 0x5d7e, d3: 0x4c22, d4: [0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed],
+};
+pub const IID_PC_FENCE: Guid = Guid {
+    d1: 0x0a75_3dcf, d2: 0xc4d8, d3: 0x4b91, d4: [0xad, 0xf6, 0xbe, 0x5a, 0x60, 0xd9, 0x5a, 0x76],
+};
+pub const IID_PC_ALLOCATOR: Guid = Guid {
+    d1: 0x6102_dee4, d2: 0xaf59, d3: 0x4b09, d4: [0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24],
+};
+
+/// Ordered from newest to oldest; `create_list_x` probes until one succeeds.
+pub static LIST_IIDS: [Guid; 8] = [
+    IID_PC_LIST7, IID_PC_LIST6, IID_PC_LIST5, IID_PC_LIST4,
+    IID_PC_LIST3, IID_PC_LIST2, IID_PC_LIST1, IID_PC_LIST,
+];
+
+fn accepted_guids(kind: Kind) -> &'static [Guid] {
+    match kind {
+        Kind::List => &LIST_IIDS,
+        Kind::Queue => &[IID_PC_QUEUE],
+        Kind::Fence => &[IID_PC_FENCE],
+        Kind::Allocator => &[IID_PC_ALLOCATOR],
+    }
+}
+
+// ---------------------------------------------------------------- win32
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn IsBadReadPtr(p: *const c_void, n: usize) -> i32;
+    fn VirtualQuery(addr: *const c_void, buf: *mut MemoryBasicInformation, len: usize) -> usize;
+    fn OutputDebugStringA(s: *const u8);
+}
+
+#[repr(C)]
+struct MemoryBasicInformation {
+    base_address: *mut c_void,
+    allocation_base: *mut c_void,
+    allocation_protect: u32,
+    _pad0: u32,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    ty: u32,
+    _pad1: u32,
+}
+const _: () = assert!(size_of::<MemoryBasicInformation>() == 48);
+
+const MEM_COMMIT: u32 = 0x1000;
+const PAGE_EXECUTE: u32 = 0x10;
+const PAGE_EXECUTE_READ: u32 = 0x20;
+const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+
+unsafe fn is_executable(p: usize) -> bool {
+    if p == 0 {
+        return false;
+    }
+    let mut mbi: MemoryBasicInformation = core::mem::zeroed();
+    let got = unsafe { VirtualQuery(p as *const c_void, &mut mbi, size_of::<MemoryBasicInformation>()) };
+    if got == 0 || mbi.state != MEM_COMMIT {
+        return false;
+    }
+    matches!(
+        mbi.protect,
+        PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
+    )
+}
+
+/// Count consecutive vtable entries that point into executable memory.
+/// This is a live measurement, not a hardcoded capability list.
+pub unsafe fn measure_exec_vtable(real: *mut c_void) -> Option<usize> {
+    if real.is_null() {
+        return None;
+    }
+    let vt = *(real as *const *const usize);
+    if vt.is_null() || unsafe { IsBadReadPtr(vt as *const c_void, MAX_SLOTS * 8) } != 0 {
+        return None;
+    }
+    let mut n = 0;
+    for i in 0..MAX_SLOTS {
+        let p = unsafe { *vt.add(i) };
+        if !unsafe { is_executable(p) } {
+            break;
+        }
+        n = i + 1;
+    }
+    (n >= 3).then_some(n)
+}
+
+// ---------------------------------------------------------------- logging
+
+static LOGGER: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_logger(f: fn(&str)) {
+    LOGGER.store(f as usize, Relaxed);
+}
+
+fn emit(s: &str) {
+    let h = LOGGER.load(Relaxed);
+    if h != 0 {
+        let f: fn(&str) = unsafe { core::mem::transmute(h) };
+        f(s);
+    }
+    let mut b = String::with_capacity(s.len() + 16);
+    b.push_str("[objwrap] ");
+    b.push_str(s);
+    b.push('\n');
+    b.push('\0');
+    unsafe { OutputDebugStringA(b.as_ptr()) };
+}
+
+macro_rules! olog {
+    ($($a:tt)*) => { emit(&format!($($a)*)) };
+}
+
+fn fmt_guid(g: &Guid) -> String {
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g.d1, g.d2, g.d3, g.d4[0], g.d4[1], g.d4[2], g.d4[3], g.d4[4], g.d4[5], g.d4[6], g.d4[7]
+    )
+}
+
+// Called from naked forwarders. Win64: slot=rcx, a0=rdx, a1=r8, a2=r9,
+// a3=[rsp+0x20], kind=[rsp+0x28]. a0..a3 are the ORIGINAL rcx/rdx/r8/r9.
+extern "system" fn log_call(slot: u32, a0: usize, a1: usize, a2: usize, a3: usize, kind: u32) {
+    if let Some(k) = decode_kind(kind) {
+        olog!(
+            "OBJ {} slot={:#x} off={:#x} rcx={:#x} rdx={:#x} r8={:#x} r9={:#x}",
+            k.name(), slot, slot as usize * 8, a0, a1, a2, a3
+        );
+    }
+}
+
+/// Returns the value the high slot should put in EAX.
+extern "system" fn log_high(slot: u32, kind: u32) -> i32 {
+    let Some(k) = decode_kind(kind) else { return E_NOTIMPL };
+    let s = slot as usize;
+    if k == Kind::List && (s == LIST_SYNC_TOP || s == LIST_SYNC_BOTTOM) {
+        olog!("OBJ {} slot={:#x} off={:#x} console sync marker -> S_OK (no-op)", k.name(), s, s * 8);
+        S_OK
+    } else {
+        olog!("OBJ {} slot={:#x} off={:#x} past measured PC vtable -> E_NOTIMPL", k.name(), s, s * 8);
+        E_NOTIMPL
+    }
+}
+
+fn decode_kind(v: u32) -> Option<Kind> {
+    match v {
+        0 => Some(Kind::List),
+        1 => Some(Kind::Queue),
+        2 => Some(Kind::Fence),
+        3 => Some(Kind::Allocator),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- naked forwarders
+
+// Frame: 0xA8 bytes = 8 (mod 16), so rsp is 16-aligned at the call.
+//   [rsp+0x00..0x20) shadow   [rsp+0x20) 5th arg   [rsp+0x28) 6th arg
+//   [rsp+0x30] rcx [0x38] rdx [0x40] r8 [0x48] r9 [0x50] r11 [0x58] r10
+//   [rsp+0x60] xmm0 [0x70] xmm1 [0x80] xmm2 [0x90] xmm3
+macro_rules! fwd_common {
+    ($name:ident) => {
+        #[unsafe(naked)]
+        unsafe extern "system" fn $name() {
+            core::arch::naked_asm!(
+                "sub rsp, 0xA8",
+                "mov [rsp+0x30], rcx",
+                "mov [rsp+0x38], rdx",
+                "mov [rsp+0x40], r8",
+                "mov [rsp+0x48], r9",
+                "mov [rsp+0x50], r11",
+                "mov [rsp+0x58], r10",
+                "movups [rsp+0x60], xmm0",
+                "movups [rsp+0x70], xmm1",
+                "movups [rsp+0x80], xmm2",
+                "movups [rsp+0x90], xmm3",
+                "mov ecx, r11d",
+                "mov rdx, [rsp+0x30]",
+                "mov r8,  [rsp+0x38]",
+                "mov r9,  [rsp+0x40]",
+                "mov rax, [rsp+0x48]",
+                "mov [rsp+0x20], rax",
+                "mov rax, [rsp+0x58]",
+                "mov [rsp+0x28], rax",
+                "call {log}",
+                "mov rcx, [rsp+0x30]",
+                "mov rdx, [rsp+0x38]",
+                "mov r8,  [rsp+0x40]",
+                "mov r9,  [rsp+0x48]",
+                "mov r11, [rsp+0x50]",
+                "mov r10, [rsp+0x58]",
+                "movups xmm0, [rsp+0x60]",
+                "movups xmm1, [rsp+0x70]",
+                "movups xmm2, [rsp+0x80]",
+                "movups xmm3, [rsp+0x90]",
+                "add rsp, 0xA8",
+                "mov rcx, [rcx + 8]",
+                "mov rax, [rcx]",
+                "jmp qword ptr [rax + r11*8]",
+                log = sym log_call,
+            );
+        }
+    };
+}
+
+fwd_common!(fwd_child);
+
+#[unsafe(naked)]
+unsafe extern "system" fn high_common() {
+    core::arch::naked_asm!(
+        "sub rsp, 0x28",
+        "mov ecx, r11d",
+        "mov edx, r10d",
+        "call {log}",
+        "add rsp, 0x28",
+        "ret",
+        log = sym log_high,
+    );
+}
+
+type Stub = unsafe extern "system" fn();
+
+macro_rules! stub_array {
+    ($kind:expr; $common:ident; $($n:literal)*) => {
+        [ $( {
+            #[unsafe(naked)]
+            unsafe extern "system" fn s() {
+                core::arch::naked_asm!(
+                    "mov r10d, {kind}",
+                    "mov r11d, {n}",
+                    "jmp {c}",
+                    kind = const $kind,
+                    n = const $n,
+                    c = sym $common,
+                )
+            }
+            s as Stub
+        } ),* ]
+    };
+}
+
+static FWD_LIST: [Stub; MAX_SLOTS] = stub_array!(0; fwd_child;
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+    64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83
+    84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103
+    104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119
+    120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
+    136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
+    152 153 154 155 156 157 158 159);
+static FWD_QUEUE: [Stub; MAX_SLOTS] = stub_array!(1; fwd_child;
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+    64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83
+    84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103
+    104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119
+    120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
+    136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
+    152 153 154 155 156 157 158 159);
+static FWD_FENCE: [Stub; MAX_SLOTS] = stub_array!(2; fwd_child;
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+    64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83
+    84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103
+    104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119
+    120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
+    136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
+    152 153 154 155 156 157 158 159);
+static FWD_ALLOCATOR: [Stub; MAX_SLOTS] = stub_array!(3; fwd_child;
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+    64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83
+    84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103
+    104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119
+    120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
+    136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
+    152 153 154 155 156 157 158 159);
+
+static HIGH_LIST: [Stub; MAX_SLOTS] = stub_array!(0; high_common;
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+    64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83
+    84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103
+    104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119
+    120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
+    136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
+    152 153 154 155 156 157 158 159);
+static HIGH_QUEUE: [Stub; MAX_SLOTS] = stub_array!(1; high_common;
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+    64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83
+    84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103
+    104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119
+    120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
+    136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
+    152 153 154 155 156 157 158 159);
+static HIGH_FENCE: [Stub; MAX_SLOTS] = stub_array!(2; high_common;
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+    64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83
+    84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103
+    104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119
+    120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
+    136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
+    152 153 154 155 156 157 158 159);
+static HIGH_ALLOCATOR: [Stub; MAX_SLOTS] = stub_array!(3; high_common;
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+    64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83
+    84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103
+    104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119
+    120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
+    136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
+    152 153 154 155 156 157 158 159);
+
+fn fwd_table(k: Kind) -> &'static [Stub; MAX_SLOTS] {
+    match k {
+        Kind::List => &FWD_LIST,
+        Kind::Queue => &FWD_QUEUE,
+        Kind::Fence => &FWD_FENCE,
+        Kind::Allocator => &FWD_ALLOCATOR,
+    }
+}
+
+fn high_table(k: Kind) -> &'static [Stub; MAX_SLOTS] {
+    match k {
+        Kind::List => &HIGH_LIST,
+        Kind::Queue => &HIGH_QUEUE,
+        Kind::Fence => &HIGH_FENCE,
+        Kind::Allocator => &HIGH_ALLOCATOR,
+    }
+}
+
+// ---------------------------------------------------------------- tables
+
+struct KindTables {
+    vtbl: [AtomicUsize; MAX_SLOTS],
+    pc_slots: AtomicUsize,
+    once: Once,
+}
+
+static TABLES: [KindTables; 4] = [
+    KindTables { vtbl: [const { AtomicUsize::new(0) }; MAX_SLOTS], pc_slots: AtomicUsize::new(0), once: Once::new() },
+    KindTables { vtbl: [const { AtomicUsize::new(0) }; MAX_SLOTS], pc_slots: AtomicUsize::new(0), once: Once::new() },
+    KindTables { vtbl: [const { AtomicUsize::new(0) }; MAX_SLOTS], pc_slots: AtomicUsize::new(0), once: Once::new() },
+    KindTables { vtbl: [const { AtomicUsize::new(0) }; MAX_SLOTS], pc_slots: AtomicUsize::new(0), once: Once::new() },
+];
+
+fn rebuild(kind: Kind) {
+    let t = &TABLES[kind.idx()];
+    let pc = t.pc_slots.load(Relaxed);
+    let fwd = fwd_table(kind);
+    let hi = high_table(kind);
+    for i in 0..MAX_SLOTS {
+        let p = match i {
+            0 => w_query_interface as usize,
+            1 => w_add_ref as usize,
+            2 => w_release as usize,
+            i if i < pc => fwd[i] as usize,
+            _ => hi[i] as usize,
+        };
+        t.vtbl[i].store(p, Relaxed);
+    }
+}
+
+fn ensure(kind: Kind) {
+    let t = &TABLES[kind.idx()];
+    t.once.call_once(|| {
+        t.pc_slots.store(HEADER_PC_SLOTS[kind.idx()], Relaxed);
+        rebuild(kind);
+    });
+}
+
+/// Bind the forward range from the local SDK header count before handing the
+/// wrapper to the image. The live scan is logged but deliberately NOT used:
+/// run 29004 proved it overcounts into adjacent vtables.
+pub unsafe fn bind_from_header(kind: Kind, real: *mut c_void) -> usize {
+    ensure(kind);
+    let live_scan = unsafe { measure_exec_vtable(real) };
+    let n = HEADER_PC_SLOTS[kind.idx()];
+    let t = &TABLES[kind.idx()];
+    t.pc_slots.store(n, Relaxed);
+    rebuild(kind);
+    olog!(
+        "OBJ {} real={:p} vt={:#x} pc_slots={} source=SDK_HEADER live_scan={:?} (diagnostic only)",
+        kind.name(),
+        real,
+        if real.is_null() { 0 } else { *(real as *const *const usize) as usize },
+        n,
+        live_scan
+    );
+    n
+}
+
+#[repr(C)]
+struct ObjWrap {
+    vtbl: *const usize,
+    real: *mut c_void,
+    refs: AtomicU32,
+    freed: AtomicU32,
+    magic: u64,
+}
+
+/// If `p` is one of our wrappers, return the real PC object underneath.
+/// Otherwise return `p` unchanged.
+pub unsafe fn unwrap(p: *mut c_void) -> *mut c_void {
+    if p.is_null() || unsafe { IsBadReadPtr(p as *const c_void, size_of::<ObjWrap>()) } != 0 {
+        return p;
+    }
+    let w = &*(p as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK == MAGIC_BASE { w.real } else { p }
+}
+
+pub unsafe fn wrap(kind: Kind, real: *mut c_void) -> *mut c_void {
+    ensure(kind);
+    let t = &TABLES[kind.idx()];
+    let w = Box::into_raw(Box::new(ObjWrap {
+        vtbl: t.vtbl.as_ptr() as *const usize,
+        real,
+        refs: AtomicU32::new(1),
+        freed: AtomicU32::new(0),
+        magic: MAGIC_BASE | kind.idx() as u64,
+    }));
+    olog!("OBJ {} wrap={:p} real={:p} vtbl={:p} pc_slots={}", kind.name(), w, real, t.vtbl.as_ptr(), t.pc_slots.load(Relaxed));
+    w as *mut c_void
+}
+
+unsafe extern "system" fn w_query_interface(this: *mut c_void, riid: *const Guid, out: *mut *mut c_void) -> i32 {
+    if out.is_null() || riid.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    let g = unsafe { *riid };
+    // The kind is encoded in the low byte of magic.
+    let w = &*(this as *const ObjWrap);
+    let kind = decode_kind((w.magic & MAGIC_KIND_MASK) as u32).unwrap_or(Kind::List);
+    if g == IID_UNKNOWN || accepted_guids(kind).contains(&g) {
+        w_add_ref(this);
+        *out = this;
+        olog!("OBJ {} QueryInterface iid={} -> wrapper", kind.name(), fmt_guid(&g));
+        S_OK
+    } else {
+        olog!("OBJ {} QueryInterface iid={} -> E_NOINTERFACE", kind.name(), fmt_guid(&g));
+        E_NOINTERFACE
+    }
+}
+
+unsafe extern "system" fn w_add_ref(this: *mut c_void) -> u32 {
+    (&*(this as *const ObjWrap)).refs.fetch_add(1, Relaxed) + 1
+}
+
+unsafe extern "system" fn w_release(this: *mut c_void) -> u32 {
+    let w = &*(this as *const ObjWrap);
+    let prev = w.refs.fetch_sub(1, Relaxed);
+    if prev == 0 {
+        w.refs.store(0, Relaxed);
+        return 0;
+    }
+    let now = prev - 1;
+    if now == 0 && w.freed.swap(1, Relaxed) == 0 {
+        let vt = *(w.real as *const *const usize);
+        let rel: unsafe extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*vt.add(2));
+        rel(w.real);
+    }
+    now
+}
