@@ -1,6 +1,6 @@
 # HANDOFF — bridge_core
 
-Updated: 2026-12-02 18:40
+Updated: 2026-12-02 18:56
 
 ## If the session changes, read this first
 
@@ -67,23 +67,27 @@ requires a written out-pointer.** Returning a failure cannot unblock it.
 - `exports/cred_x.txt` (P-0007): `DStorageGetFactory ret=hr_notimpl` — no more `S_OK` without
   a written out-pointer.
 
-## Current stop (E1i, MEASURED, run 28720)
+## Current stop (E1i, MEASURED, runs 29984/24156/28312/12420)
 
 P-0014 wraps queues, fences, allocators and command lists handed to the image. Console-only
 list slots `0x418`/`0x420` are answered `S_OK` as no-ops; the old `IMG+0x2478bd4` stop is gone.
-Device, queues, fences, allocators and lists are all created with `hr=0x0`.
+`RA-0008` was filed as UNTRUSTED in `docs/inbox/RA-0008/`; only local diagnostics were integrated
+(P-0015). The proposed `devwrap.rs` was NOT copied — it is not drop-in and still calls 78/79 UNKNOWN.
 
-New stop: `IMG+0x2478dee` — `call [rax+0x278]; test eax,eax; jns +0x34; int3`. The image called
-device slots `0x270` and `0x278` just before it; our device wrapper returned `E_NOTIMPL` for
-both (`rax=0x80004001` at the fault). `RQ-0008` is prepared, alias-only and published to the
-neutral repository (commit `66d5d06`).
+Stop remains `IMG+0x2478dee` (`call [rax+0x278]; test eax,eax; jns +0x34; int3`). New facts:
+the preceding QI IID is IDXGIDevice (identified locally in the SDK header); the real PC device
+also returns `E_NOINTERFACE` for it. Our DIAG-ONLY probe returning our wrapper for that IID
+AVs at `IMG+0x2481d37` with `rax=0`; the probe returning `S_OK` for 78/79 moves the fault back
+to `IMG+0x19f4f58`. Neither is a fix; both are env-gated and default off.
+
+`RQ-0009` is prepared, alias-only and published (commit `cca1c79`).
 
 ## Next step
 
-Wait for `RA-0008`. Do not guess slots `0x270`/`0x278` locally: `E_NOTIMPL` is honest but the
-image asserts on it. Keep the child-wrapper bounds from the SDK header count (list 81, queue 19,
-fence 11, allocator 9); the live executable-pointer scan overcounts into adjacent vtables and
-is diagnostic only.
+Wait for `RA-0009`. Do not call the DIAG-ONLY probes fixes and do not guess slots `0x270`/`0x278`
+locally. Keep the child-wrapper bounds from the SDK header count (list 81, queue 19, fence 11,
+allocator 9); the live executable-pointer scan overcounts into adjacent vtables and is
+diagnostic only.
 
 Reproduce:
 

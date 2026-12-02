@@ -90,6 +90,19 @@
 - [Next] Wait for `RA-0008`; do not guess those two device slots locally.
 - [Risks] `E_NOTIMPL` is honest but fatal for this image; the process still never reaches the first tick, so E2 measurements remain blocked.
 
+## 2026-12-02 — entry 011
+
+- [Done] Received external answer ZIP, extracted it to `docs/inbox/RA-0008/` (`source.zip`, `source/`, `ANSWER.md`, `NOTES.md`) and marked the whole answer UNTRUSTED. No prebuilt binary was run; the archive contains only Rust and Markdown text.
+- [Done] Refused to copy the proposed `devwrap.rs`: it is not drop-in (missing device-create path, no logger routing, override functions imported from the wrong module, wrapper layout changed) and still calls slots 78/79 UNKNOWN.
+- [Done] P-0015: integrated only the locally rewritten high-slot logger (rcx/rdx/r8/r9, four stack words, return address) and two env-gated DIAG-ONLY experiments from RA-0008; both default off. Added an honest IDXGIDevice QI translation to the real PC device.
+- [Done] Run 29984 (MEASURED): baseline high-slot args captured; stop remains `IMG+0x2478dee`, `rax=0x80004001`.
+- [Done] Run 24156 (MEASURED, DIAG-ONLY): `QI_WRAPPER=1` removes 78/79 calls but AVs at `IMG+0x2481d37`, `call [rax+0x38]` with `rax=0` — our device wrapper is not a valid IDXGIDevice.
+- [Done] Run 28312 (MEASURED, DIAG-ONLY): `S_OK_78_79=1` moves the fault back to `IMG+0x19f4f58`; not a fix.
+- [Done] Run 12420 (MEASURED): QI IID identified locally as IDXGIDevice; the real PC device also answers `E_NOINTERFACE`, so the 78/79 stop is unchanged.
+- [Done] Final `check --exe` OK, 0 missing imports. Prepared alias-only `docs/outbox/RQ-0009.md` and published it (commit `cca1c79`).
+- [Next] Wait for `RA-0009`; do not label either DIAG-ONLY probe a fix.
+- [Risks] The external answer did not derive the ABI. Without a real IDXGIDevice path or exact slot signatures, the process still never reaches the first tick; E2 metrics remain blocked.
+
 
 
 

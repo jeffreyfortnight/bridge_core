@@ -42,8 +42,9 @@
 - Локально добавлены strip large pages, region_bridge, VEH trace.
 - Закрыты семь стен: storage factory, drive view, archive open, physical pages, real device, struct-return ABI, child objects (`P-0008`…`P-0014`).
 - Критерий выхода остаётся прежним: образ живёт дольше первого тика, лог содержит `IDENT`, `PATCH`, `PFIRST`. `IDENT`/`PATCH` подтверждены в логе run 28720, `PFIRST` — нет.
-- Текущий факт (REPORTED): device, queues, fences, allocators и command lists создаются с `hr=0x0`; консольные слоты list `0x418`/`0x420` отвечают `S_OK`; новый stop — `IMG+0x2478dee`, device-слоты `0x270`/`0x278` вернули `E_NOTIMPL`.
-- Следующий шаг: ждать `RA-0008` на семантику этих двух device-слотов. Локально не гадать.
+- Текущий факт (REPORTED): device, queues, fences, allocators и command lists создаются с `hr=0x0`; консольные слоты list `0x418`/`0x420` отвечают `S_OK`; stop — `IMG+0x2478dee`, device-слоты `0x270`/`0x278` вернули `E_NOTIMPL`. `RA-0008` не вывел семантику слотов; встроены только локальные диагностические эксперименты (P-0015).
+- MEASURED: IID перед these slots — публичный IDXGIDevice; реальное PC-устройство тоже возвращает `E_NOINTERFACE`. DIAG-ONLY probe с возвратом нашего wrapper для этого IID даёт AV, probe с `S_OK` для 78/79 возвращает fault на `IMG+0x19f4f58`. Ни один не является fix.
+- Следующий шаг: ждать `RA-0009` на производимый путь IDXGIDevice или точные сигнатуры слотов `0x270`/`0x278`. Локально не гадать.
 
 ## E2 — первый честный кадр
 

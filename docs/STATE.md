@@ -1,13 +1,13 @@
 # STATE — bridge_core
 
-Updated: 2026-12-02 18:40
+Updated: 2026-12-02 18:56
 
 ## Current phase
 
-Phase E1i: child objects are wrapped (P-0014). The image creates the device, queues, fences,
+Phase E1i: child objects are wrapped (P-0014). `RA-0008` was filed as UNTRUSTED and only its
+diagnostic ideas were integrated locally (P-0015). The image creates the device, queues, fences,
 allocators and command lists successfully; console-only list slots `0x418`/`0x420` are answered
-`S_OK` and the old `IMG+0x2478bd4` stop is gone. New stop: two Xbox-only **device** slots
-return `E_NOTIMPL` and the image asserts. `RQ-0008` is prepared and published.
+`S_OK`. The stop is still two Xbox-only **device** slots. `RQ-0009` is prepared and published.
 
 ## What is true locally (MEASURED)
 
@@ -36,16 +36,21 @@ return `E_NOTIMPL` and the image asserts. `RQ-0008` is prepared and published.
 image called device slots `0x270` and `0x278`; our 160-slot device wrapper answered `E_NOTIMPL`
 for both. `rax=0x80004001` at the fault, so the image asserts on that HRESULT.
 
+MEASURED (runs 29984/24156/28312/12420): the preceding `QueryInterface` IID is the public
+IDXGIDevice interface; the real PC device also returns `E_NOINTERFACE` for it. Returning our
+device wrapper for that IID instead AVs at `IMG+0x2481d37` with `rax=0`. Returning `S_OK` from
+slots 78/79 moves the fault back to `IMG+0x19f4f58`. Both are DIAG-ONLY probes in P-0015,
+default off, not fixes.
+
 A live executable-pointer vtable scan is NOT a safe bound (MEASURED: 160/41/30/160 for
 list/queue/fence/allocator because it walks into adjacent tables). Bounds now come from the
 local SDK header count: list 81, queue 19, fence 11, allocator 9.
 
 ## Next
 
-1. Wait for `RA-0008`. It asks for the semantics of Xbox device slots `0x270`/`0x278` and the
-   preceding `QueryInterface` result. The request is self-contained, alias-only and published
-   to the neutral repository.
-2. Do not guess those two slots locally. `E_NOTIMPL` is honest but the image asserts on it.
+1. Wait for `RA-0009`. It asks for a derived IDXGIDevice path or exact signatures for device
+   slots `0x270`/`0x278`, now with the raw argument trace and both experiment outcomes.
+2. Do not call either DIAG-ONLY probe a fix. `E_NOTIMPL` is honest and the image asserts on it.
 3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
 
 ## Decisions

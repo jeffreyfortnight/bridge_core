@@ -16,7 +16,7 @@
 use core::ffi::c_void;
 use core::ptr::null_mut;
 use crate::objwrap::{self, Kind};
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 // ---------------------------------------------------------------- constants
@@ -61,6 +61,14 @@ const IID_XBOX_DEV: Guid = Guid {
     d2: 0xd457,
     d3: 0x444e,
     d4: [0xb4, 0xdd, 0x23, 0x66, 0xe4, 0x5a, 0xee, 0x39],
+};
+// IDXGIDevice {54ec77fa-1377-44e6-8c32-88fd5f44c84c} — MEASURED: this is the IID the image
+// asks for just before device slots 0x270/0x278. Identified locally in dxgi.h.
+const IID_IDXGI_DEVICE: Guid = Guid {
+    d1: 0x54ec_77fa,
+    d2: 0x1377,
+    d3: 0x44e6,
+    d4: [0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c],
 };
 
 #[repr(C)]
@@ -184,12 +192,43 @@ extern "system" fn log_call(slot: u32, a0: usize, a1: usize, a2: usize, a3: usiz
     }
 }
 
-extern "system" fn log_nimpl(slot: u32) {
+fn env_flag(names: &[&str]) -> bool {
+    names.iter().any(|n| std::env::var(n).map(|v| v == "1").unwrap_or(false))
+}
+
+/// DIAG-ONLY probe from RA-0008. Not a fix: S_OK may leave an out-parameter unwritten.
+fn experiment_s_ok_78_79() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| {
+        env_flag(&["RTC_DEV_EXPERIMENT_S_OK_78_79", "BRIDGE_EXPERIMENT_S_OK_78_79"])
+    })
+}
+
+/// DIAG-ONLY probe from RA-0008. Not a fix: an unknown IID may need a real foreign object.
+fn experiment_qi_wrapper() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| {
+        env_flag(&["RTC_DEV_EXPERIMENT_QI_WRAPPER", "BRIDGE_EXPERIMENT_QI_WRAPPER"])
+    })
+}
+
+/// High slot handler. `regs` points at the saved original rcx/rdx/r8/r9.
+/// `frame` is the caller's entry_rsp, so stack arg 5 begins at frame + 0x28.
+extern "system" fn high_slot_hit(slot: u32, regs: *const u64, frame: *const u64) -> i32 {
+    let i = slot as usize;
     let n = NIMPL_CALLS.fetch_add(1, Relaxed) + 1;
+    let r = unsafe { core::slice::from_raw_parts(regs, 4) };
+    let s = unsafe { core::slice::from_raw_parts(frame.add(5), 4) };
+    let ret = unsafe { *frame };
+    let experiment = (i == 78 || i == 79) && experiment_s_ok_78_79();
+    let result = if experiment { S_OK } else { E_NOTIMPL };
     dlog!(
-        "DEV slot={:#x} off={:#x} (#{}) NOT IMPLEMENTED (Xbox-only slot?) -> E_NOTIMPL",
-        slot, slot as usize * 8, n
+        "DEV slot={:#x} off={:#x} (#{}) rcx={:#x} rdx={:#x} r8={:#x} r9={:#x} \
+         stk0={:#x} stk1={:#x} stk2={:#x} stk3={:#x} ret={:#x} -> {}",
+        i, i * 8, n, r[0], r[1], r[2], r[3], s[0], s[1], s[2], s[3], ret,
+        if experiment { "S_OK (DIAG-ONLY EXPERIMENT, not a fix)" } else { "E_NOTIMPL (honest failure)" }
     );
+    result
 }
 
 // ---------------------------------------------------------------- naked forwarders
@@ -262,17 +301,24 @@ fwd_common!(
     "jmp qword ptr [rax + r11*8]"
 );
 
-// Slots >= 44: log and return E_NOTIMPL (no forwarding: PC vtable has nothing there).
+// Slots >= 44: log raw args and return E_NOTIMPL (no forwarding into unknown memory).
+// RA-0008 diagnostic only: slots 78/79 may return S_OK under an explicit env probe.
+// Frame: 0x58 keeps rsp 16-aligned at the call; [rsp+0x58) is the caller's entry_rsp.
 #[unsafe(naked)]
 unsafe extern "system" fn nimpl_common() {
     core::arch::naked_asm!(
-        "sub rsp, 0x28",
+        "sub rsp, 0x58",
+        "mov qword ptr [rsp+0x20], rcx",
+        "mov qword ptr [rsp+0x28], rdx",
+        "mov qword ptr [rsp+0x30], r8",
+        "mov qword ptr [rsp+0x38], r9",
         "mov ecx, r11d",
-        "call {log}",
-        "mov eax, 0x80004001",
-        "add rsp, 0x28",
+        "lea rdx, [rsp+0x20]",
+        "lea r8, [rsp+0x58]",
+        "call {hit}",
+        "add rsp, 0x58",
         "ret",
-        log = sym log_nimpl,
+        hit = sym high_slot_hit,
     );
 }
 
@@ -376,6 +422,25 @@ unsafe extern "system" fn w_query_interface(
         w_add_ref(this);
         *out = this;
         dlog!("DEV QueryInterface iid={} -> wrapper", fmt_guid(&g));
+        S_OK
+    } else if g == IID_IDXGI_DEVICE {
+        // Honest translation: the real PC device can supply a real IDXGIDevice.
+        // Hand that object over directly; it is not one of our wrappers.
+        let w = &*(this as *const DevWrap);
+        let vt = *(w.real as *const *const usize);
+        let qi: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 =
+            core::mem::transmute(*vt);
+        let hr = unsafe { qi(w.real, &IID_IDXGI_DEVICE as *const Guid, out) };
+        dlog!(
+            "DEV QueryInterface iid={} -> real IDXGIDevice hr={:#x} out={:p}",
+            fmt_guid(&g), hr as u32, unsafe { *out }
+        );
+        hr
+    } else if experiment_qi_wrapper() {
+        // DIAG-ONLY probe from RA-0008, not a fix.
+        dlog!("DEV QueryInterface iid={} -> wrapper (DIAG-ONLY EXPERIMENT, not a fix)", fmt_guid(&g));
+        w_add_ref(this);
+        *out = this;
         S_OK
     } else {
         // Do not hand out the raw PC interface: it would bypass the wrapper.
