@@ -1,0 +1,11 @@
+# raw extract: CPPTHROW block from a single run with RTC_DIAG_CPP_THROW=1
+# recipe: the full STATE reproduction stack + RTC_DIAG_CPP_THROW=1
+
+CPPTHROW code=0xe06d7363 magic=0x19930520 nparam=4 object=0xec191feaa0 throw_info=MOD@0x7ff8cb2c0000+0xd2538 image_base=MOD@0x7ff8cb2c0000+0x0 veh_owner=alloc_shim tid=28620 n=1
+CPPTHROW object_bytes=0140008095020000000000000000000002000000ffffffff0300000000000000
+CPPTHROW throw_module=bvh_x.dll
+CPPTHROW info=[0x0,0x0,0x0,0xd2528] cta=+0xd2528 n=1 base=0x7ff8cb2c0000 pType0=+0xd4208 type0=UNKNOWN(no .?A at +0x10) cluster@+0xd4230="<SYMBOL_REDACTED>"
+CPPTHROW bt[19]: PROXY+0x90e8 <- NTDLL+0xc6df6 <- NTDLL+0xc6595 <- NTDLL+0x19f3d <- KERNELBASE+0xc569a <- MOD@0x7ff94a340000+0x6480 <- MOD@0x7ff8cb2c0000+0xc468 <- MOD@0x7ff8cb2c0000+0x203b7 <- MOD@0x7ff8cb2c0000+0xd8a1 <- MOD@0x7ff8cb2c0000+0x213a1 <- IMG+0x2479455 <- IMG+0x19f4f54 <- IMG+0x580437e <- IMG+0x43a4911 <- IMG+0x224070b <- IMG+0x23cf00a <- IMG+0x2215eca <- KERNEL32+0x2dda7 <- NTDLL+0xc9c5c
+
+--- layer PFIRST line (same run) ---
+PFIRST module=gfx_x symbol=D3D12SerializeVersionedRootSignature kind=stub caller_rva=0x2479455 ret=0x80004001 a=0xec191feab0,0xec191feaa8,0x0,0x7ff8cb38dbe8

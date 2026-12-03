@@ -1,6 +1,6 @@
 # HANDOFF — bridge_core
 
-Updated: 2026-12-03 12:05. Budget: 40 lines. Pointer only; facts live in STATE.
+Updated: 2026-12-03 13:55. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Read in this order
 
@@ -20,10 +20,12 @@ Updated: 2026-12-03 12:05. Budget: 40 lines. Pointer only; facts live in STATE.
    the instruction the passing branch would execute.
 ## Open questions
 
-- Unhandled C++ exception (`0xE06D7363`) after the root-signature stub, stack candidates in
-  `XboxBvhBuilder.dll` — throw site UNKNOWN, `diag_veh` treats that code as noise.
+- Exception's C++ type: UNKNOWN. `ThrowInfo.pCatchableTypeArray` decodes (`+0xd2528`, `n=1`), but the
+  `TypeDescriptor` at `pType+0x10` is not a `.?A` string in this build, so only the neighbour cluster
+  is visible. Module and payload (`0x80004001`) are MEASURED.
 - `D3D12SerializeVersionedRootSignature` is answered by an untyped stub (`E_NOTIMPL`); the caller at
   `IMG+0x2479430` passes `(object, desc, 0)`, so the public 3-argument prototype is not proven here.
+  The fix candidate is the step-2 opt-in forward to `d3d12.dll`.
 - Does anything downstream assume the console descriptor layout (base equality) rather than plain
   pointer arithmetic? The skip would hide it until it faults.
 

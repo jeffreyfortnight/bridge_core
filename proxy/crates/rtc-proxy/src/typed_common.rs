@@ -423,11 +423,14 @@ pub struct Rq5Policy {
     pub veh_bytes: bool,
     /// Установить наблюдающий UnhandledExceptionFilter (цепочка к предыдущему). RTC_DIAG_UEF=0 отключает.
     pub veh_uef: bool,
+    /// Логировать MSVC C++ throw (`0xE06D7363`) со стеком и именем типа. RTC_DIAG_CPP_THROW=1 включает.
+    /// По умолчанию выключено: throw — обычный поток управления, а не сбой.
+    pub cpp_throw: bool,
 }
 
 impl Default for Rq5Policy {
     fn default() -> Self {
-        Rq5Policy { gfx_device: DeviceMode::Fail, veh_bytes: true, veh_uef: true }
+        Rq5Policy { gfx_device: DeviceMode::Fail, veh_bytes: true, veh_uef: true, cpp_throw: false }
     }
 }
 
@@ -456,6 +459,13 @@ pub fn parse_rq5_policy(get: &dyn Fn(&str) -> Option<String>) -> (Rq5Policy, Vec
             "0" => p.veh_uef = false,
             "1" => p.veh_uef = true,
             o => warn.push(format!("RTC_DIAG_UEF={o:?} unknown (0|1); default kept")),
+        }
+    }
+    if let Some(v) = get("RTC_DIAG_CPP_THROW") {
+        match v.as_str() {
+            "0" => p.cpp_throw = false,
+            "1" => p.cpp_throw = true,
+            o => warn.push(format!("RTC_DIAG_CPP_THROW={o:?} unknown (0|1); default kept")),
         }
     }
     (p, warn)
@@ -528,6 +538,16 @@ mod tests {
         assert!(w.is_empty());
         assert_eq!(p.gfx_device, DeviceMode::Fail); // поведение = старый stub
         assert!(p.veh_bytes && p.veh_uef);
+        assert!(!p.cpp_throw); // throw-трасса — только по запросу
+    }
+
+    #[test]
+    fn cpp_throw_flag_is_opt_in_only() {
+        let (p, _) = parse_rq5_policy(&|k| (k == "RTC_DIAG_CPP_THROW").then(|| "1".to_string()));
+        assert!(p.cpp_throw);
+        let (p, w) = parse_rq5_policy(&|k| (k == "RTC_DIAG_CPP_THROW").then(|| "yes".to_string()));
+        assert!(!p.cpp_throw);
+        assert_eq!(w.len(), 1);
     }
 
     #[test]

@@ -93,6 +93,19 @@ pub fn level_for(code: u32, count: u32) -> Level {
     }
 }
 
+/// Budget for the C++ throw trace (`RTC_DIAG_CPP_THROW`): C++ uses exceptions as control flow, so a
+/// run can throw thousands of times. The first 8 are printed in full — an unhandled throw during
+/// init is among the first — and afterwards only a count line on 10/100/1000….
+pub fn throw_level(count: u32) -> Level {
+    if count <= 8 {
+        Level::Full
+    } else if is_power_of_ten(count) {
+        Level::Repeat
+    } else {
+        Level::Skip
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct KeyEntry {
     pub code: u32,
@@ -190,6 +203,7 @@ mod win {
         fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
         fn GetModuleHandleW(name: *const u16) -> *mut c_void;
         fn GetModuleHandleExW(flags: u32, addr: *const c_void, out: *mut *mut c_void) -> i32;
+        fn GetModuleFileNameW(module: *mut c_void, out: *mut u16, len: u32) -> u32;
     }
 
     // FROM_ADDRESS (0x4) | UNCHANGED_REFCOUNT (0x2)
@@ -286,6 +300,23 @@ mod win {
             format!("MOD@{base:#x}")
         };
         format!("{tag}+{:#x}", addr - base)
+    }
+
+    /// Basename of the module that contains `addr`, e.g. `bvh_x.dll`, or `?` when it
+    /// cannot be resolved. Diagnostic only; never a substitute for the alias table.
+    pub fn module_basename(addr: usize) -> String {
+        let mut m: *mut c_void = core::ptr::null_mut();
+        let ok = unsafe { GetModuleHandleExW(FROM_ADDR_NOREF, addr as *const c_void, &mut m) };
+        if ok == 0 || m.is_null() {
+            return "?".to_string();
+        }
+        let mut buf = [0u16; 260];
+        let n = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n == 0 {
+            return "?".to_string();
+        }
+        let full = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        full.rsplit(['\\', '/']).next().unwrap_or("?").to_string()
     }
 
     /// Backtrace текущего потока в формате `A <- B <- C` (для typed-wrapper'ов: кто нас вызвал).
@@ -387,6 +418,239 @@ mod win {
         }
     }
 
+    /// Reads a whole u64 only when every byte of it is committed and readable. Used by the throw
+    /// decoder: a wrong pointer must yield `None`, never a fault inside the VEH.
+    unsafe fn read_u64(p: usize) -> Option<u64> {
+        if p == 0 || readable_len(p, 8) < 8 {
+            return None;
+        }
+        Some(unsafe { core::ptr::read_unaligned(p as *const u64) })
+    }
+
+    /// The vtable pointer of a thrown C++ object: the first word at `object` when it is readable and
+    /// itself points at readable memory. A C++ object's first word is its vptr; a scalar or a POD
+    /// thrown by value has no meaningful first word, so this is reported only as provenance and a
+    /// wrong `object` must yield `None`, never a fault inside the VEH.
+    unsafe fn argument_object_vtbl(object: usize) -> Option<usize> {
+        let p = (unsafe { read_u64(object) })? as usize;
+        if p == 0 || readable_len(p, 8) < 8 {
+            return None;
+        }
+        Some(p)
+    }
+
+    /// NUL-terminated printable ASCII at `p`, up to `max` bytes.
+    unsafe fn read_ascii(p: usize, max: usize) -> Option<String> {
+        let n = readable_len(p, max);
+        if p == 0 || n == 0 {
+            return None;
+        }
+        let bytes = unsafe { core::slice::from_raw_parts(p as *const u8, n) };
+        let end = bytes.iter().position(|&b| b == 0)?;
+        let s = &bytes[..end];
+        if s.is_empty() || !s.iter().all(|&b| (0x20..0x7f).contains(&b)) {
+            return None;
+        }
+        Some(String::from_utf8_lossy(s).into_owned())
+    }
+
+    /// MSVC x64 `ThrowInfo` stores **32-bit RVAs from the module base**, not absolute pointers
+    /// (MEASURED 2026-12-03: `pCatchableTypeArray` decodes as an RVA inside the module that raises).
+    /// Reads one u32 field, guarded. Returns `None` unless the whole word is readable.
+    unsafe fn read_u32(p: usize) -> Option<u32> {
+        if p == 0 || readable_len(p, 4) < 4 {
+            return None;
+        }
+        Some(unsafe { core::ptr::read_unaligned(p as *const u32) })
+    }
+
+    /// Hex dump of up to `n` readable bytes at `p`, for the case where a decoded structure does not
+    /// match the layout: the raw bytes let the next session re-derive it without another run.
+    unsafe fn dump_hex(p: usize, n: usize) -> String {
+        let k = readable_len(p, n);
+        if k == 0 {
+            return format!("{} unreadable", describe_addr(p));
+        }
+        let b = unsafe { core::slice::from_raw_parts(p as *const u8, k) };
+        hex(b)
+    }
+
+    /// MSVC mangled names (`.?A...`) in `[lo, hi)`, each with its absolute address, deduplicated.
+    /// Scanning a bounded window is used instead of one fixed offset because the `TypeDescriptor`
+    /// this build emits does not always carry a valid name at `+0x10` (MEASURED 2026-12-03: the
+    /// pointed-to descriptor's byte at `+0x10` was `.J`, while a valid `.?A` string sat in the
+    /// neighbouring descriptor). Reporting the cluster keeps the claim honest: a name is never
+    /// attributed to `pType` unless it starts at `pType+0x10`.
+    unsafe fn cpp_names_near(lo: usize, hi: usize) -> Vec<(usize, String)> {
+        let mut out: Vec<(usize, String)> = Vec::new();
+        let mut p = lo;
+        while p + 3 <= hi {
+            if readable_len(p, 3) < 3 {
+                p += 1;
+                continue;
+            }
+            let b = unsafe { core::slice::from_raw_parts(p as *const u8, 3) };
+            if b == b".?A" {
+                if let Some(s) = unsafe { read_ascii(p, 256) } {
+                    if s.starts_with(".?A") && !out.iter().any(|(_, x)| x == &s) {
+                        out.push((p, s));
+                    }
+                }
+                p += 3;
+            } else {
+                p += 1;
+            }
+        }
+        out
+    }
+
+    /// Decodes one `CatchableType` (absolute `ct`, module base `base`): `pType` is a 32-bit RVA at
+    /// `ct+4` pointing at a `TypeDescriptor`. Returns `(pType_rva, direct_name, cluster)` where
+    /// `direct_name` is the `. ?A` string exactly at `pType+0x10` (the honest answer) and `cluster`
+    /// lists every `.?A` name in the descriptor window with its RVA.
+    unsafe fn catchable_type_decode(
+        ct: usize,
+        base: usize,
+    ) -> Option<(u32, Option<String>, Vec<(u32, String)>)> {
+        let td_rva = unsafe { read_u32(ct + 4) }?;
+        if td_rva == 0 || base == 0 {
+            return None;
+        }
+        let td = base.wrapping_add(td_rva as usize);
+        let direct = unsafe { read_ascii(td + 0x10, 256) }.filter(|s| s.starts_with(".?A"));
+        let cluster = unsafe {
+            cpp_names_near(td.saturating_sub(0x10), td + 0x60)
+                .into_iter()
+                .map(|(a, s)| ((a - base) as u32, s))
+                .collect()
+        };
+        Some((td_rva, direct, cluster))
+    }
+
+    /// `CatchableTypeArray` (absolute `cta`, module base `base`): `{i32 n, u32 rva[n]}`.
+    /// `pCatchableTypeArray` is the third u32 of `ThrowInfo` (offset `+0xc`, MEASURED).
+    unsafe fn cta_decode(
+        cta: usize,
+        base: usize,
+    ) -> Option<(u32, Vec<(u32, Option<String>, Vec<(u32, String)>)>)> {
+        let n = unsafe { read_u32(cta)? };
+        if n == 0 || n > 64 {
+            return None;
+        }
+        let mut types = Vec::new();
+        for i in 0..(n.min(4) as usize) {
+            let Some(ct_rva) = (unsafe { read_u32(cta + 4 + i * 4) }) else { return None };
+            if ct_rva == 0 {
+                return None;
+            }
+            match unsafe { catchable_type_decode(base.wrapping_add(ct_rva as usize), base) } {
+                Some(t) => types.push(t),
+                None if i == 0 => return None,
+                None => types.push((0, None, Vec::new())),
+            }
+        }
+        Some((n, types))
+    }
+
+    /// One line that describes a `ThrowInfo` without trusting the layout blindly: the four 32-bit
+    /// RVAs are printed raw, then `pCatchableTypeArray` (+0xc) is followed as an RVA and decoded.
+    /// `type=` carries the honest direct name when present; `cluster=` lists nearby `.?A` names so a
+    /// neighbouring descriptor is never silently presented as this throw's type.
+    unsafe fn throw_info_line(throw_info: usize, base: usize) -> String {
+        let mut words = [0u32; 4];
+        let mut readable = 0usize;
+        for (i, slot) in words.iter_mut().enumerate() {
+            match unsafe { read_u32(throw_info + i * 4) } {
+                Some(v) => {
+                    *slot = v;
+                    readable += 1;
+                }
+                None => break,
+            }
+        }
+        let raw: Vec<String> = words[..readable].iter().map(|v| format!("{v:#x}")).collect();
+        let mut out = format!("CPPTHROW info=[{}]", raw.join(","));
+        if readable < 4 {
+            out.push_str(" cta=UNKNOWN(ThrowInfo unreadable)");
+            return out;
+        }
+        let cta_rva = words[3] as usize; // pCatchableTypeArray, MEASURED offset +0xc
+        if cta_rva == 0 || base == 0 {
+            out.push_str(" cta=UNKNOWN(pCatchableTypeArray is 0 or base unknown)");
+            return out;
+        }
+        let cta = base.wrapping_add(cta_rva);
+        match unsafe { cta_decode(cta, base) } {
+            Some((n, types)) => {
+                out.push_str(&format!(" cta=+{cta_rva:#x} n={n} base={base:#x}"));
+                for (i, (td_rva, direct, cluster)) in types.iter().enumerate() {
+                    out.push_str(&format!(" pType{i}=+{td_rva:#x}"));
+                    match direct {
+                        Some(s) => out.push_str(&format!(" type{i}=\"{s}\"")),
+                        None => out.push_str(&format!(" type{i}=UNKNOWN(no .?A at +0x10)")),
+                    }
+                    for (rva, nm) in cluster {
+                        out.push_str(&format!(" cluster@+{rva:#x}=\"{nm}\""));
+                    }
+                }
+                out
+            }
+            None => {
+                out.push_str(&format!(
+                    " cta=UNKNOWN(+{cta_rva:#x} did not decode as a CatchableTypeArray)"
+                ));
+                out.push_str(&format!(" cta_bytes={}", unsafe { dump_hex(cta, 32) }));
+                out
+            }
+        }
+    }
+
+    /// Opt-in (`RTC_DIAG_CPP_THROW=1`) trace of an MSVC C++ throw: the throw site from the stack and,
+    /// when the record decodes, the thrown type name. Logs and returns; behaviour is unchanged.
+    unsafe fn cpp_throw_trace(rec: *mut ExceptionRecord, address: usize) {
+        let np = (unsafe { (*rec).num_params } as usize).min(15);
+        let info = unsafe { &(*rec).info };
+        let param = |i: usize| -> usize { if i < np { info[i] } else { 0 } };
+        let (magic, object, throw_info, image_base) = (param(0), param(1), param(2), param(3));
+
+        let mut frames: [*mut c_void; 32] = [core::ptr::null_mut(); 32];
+        let mut hash: u32 = 0;
+        let n = unsafe { RtlCaptureStackBackTrace(0, 32, frames.as_mut_ptr(), &mut hash) } as usize;
+        let count = match KEYS.try_lock() {
+            Ok(mut g) => g.hit(0xE06D_7363, hash, address).unwrap_or(1),
+            Err(_) => 1, // lock held by our own logger: print this one instead of losing it
+        };
+        match super::throw_level(count) {
+            Level::Skip => return,
+            Level::Repeat => {
+                trace_try(&format!("CPPTHROW repeat key={hash:#010x} count={count}"));
+                return;
+            }
+            Level::Full => {}
+        }
+
+        trace_try(&format!(
+            "CPPTHROW code=0xe06d7363 magic={magic:#x} nparam={np} object={object:#x} throw_info={} \
+             image_base={} veh_owner={PROXY_ALIAS} tid={} n={count}",
+            describe_addr(throw_info),
+            if image_base == 0 { "0".into() } else { describe_addr(image_base) },
+            current_tid()
+        ));
+        if let Some(vtbl) = argument_object_vtbl(object) {
+            trace_try(&format!("CPPTHROW object_vtbl={}", describe_addr(vtbl)));
+        }
+        // First 0x20 bytes of the thrown object: often enough to see a nested HRESULT (e.g. the
+        // 0x80004001 a stub returned) and to tell a polymorphic object from a POD thrown by value.
+        trace_try(&format!(
+            "CPPTHROW object_bytes={}",
+            if object == 0 { "0".into() } else { unsafe { dump_hex(object, 0x20) } }
+        ));
+        trace_try(&format!("CPPTHROW throw_module={}", module_basename(throw_info)));
+        trace_try(&unsafe { throw_info_line(throw_info, image_base) });
+        let bt: Vec<String> = frames[..n].iter().map(|f| describe_addr(*f as usize)).collect();
+        trace_try(&format!("CPPTHROW bt[{n}]: {}", bt.join(" <- ")));
+    }
+
     unsafe extern "system" fn handler(info: *mut ExceptionPointers) -> i32 {
         if info.is_null() {
             return 0;
@@ -407,8 +671,15 @@ mod win {
                 return -1; // EXCEPTION_CONTINUE_EXECUTION
             }
         }
-        // Шум: именование потоков, C++ throw, OutputDebugString.
-        if matches!(code, 0x406D_1388 | 0xE06D_7363 | 0x4001_0006 | 0x4001_000A) {
+        // C++ throw: normally silent (it is control flow, not a fault), opt-in trace only.
+        if code == 0xE06D_7363 {
+            if rq5_policy().cpp_throw {
+                unsafe { cpp_throw_trace(rec, address) };
+            }
+            return 0;
+        }
+        // Шум: именование потоков, OutputDebugString.
+        if matches!(code, 0x406D_1388 | 0x4001_0006 | 0x4001_000A) {
             return 0;
         }
 
@@ -570,5 +841,16 @@ mod tests {
         assert_eq!(level_for(0xE000_0001, 100), Level::Repeat);
         assert_eq!(level_for(0x8000_0003, 8), Level::Full);
         assert_eq!(level_for(0x8000_0003, 9), Level::Skip);
+    }
+
+    #[test]
+    fn throw_budget_shows_the_first_eight_then_powers_of_ten() {
+        for c in 1..=8 {
+            assert_eq!(throw_level(c), Level::Full, "count={c}");
+        }
+        assert_eq!(throw_level(9), Level::Skip);
+        assert_eq!(throw_level(10), Level::Repeat);
+        assert_eq!(throw_level(11), Level::Skip);
+        assert_eq!(throw_level(100), Level::Repeat);
     }
 }

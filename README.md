@@ -85,6 +85,8 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_SLOT25_ARGS` | answer device slot 0xc8 (`GetResourceAllocationInfo`) with the computed console rules instead of forwarding (P-0023) |
 | `RTC_SLOT25_TRACE` | log every slot 0xc8 answer to `slot25.log` in the trace directory |
 | `RTC_DESC_HEAP_SKIP_ASSERT` | skip the console-only handle-base assert at `IMG+0x1cf336c`; logged on every hit |
+| `RTC_SPAN_SKIP_ASSERT` | skip the console-only 2 MiB span check at `IMG+0x247af2d` (P-0025); logged on every hit |
+| `RTC_DIAG_CPP_THROW` | `1` logs MSVC C++ throws (`0xE06D7363`) with the stack and the thrown type name, DIAG only |
 | `RTC_PROXY_RET_<MODULE>_<SYMBOL>` | temporary return override without rebuild |
 
 ### Reaching the descriptor-heap path

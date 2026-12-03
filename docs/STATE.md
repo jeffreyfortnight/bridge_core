@@ -1,6 +1,6 @@
 # STATE — bridge_core
 
-Updated: 2026-12-03 12:05. Budget: 120 lines. This file wins over every other status document.
+Updated: 2026-12-03 13:55. Budget: 120 lines. This file wins over every other status document.
 
 ## Current phase
 
@@ -39,9 +39,11 @@ The 2 MiB assert is **not** a resource size. MEASURED (`tools/pe_rva.py`, read-o
 target, nothing after it reads the span, and `jbe +1` lands on the instruction the skip writes.
 
 After the skip: `PFIRST gfx_x D3D12SerializeVersionedRootSignature kind=stub caller_rva=0x2479455
-ret=0x80004001`, then an unhandled C++ exception. The WER dump shows `RaiseException` and stack
-candidates in `XboxBvhBuilder.dll` and the proxy module; the throw site is UNKNOWN because
-`diag_veh` treats `0xE06D7363` as noise.
+ret=0x80004001`, then an unhandled C++ exception. MEASURED 2026-12-03 with `RTC_DIAG_CPP_THROW=1`
+(`docs/evidence/P-0026/`): the throw's owning module is `bvh_x` (the BVH builder), the innermost
+image frame is `IMG+0x2479455` (the same root-signature caller), and the thrown object's first word
+is `0x80004001` = `E_NOTIMPL` — the stub's return in that run. The exception's C++ type stays
+UNKNOWN (`pType+0x10` is not a `.?A` string in this build).
 
 Ruled out for the span question: descriptor handles (ADR-0006, rejected), descriptor heaps (the four
 heaps are `0x80/0x80/0x1000/0x800` descriptors), XMem allocations (no `0x4000000` length in the
@@ -85,14 +87,17 @@ trace), D3D validation (no info-queue message), and any callee computing the siz
 | 10 | `IMG+0x344196` | console allocation info forwarded to the PC runtime | P-0023 `alloc_info` computed instead |
 | 11 | `IMG+0xcc2834` | `CreateCommittedResource3` answered `E_NOTIMPL`, caller got null | P-0024 `RTC_DEV_COMMITTED3` |
 | 12 | `IMG+0x247af2d` | 64 MiB inline span asserted against a 2 MiB limit | P-0025 `RTC_SPAN_SKIP_ASSERT` |
+| 13 | unhandled `0xE06D7363` | `bvh_x` throws on the `E_NOTIMPL` the root-signature stub returned | named, P-0026 (`RTC_DIAG_CPP_THROW`); the fix is the step-2 forward |
 
 ## Next
 
-1. Log C++ throw stacks behind an opt-in flag (`0xE06D7363` is currently silence) and name the
-   unhandled exception: which frame in `XboxBvhBuilder.dll` throws and why it is not caught.
+1. ~~Log C++ throw stacks behind an opt-in flag and name the unhandled exception.~~
+   DONE 2026-12-03 (P-0026): the build raises it from `bvh_x` on the `E_NOTIMPL` the
+   `D3D12SerializeVersionedRootSignature` stub returned. Type name still UNKNOWN.
 2. Forward `D3D12SerializeVersionedRootSignature` to `d3d12.dll` behind its own flag (the export list
    already describes the intended opt-in shape); the caller passes `(object, desc, 0)` from
-   `IMG+0x2479430`, so verify the argument order before trusting the public prototype.
+   `IMG+0x2479430`, so verify the argument order before trusting the public prototype. Re-run after
+   the forward: the throw must disappear if the `E_NOTIMPL` -> throw link is the whole cause.
 3. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
 4. Keep every flag OFF in normal runs; flipping one to default needs its own A/B evidence.
 ## Decisions

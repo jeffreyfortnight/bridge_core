@@ -4,6 +4,13 @@
 The mapping is read from private/target-map.json (git-ignored). Nothing here knows a
 product name: it only substitutes the strings the private map declares as local.
 
+Two kinds of value are neutralised:
+  1. Declared local strings (paths, exe name, module names, the user name) -> their aliases.
+  2. MSVC decorated names (`.?A...`): a C++ throw/RTTI dump embeds the *mangled* symbol names of
+     the throwing module (class/function names of a target module), which are not in the map and
+     must not reach the repository (AGENTS.md 1). They are replaced by a neutral token; the shape
+     is kept, the symbol is not.
+
 Usage:
     python tools/redact.py <source-file> <target-file>
     python tools/redact.py --check <file>      # exit 1 if a known local string remains
@@ -70,18 +77,34 @@ def variants(real):
     return out
 
 
+# MSVC decorated name: `.` `?` then a type code (A/B/C/D/E/F/…) followed by at least a few body
+# characters of the mangled symbol. Requiring >=3 body chars keeps the bare `.?A` prefix used as a
+# literal in prose intact while removing the real symbol a C++ throw dump would otherwise leak.
+MSVC_DECORATED = re.compile(r"\.\?[A-Z][^\s\"']{3,}")
+
+
+def strip_decorated(text):
+    """Mask MSVC decorated names (`.?A...` / `?A...`) that are not declared local strings."""
+    return MSVC_DECORATED.sub("<SYMBOL_REDACTED>", text)
+
+
 def redact(text, rules):
+    # Windows paths and module names are case-insensitive, and a trace may print a module with any
+    # spelling (`bvh_x.dll` vs the map's lowercase entry). Match without regard to case so a
+    # differently-cased real name cannot survive.
     for real, alias in rules:
         for v in variants(real):
-            text = text.replace(v, alias)
-    return text
+            text = re.sub(re.escape(v), alias, text, flags=re.IGNORECASE)
+    return strip_decorated(text)
 
 
 def leftovers(text, rules):
     hits = []
     for real, _ in rules:
-        if any(v in text for v in variants(real)):
+        if any(re.search(re.escape(v), text, flags=re.IGNORECASE) for v in variants(real)):
             hits.append(real)
+    if MSVC_DECORATED.search(text):
+        hits.append("<MSVC decorated name>")
     return hits
 
 

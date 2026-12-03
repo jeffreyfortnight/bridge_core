@@ -593,3 +593,29 @@
   `D3D12SerializeVersionedRootSignature` to `d3d12.dll` behind its own opt-in flag.
 - [Risks] The skip removes an invariant we do not own; the 64 MiB structure is still handed to the
   consumer, and a later fault from it would be the counter-evidence.
+
+## 2026-12-03 — entry 037: the unhandled throw names its module (P-0026)
+
+- [Done] Finished and landed the opt-in C++ throw trace (`RTC_DIAG_CPP_THROW=1`, default OFF). Fixed
+  the incomplete helper it called (`argument_object_vtbl`), rebuilt the proxy pack (the previous
+  pack was stale — the library, not `proxy-out`, had been rebuilt), and ran the full reproduction
+  stack once.
+- [MEASURED] The throw's owning module is `bvh_x` (BVH builder); the innermost image frame is
+  `IMG+0x2479455` (the `D3D12SerializeVersionedRootSignature` caller), below it device init
+  `IMG+0x19f4f54`. The thrown object's first word is `0x80004001` = `E_NOTIMPL`, exactly the stub's
+  return in the same run. Evidence: `docs/evidence/P-0026/cppthrow.txt`.
+- [MEASURED] `ThrowInfo` decodes as 32-bit RVAs from the module base: `pCatchableTypeArray` at `+0xc`
+  = `0xd2528`, array `{n=1}`, `CatchableType.pType` = `0xd4208`. The bytes at `pType+0x10` are not a
+  `.?A` string, so the exception's C++ type is UNKNOWN and the decoder says so instead of guessing.
+- [Decision] `RTC_DIAG_CPP_THROW` stays OFF by default; the VEH otherwise ignores `0xE06D7363`
+  (control flow, not a fault). The throw is not swallowed — the process still ends on it.
+- [MEASURED] `tools/redact.py` had two gaps this run exposed: it was case-sensitive (Windows module
+  names are not) and did not mask MSVC decorated names, so a real target symbol would have reached
+  the repository. Both fixed; `cppthrow.txt` is clean and `--check` returns 0.
+- [What it means] Item 1 of STATE "Next" is closed: the wall is no longer "an unknown throw after a
+  stub"; it is "the BVH builder throws because the root-signature serialiser answered E_NOTIMPL".
+- [Next] Item 2: forward `D3D12SerializeVersionedRootSignature` to `d3d12.dll` behind its own opt-in
+  flag; verify the argument order (`(object, desc, 0)` from `IMG+0x2479430`) before trusting the
+  public prototype, then re-run and check the throw disappears.
+- [Risks] The type name is still UNKNOWN; the `E_NOTIMPL` -> throw link is the measured payload, the
+  mechanism remains HYPOTHESIS until the forward makes the throw go away.
