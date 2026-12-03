@@ -32,8 +32,9 @@ to misread as a new wall.
 The current wall is a **range check**: `[rsp+0x78] - [rsp+0x70] + <global>` must be <= 2 MiB and is
 64 MiB. MEASURED with the VEH frame dump: `[rsp+0x70]=0x0`, `[rsp+0x78]=0x4000000` — a range of
 64 MiB starting at zero, **not** a pair of descriptor handles (ADR-0006 recorded that guess and
-rejected it). Which structure owns the range is UNKNOWN; the next candidates are the descriptor
-heap's size word and a pool allocation recorded as (offset, length).
+rejected it). Which structure owns the range is UNKNOWN. Ruled out by MEASURED descriptor-heap log lines: the four
+heaps the image creates are `type=1 count=0x80`, `type=1 count=0x80`, `type=2 count=0x1000`,
+`type=3 count=0x800` — none of them is 64 MiB.
 
 The first two rows are the console ABI: the image reads the heap handle from `RAX` after
 `call [heap+0x48]`; the PC runtime writes it through a hidden pointer in `RDX`, and the image passes
@@ -79,9 +80,10 @@ The first two rows are the console ABI: the image reads the heap handle from `RA
 
 ## Next
 
-1. Find what owns the 64 MiB range at `IMG+0x247af2d`: grep the typed log for a 64 MiB descriptor
-   heap (`0x4000000`) and for `DEV CreateDescriptorHeap` sizes; the VEH now prints the two frame
-   slots on every breakpoint, so the next run answers this without new code.
+1. Find what owns the 64 MiB range at `IMG+0x247af2d`. Descriptor heaps are excluded (MEASURED: the
+   four heaps are 0x80/0x80/0x1000/0x800 descriptors). Next candidates: the resource size recorded by
+   the committed-resource path (0x1fb0000 + heap padding), and an XMem pool record. The VEH prints
+   both frame slots on every breakpoint, so a run answers this without new code.
 2. Only after that: the arena itself, then the first tick.
 2. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
 3. Keep every flag OFF in normal runs; the recipe above is diagnostic. Flipping any flag to default

@@ -545,3 +545,11 @@
   (offset, length).
 - [Next] grep a fresh run for a 64 MiB descriptor heap (`0x4000000`) and for the
   `DEV CreateDescriptorHeap` sizes; no new code needed for that answer.
+
+## 2026-12-03 — entry 034: descriptor heaps are not the 64 MiB range either
+
+- [MEASURED] The four heaps the image creates: `type=1 count=0x80`, `type=1 count=0x80`,
+  `type=2 count=0x1000`, `type=3 count=0x800`, all `hr=0x0`. None of them is 64 MiB, so the range at
+  `IMG+0x247af2d` is not a descriptor heap.
+- [Next] Check the committed-resource path and the XMem pool records instead. The range's low end is
+  zero, which points at an (offset, length) record rather than at a pointer pair.
