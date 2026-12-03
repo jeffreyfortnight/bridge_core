@@ -14,6 +14,25 @@ const PAGE: usize = crate::page_pool::PAGE;
 const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
 const MEM_RELEASE: u32 = 0x8000;
 const ERROR_INVALID_PARAMETER: u32 = 87;
+const MEM_COMMIT: u32 = 0x1000;
+
+/// Opt-in: map one view per contiguous run instead of one view per 64 KiB page (ADR-0003).
+/// Default OFF, so the behaviour that produced run 21252 stays reproducible.
+const RUNS_ENV: &str = "RTC_PHYS_MAP_RUNS";
+
+#[repr(C)]
+struct Mbi {
+    base: usize,
+    alloc_base: usize,
+    alloc_protect: u32,
+    partition_id: u16,
+    _pad1: u16,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    ty: u32,
+    _pad2: u32,
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -27,7 +46,35 @@ unsafe extern "system" {
     ) -> *mut c_void;
     fn VirtualFree(base: *mut c_void, size: usize, free_type: u32) -> i32;
     fn UnmapViewOfFile(base: *mut c_void) -> i32;
+    fn VirtualQuery(addr: *const c_void, out: *mut Mbi, len: usize) -> usize;
     fn GetLastError() -> u32;
+}
+
+fn runs_enabled() -> bool {
+    matches!(std::env::var(RUNS_ENV).ok().as_deref(), Some("1"))
+}
+
+/// Pure: group resolved `(section, page index)` pairs into maximal runs of the same section with
+/// consecutive indices. A run is what one `MapViewOfFileEx` can cover, because the destination VAs
+/// are consecutive by construction.
+/// Returns `(first page in the slice, section handle, page count)`.
+pub fn group_runs(resolved: &[(usize, usize)]) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < resolved.len() {
+        let (section, index) = resolved[i];
+        let mut count = 1usize;
+        while i + count < resolved.len() {
+            let (next_section, next_index) = resolved[i + count];
+            if next_section != section || next_index != index + count {
+                break;
+            }
+            count += 1;
+        }
+        out.push((i, section, count));
+        i += count;
+    }
+    out
 }
 
 /// Map `pages` consecutively at `base`. Each page number is a 4 KiB frame number from
@@ -43,15 +90,42 @@ pub fn map_contiguous(base: *mut c_void, pages: &[usize]) -> Result<usize, u32> 
     // reservation). Release it so MapViewOfFileEx can claim the exact addresses.
     unsafe { VirtualFree(base, 0, MEM_RELEASE) };
 
-    for (i, number) in pages.iter().enumerate() {
-        let (section, index) = page_pool::lookup(*number).ok_or(ERROR_INVALID_PARAMETER)?;
+    let mut resolved = Vec::with_capacity(pages.len());
+    for number in pages {
+        resolved.push(page_pool::lookup(*number).ok_or(ERROR_INVALID_PARAMETER)?);
+    }
+
+    if runs_enabled() {
+        // ADR-0003: one view per contiguous run. The whole point is that `VirtualQuery` then
+        // reports the real range size instead of one 64 KiB page.
+        for (first, section, count) in group_runs(&resolved) {
+            let (_, index) = resolved[first];
+            let target = unsafe { base.add(first * PAGE) };
+            let view = unsafe {
+                MapViewOfFileEx(
+                    section as *mut c_void,
+                    FILE_MAP_ALL_ACCESS,
+                    0,
+                    (index * PAGE) as u32,
+                    count * PAGE,
+                    target,
+                )
+            };
+            if view.is_null() {
+                return Err(unsafe { GetLastError() });
+            }
+        }
+        return Ok(pages.len());
+    }
+
+    for (i, (section, index)) in resolved.iter().enumerate() {
         let target = unsafe { base.add(i * PAGE) };
         let view = unsafe {
             MapViewOfFileEx(
-                section as *mut c_void,
+                *section as *mut c_void,
                 FILE_MAP_ALL_ACCESS,
                 0,
-                (index * PAGE) as u32,
+                (*index * PAGE) as u32,
                 PAGE,
                 target,
             )
@@ -68,8 +142,41 @@ pub fn unmap(base: *mut c_void, pages: usize) -> Result<usize, u32> {
     if base.is_null() {
         return Err(ERROR_INVALID_PARAMETER);
     }
-    // Mapped views must be released with UnmapViewOfFile, not VirtualFree(MEM_RELEASE).
     let n = pages.max(1);
+    if runs_enabled() {
+        // Views may cover several pages, so walk view boundaries instead of stepping by page.
+        // `VirtualQuery` on a mapped view reports that view's size, which is exactly the stride.
+        let total = n * PAGE;
+        let mut offset = 0usize;
+        while offset < total {
+            let view = unsafe { base.add(offset) };
+            let mut mbi = Mbi {
+                base: 0,
+                alloc_base: 0,
+                alloc_protect: 0,
+                partition_id: 0,
+                _pad1: 0,
+                region_size: 0,
+                state: 0,
+                protect: 0,
+                ty: 0,
+                _pad2: 0,
+            };
+            let got = unsafe {
+                VirtualQuery(view as *const c_void, &mut mbi, core::mem::size_of::<Mbi>())
+            };
+            if got == 0 || mbi.state != MEM_COMMIT || mbi.region_size == 0 {
+                return Err(unsafe { GetLastError() });
+            }
+            let ok = unsafe { UnmapViewOfFile(view) };
+            if ok == 0 {
+                return Err(unsafe { GetLastError() });
+            }
+            offset += mbi.region_size;
+        }
+        return Ok(n);
+    }
+    // Mapped views must be released with UnmapViewOfFile, not VirtualFree(MEM_RELEASE).
     for i in 0..n {
         let view = unsafe { base.add(i * PAGE) };
         let ok = unsafe { UnmapViewOfFile(view) };
@@ -78,4 +185,45 @@ pub fn unmap(base: *mut c_void, pages: usize) -> Result<usize, u32> {
         }
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_input_has_no_runs() {
+        assert!(group_runs(&[]).is_empty());
+    }
+
+    #[test]
+    fn single_page_is_one_run() {
+        assert_eq!(group_runs(&[(7, 3)]), vec![(0, 7, 1)]);
+    }
+
+    #[test]
+    fn consecutive_pages_in_one_section_merge() {
+        let pages = [(1, 10), (1, 11), (1, 12)];
+        assert_eq!(group_runs(&pages), vec![(0, 1, 3)]);
+    }
+
+    #[test]
+    fn a_gap_in_the_section_index_starts_a_new_run() {
+        let pages = [(1, 10), (1, 11), (1, 20), (1, 21)];
+        assert_eq!(group_runs(&pages), vec![(0, 1, 2), (2, 1, 2)]);
+    }
+
+    #[test]
+    fn a_different_section_starts_a_new_run() {
+        let pages = [(1, 10), (2, 11), (2, 12)];
+        assert_eq!(group_runs(&pages), vec![(0, 1, 1), (1, 2, 2)]);
+    }
+
+    #[test]
+    fn the_measured_432_page_piece_is_one_run() {
+        // Run 21252: 432 consecutive 64 KiB pages of one section, the 27.0 MiB piece at
+        // 0x2746a2b0000. With ADR-0003 they must map as a single view.
+        let pages: Vec<(usize, usize)> = (0..432).map(|i| (3usize, 100 + i)).collect();
+        assert_eq!(group_runs(&pages), vec![(0, 3, 432)]);
+    }
 }

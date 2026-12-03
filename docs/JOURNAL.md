@@ -262,3 +262,10 @@
   becomes 0x1b00000. Then the boolean trace.
 - [Risks] Until that run, nothing about the graphics path is verified; the process still stops before
   the first tick, so no texture or shader has been rendered or lost yet.
+- [Done] ADR-0003 implemented behind `RTC_PHYS_MAP_RUNS=1` (default OFF): `group_runs` groups
+  `(section, index)` pairs into maximal runs, `map_contiguous` maps one view per run, `unmap` walks
+  view boundaries with `VirtualQuery`. Six new tests, one of them the measured 432-page piece.
+- [MEASURED] `RTC_PROXY_MODULE=alloc_shim cargo test -p rtc-proxy` -> 43 passed (was 37).
+- [MEASURED] pack rebuilt, `check --exe` -> OK, 0 missing in all 7 modules.
+- [Next] One run with `RTC_PHYS_MAP_RUNS=1 RTC_DEV_SLOT85_IMPL=1 RTC_FRAMEPACE_X=1` and compare
+  `region_size` in the slot-85 line.

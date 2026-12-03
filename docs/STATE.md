@@ -65,7 +65,9 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
    0x85 is not the deciding call and the next work follows the trace, not a guess.
 3. Measure the heap behind `va` with `ID3D12Heap::GetDesc` (`RTC_SLOT85_DIAG=1`); record the size
    before any further change.
-4. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
+4. One diagnostic run with `RTC_PHYS_MAP_RUNS=1` (ADR-0003) and the same slot-85 flags: expect
+   `region_size=0x1b00000` instead of `0x10000`. If it holds, promote the flag to default.
+5. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
    Routine builds, unit tests and diagnostic launches are pre-authorized.
 
 ## Decisions

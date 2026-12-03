@@ -44,5 +44,10 @@ failure is already visible.
 
 ## Decision
 
-PROPOSED. Implement behind a flag (`RTC_PHYS_MAP_RUNS=1`) so the default path is unchanged, run it
-once, compare `region_size` in the trace, then promote to default if the range reports 27.0 MiB.
+PROPOSED, implemented behind a flag on 2026-12-03 (`RTC_PHYS_MAP_RUNS=1`, default OFF):
+`phys_map::group_runs` is pure and covered by six tests, including the measured 432-page piece
+mapping to one run; `unmap` walks view boundaries with `VirtualQuery` when the flag is on and keeps
+the old per-page loop otherwise.
+
+Not promoted to default yet: the flag needs one diagnostic run showing `region_size=0x1b00000` at
+the slot-85 VA. Until that log line exists, the default path is the one that produced run 21252.
