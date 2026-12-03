@@ -6,7 +6,7 @@ Updated: 2026-12-03 15:40. Budget: 40 lines. Pointer only; facts live in STATE.
 
 1. `AGENTS.md` — operating contract, truth labels, permission gates.
 2. `docs/STATE.md` — phase, wall, reproduction stack, next action, risks.
-3. `docs/JOURNAL.md` — append-only history (entry 043 is this session).
+3. `docs/JOURNAL.md` — append-only history (entry 045 is this session).
 4. `private/target-map.json` — LOCAL ONLY, git-ignored, never pasted anywhere.
 
 ## Last three decisions
@@ -23,9 +23,10 @@ Updated: 2026-12-03 15:40. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Open questions
 
-- Are our 48 "ok" compute pipelines actually JITed+run by the host, or only accepted (their `CS` is
-  console RDNA2 code)? Decisive experiment: dispatch one and read back a result. UNKNOWN.
 - Which ADR-0007 path to take: A (console→DXIL translation) or B (HLE-replace the builder). Owner call.
+- The 48 "ok" compute pipelines are **real compilations** (REFUTED the acceptance-only doubt, P-0031:
+  corrupting the container's magic gives `E_FAIL`, its DXIL tail `E_INVALIDARG`). Which builder programs
+  the host compiler refuses, and why, is UNKNOWN — the call fail-fasts before returning an HRESULT.
 - The `SLOT_COMPUTE_PSO` trap is recorded: it is the vtable INDEX `0x3e`, not the byte offset `0x1f0`.
 - The exception's C++ type is UNKNOWN (`pType+0x10` is not a `.?A` string in this build).
 

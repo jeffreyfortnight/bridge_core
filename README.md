@@ -89,6 +89,8 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_DEV_COMPUTE_PSO_DUMP` | DIAG only: write each compute container to `compute-<n>-<size>.bin` in the trace dir (P-0030) |
 | `RTC_DEV_COMPUTE_PSO_MEM` | DIAG only: log process/system commit around each compute-PSO host compile (P-0030) |
 | `RTC_DEV_COMPUTE_PSO_SKIP` | DIAG only: comma-separated container sizes (hex/dec) answered `E_NOTIMPL` instead of forwarded (P-0030) |
+| `RTC_DEV_COMPUTE_PSO_CORRUPT` | DIAG only: zero the `DXBC` magic of the listed call's container before forwarding (proves the host compiles it, P-0031) |
+| `RTC_DEV_COMPUTE_PSO_CORRUPT_TAIL` | DIAG only: zero the last 4 bytes of the listed call's container before forwarding (P-0031) |
 | `RTC_SPAN_SKIP_ASSERT` | skip the console-only 2 MiB span check at `IMG+0x247af2d` (P-0025); logged on every hit |
 | `RTC_DIAG_CPP_THROW` | `1` logs MSVC C++ throws (`0xE06D7363`) with the stack and the thrown type name, DIAG only |
 | `RTC_PROXY_RET_<MODULE>_<SYMBOL>` | temporary return override without rebuild |

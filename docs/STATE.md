@@ -112,16 +112,14 @@ but the image still stops — a needed pipeline cannot be dropped.
 
 ## Next
 
-1. Prove or refute cheaply that our 48 "ok" compute pipelines are actually executed by the host, not
-   only accepted: their `CS` is a console RDNA2 container the host cannot JIT, so acceptance may be
-   incidental. One experiment: read `Creator`/`GetDesc` of a returned PSO, or feed the host a
-   deliberately modified container and see whether it still accepts it silently.
-2. Choose ADR-0007 path A (console→DXIL translation) or B (HLE-replace the builder via DXR/D3D12) and
-   start it. Path A's first slice: flag the builder programs by the spilled user-data table (REPORTED,
-   Darner `spill::is_spilled`), which needs the console GFX10 → host DXIL translator.
-3. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
-4. Keep every flag OFF in normal runs; flipping one to default needs its own A/B evidence.
-5. Read the reference layers before inventing: Darner/VIctory (mirror
+1. Choose ADR-0007 path A (console→DXIL translation) or B (HLE-replace the builder) and start it.
+   Path A's first slice: flag the builder programs by the spilled user-data table (REPORTED, Darner
+   `spill::is_spilled`), which needs the console GFX10 → host DXIL translator. **The doubt that the 48
+   `ok` PSOs might be "accepted but never run" is REFUTED (P-0031): the host really compiles the
+   bytecode** (corrupting the magic gives `E_FAIL`, the DXIL tail gives `E_INVALIDARG`).
+2. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
+3. Keep every flag OFF in normal runs; flipping one to default needs its own A/B evidence.
+4. Read the reference layers before inventing: Darner/VIctory (mirror
    `git.gtahub.st/github/tyr0nsur--Darner`). Their `root.rs` gave P-0028; `pipeline.rs::create_compute_x`
    gave P-0029; `pipeline/host.rs` + `spill.rs` + `docs/fork-ray-tracing.md` gave P-0030/ADR-0007.
 

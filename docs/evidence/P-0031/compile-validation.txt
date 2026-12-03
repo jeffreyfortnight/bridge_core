@@ -1,0 +1,22 @@
+# P-0031: the host really compiles the forwarded compute bytecode (not acceptance-only)
+# Stack: full STATE reproduction stack + RTC_DIAG_CPP_THROW=1 + root-sig forward + RTC_DEV_COMPUTE_PSO=1.
+# Each run differs only in the corruption flag; call #1's result line is compared.
+
+## baseline (no corruption): call #1 compiles
+DEV slot=0x1f0 (#1) -> PC CreateComputePipelineState psdesc={root=0x29ffac7a4c0, code=0x7ff9329d96b0, size=0x1410, node=1} hr=0x0 out=0x29ffacb29a0
+
+## corrupt the container's first 4 bytes (DXBC magic) on call #1
+DEV slot=0x1f0 (#1) -> PC CreateComputePipelineState psdesc={root=0x26a5f8738c0, code=0x26a5f876f40, size=0x1410, node=1} hr=0x80004005 out=0x0
+   -> E_FAIL (0x80004005), out=0: the host read the bytecode and refused the container
+
+## corrupt the LAST 4 bytes (deep in the DXIL part) on call #1
+DEV slot=0x1f0 (#1) -> PC CreateComputePipelineState psdesc={root=0x1ca47677500, code=0x1ca4767ab80, size=0x1410, node=1} hr=0x80070057 out=0x0
+   -> E_INVALIDARG (0x80070057), out=0: the host read the very end of the DXIL
+
+## reading
+Both corruptions are refused with a specific HRESULT, so the host d3d12.dll compiles/validates the
+forwarded bytecode. The 48 'hr=0x0' compute pipelines are therefore real compilations, not a
+pointer accepted-and-stored. The console BVH-builder programs (raw RDNA2 code) are the ones the host
+compiler cannot take (P-0030), which is the argument for ADR-0007.
+Container DXIL part versions seen: all 0x105 (DXIL 1.5 / SM 6.5); the failing #49 bitcode is 0x60e4
+bytes vs 0x69c for the passing #48 (and the larger #32, 0xa9bc, passes) — not a size threshold.

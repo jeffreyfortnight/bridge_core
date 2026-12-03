@@ -784,3 +784,21 @@
   Nothing lives on them; a logoff/reboot clears the session-local mapping. Points at the non-elevated
   removal limitation and the `map_drive = ""` rollback.
 - [Next] Unchanged from entry 043: dispatch experiment, then ADR-0007 path A or B.
+
+## 2026-12-03 — entry 045: the host really compiles the compute bytecode (P-0031)
+
+- [Done] Added two DIAG probes (default OFF) to settle the P-0030 doubt: `RTC_DEV_COMPUTE_PSO_CORRUPT`
+  (zero the container's `DXBC` magic) and `RTC_DEV_COMPUTE_PSO_CORRUPT_TAIL` (zero its last 4 bytes),
+  both for a listed call; the corrupted copy is forwarded instead of the image's container.
+- [MEASURED] Call #1: baseline `hr=0x0`; magic corrupt -> `0x80004005` (`E_FAIL`) `out=null`; tail corrupt
+  -> `0x80070057` (`E_INVALIDARG`) `out=null`. The host returns a specific HRESULT for both, so it reads
+  the whole container: **the 48 `hr=0x0` compute pipelines are real compilations**, not accepted-only.
+  The doubt I recorded in HANDOFF is REFUTED. Evidence: `docs/evidence/P-0031/`.
+- [MEASURED] The console BVH-builder programs remain the wall: the host call fail-fasts (no HRESULT), no
+  VEH/EXC line, no dump, child exit 127. `E_OUTOFMEMORY` (seen once) and the fail-fast are the same
+  program's compile. All `DXIL` parts are version `0x105`; the failing `#49` bitcode (`0x60e4`) is not
+  the largest (`#32` = `0xa9bc` passes), so not a size threshold.
+- [Tests] gfx_x 82/82, alloc_shim 55/55; all 7 modules build; `check` 0 missing.
+- [Next] Owner picks ADR-0007 path A or B; then start its first slice.
+- [Risks] The fail-fast gives no compile error to read, so "driver bug" vs "unsupported console form"
+  stays UNKNOWN. Both new flags are DIAG only.

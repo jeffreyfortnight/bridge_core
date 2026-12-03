@@ -1359,6 +1359,34 @@ fn compute_pso_skip_sizes() -> &'static [usize] {
     })
 }
 
+/// `RTC_DEV_COMPUTE_PSO_CORRUPT=<call>`: a DIAG experiment. Corrupt the container's first 4 bytes
+/// (its `DXBC` magic) on the listed 1-based call numbers (`0` = every call) and forward the corrupted
+/// copy as `CS`. A compiler that reads the bytecode refuses it; a runtime that only stores the
+/// pointer still answers `S_OK`. It settles whether the 48 `hr=0x0` answers mean "compiled" or only
+/// "accepted". Never a fix.
+fn compute_pso_corrupt_calls() -> &'static [usize] {
+    static CALLS: OnceLock<Vec<usize>> = OnceLock::new();
+    CALLS.get_or_init(|| {
+        std::env::var("RTC_DEV_COMPUTE_PSO_CORRUPT")
+            .ok()
+            .map(|v| parse_skip_sizes(&v))
+            .unwrap_or_default()
+    })
+}
+
+/// `RTC_DEV_COMPUTE_PSO_CORRUPT_TAIL=<call>`: DIAG, as above but the corruption is the **last** 4
+/// bytes of the container (deep inside the `DXIL` part). If the host still answers `S_OK`, it only
+/// checks the container header; if it refuses, it reads the shader bytecode.
+fn compute_pso_corrupt_tail_calls() -> &'static [usize] {
+    static CALLS: OnceLock<Vec<usize>> = OnceLock::new();
+    CALLS.get_or_init(|| {
+        std::env::var("RTC_DEV_COMPUTE_PSO_CORRUPT_TAIL")
+            .ok()
+            .map(|v| parse_skip_sizes(&v))
+            .unwrap_or_default()
+    })
+}
+
 /// Device slot 0x1f0, opt-in (`RTC_DEV_COMPUTE_PSO=1`). `this` is our wrapper (normal order,
 /// MEASURED: `rcx_is_wrapper=true`); the argument shape is MEASURED, the meaning is
 /// HYPOTHESIS/REPORTED. Only console extension-free calls are translated; a call carrying an
@@ -1392,7 +1420,7 @@ unsafe extern "system" fn create_compute_pso_x(
         unsafe { guid_at(iid as usize) }.as_deref().unwrap_or("<unreadable>")
     );
 
-    let Some(pc) = compute_pso_desc(head) else {
+    let Some(mut pc) = compute_pso_desc(head) else {
         dlog!(
             "DEV slot=0x1f0 (#{n}) null/short head root={:p} code={:p} size={:#x} -> E_INVALIDARG",
             head.root, head.code, head.size
@@ -1416,6 +1444,35 @@ unsafe extern "system" fn create_compute_pso_x(
             head.size
         );
         return E_NOTIMPL;
+    }
+
+    // `RTC_DEV_COMPUTE_PSO_CORRUPT=<call,…>`: DIAG. Hand the host a container with its `DXBC` magic
+    // clobbered. A real compile refuses it; acceptance-only still answers `S_OK`. The corrupted copy
+    // is leaked on purpose (the caller keeps a pointer to it for the PSO's life).
+    let corrupt = compute_pso_corrupt_calls();
+    let corrupt_tail = compute_pso_corrupt_tail_calls();
+    let hit = |v: &[usize]| v.iter().any(|&c| c == 0 || c as u32 == n);
+    if hit(corrupt) || hit(corrupt_tail) {
+        let mut copy = unsafe { std::slice::from_raw_parts(head.code, head.size) }.to_vec();
+        let len = copy.len();
+        if hit(corrupt) {
+            for b in copy.iter_mut().take(4) {
+                *b = 0x00;
+            }
+        }
+        if hit(corrupt_tail) {
+            for b in copy.iter_mut().skip(len.saturating_sub(4)) {
+                *b = 0x00;
+            }
+        }
+        pc.code = copy.as_ptr();
+        pc.code_size = len;
+        let _ = Box::leak(copy.into_boxed_slice());
+        dlog!(
+            "DEV slot=0x1f0 (#{n}) CORRUPT experiment: magic={} tail={} clobbered, forwarding the copy",
+            hit(corrupt),
+            hit(corrupt_tail)
+        );
     }
 
     // `RTC_DEV_COMPUTE_PSO_MEM=1`: report host memory before and after the driver's shader compile.
