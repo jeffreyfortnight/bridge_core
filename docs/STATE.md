@@ -77,16 +77,14 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
 ## Next
 
 1. ADR-0004 measured: the section heap opens at **185.0 MiB** (`GetDesc` = `0xb900000`), the VA maps
-   to section offset **158.0 MiB**, the resource needs **174.0 MiB** — 332 > 185, so `E_INVALIDARG`
-   is again correct. NO_FIT is confirmed with a trusted heap size, and the "one placed resource in
-   this heap" model is provably wrong.
-2. Next hypothesis with a cheap test: the buffer is a **reserved (tiled) resource** backed by the
-   pages the image just mapped. Try `CreateReservedResource` with the same description; if it
-   succeeds where placement fails, the following call should be a tile update.
-3. Keep `RTC_SLOT85_HEAP=section` off by default until it is proven; the section path itself works
-   and is behind the flag.
-4. One diagnostic run with `RTC_PHYS_MAP_RUNS=1` (ADR-0003) and the same slot-85 flags: expect
-   `region_size=0x1b00000` instead of `0x10000`. If it holds, promote the flag to default.
+   to section offset **158.0 MiB**, the resource needs **174.0 MiB** — 332 > 185.
+2. External harness `rtc-probe` reproduces the refusal outside the game and narrows it: **textures
+   create fine, buffers fail at every size, offset, layout and flag combination**. The refusal is
+   buffer-specific on this runtime, not heap- or size-specific.
+3. The debug layer is unavailable here (`D3D12GetDebugInterface` → no info queue). Getting the exact
+   validation message needs the Windows "Graphics Tools" optional feature — a system change, ask the
+   owner first.
+4. Keep `RTC_SLOT85_HEAP` and `RTC_DEV_SLOT85_IMPL` off: the section path works, the buffer does not.
 5. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
    Routine builds, unit tests and diagnostic launches are pre-authorized.
 

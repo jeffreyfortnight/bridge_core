@@ -113,6 +113,31 @@ Readings:
 4. The call at offset 0 takes a path that throws, which means the runtime *does* accept the shape and
    fails later — the next measurement must be outside the proxy, not inside it.
 
+## External harness (MEASURED, 2026-12-03)
+
+`rtc/crates/rtc-probe` asks Direct3D one question per process, outside the game, so a thrown C++
+exception only kills the probe. It creates a device, a `SEC_COMMIT` section, a heap from it, and
+places one resource with the description given on the command line.
+
+What it established:
+
+| Question | Answer |
+|---|---|
+| Does the in-game failure reproduce outside the game? | **Yes** — same `E_INVALIDARG`, same 185 MiB section heap, same description |
+| Is the device alive? | Yes: `GetNodeCount=1`, `CreateCommandQueue hr=0` |
+| Does a **texture** create in the same heap? | **Yes** — `CreatePlacedResource hr=0`, `CreateCommittedResource hr=0` |
+| Does a **buffer** create, at any size? | **No** — 4 KiB, 64 KiB, 1 MiB, 174 MiB, offsets 0 and 158 MiB, flags 0 / 4 / 0x14 / 0x20004, layout 0 / 1: all `E_INVALIDARG` |
+| Is a normal `CreateHeap` different from the section heap? | No — buffers fail in both, textures work in both |
+
+So the refusal is **specific to buffers** on this runtime, not to the section heap, the size, the
+offset, the layout or the flag bits. That is a much narrower question than the one we started with,
+and it is reproducible in a five-second command.
+
+The debug layer is not available on this machine (`D3D12GetDebugInterface` gives no info queue,
+`E_NOINTERFACE`), so the runtime does not say *why*. Installing the "Graphics Tools" optional
+feature would give the exact validation message; that is a system change and needs the owner's
+consent.
+
 ## Verification plan (next)
 
 1. `RTC_SLOT85_HEAP=section` and the same flags as run 21252.

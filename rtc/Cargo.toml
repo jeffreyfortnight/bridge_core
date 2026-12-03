@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rtc-launcher", "crates/rtc-layer"]
+members = ["crates/rtc-launcher", "crates/rtc-layer", "crates/rtc-probe"]
 
 [workspace.package]
 version = "0.0.1"

@@ -353,3 +353,24 @@
 - [Next] measure the same call from outside the process (a small host-side harness or a debugger),
   not from inside the proxy.
 - [Risks] any future slot-85 experiment can throw; the flag `RTC_DEV_SLOT85_IMPL` stays OFF.
+## 2026-12-03 — entry 026: external probe reproduces the refusal and narrows it to buffers
+
+- [Done] `rtc/crates/rtc-probe`: a separate exe that asks Direct3D one question per process. Device,
+  `SEC_COMMIT` section, heap from the section, one placed resource with a description from the
+  command line. A thrown C++ exception now kills only the probe, not the game.
+- [MEASURED] it reproduces the in-game failure exactly: 185 MiB section heap, same description,
+  `CreatePlacedResource hr=0x80070057`.
+- [MEASURED] the device is alive (`GetNodeCount=1`, `CreateCommandQueue hr=0`).
+- [MEASURED] a **texture** (1024x1024, format 28) creates in the same heap: placed and committed both
+  `hr=0`.
+- [MEASURED] a **buffer** fails at 4 KiB, 64 KiB, 1 MiB and 174 MiB, at offsets 0 and 158 MiB, with
+  flags 0 / 4 / 0x14 / 0x20004 and layout 0 / 1 — always `E_INVALIDARG`. A normal `CreateHeap`
+  behaves the same as the section heap.
+- [What it means] the refusal is buffer-specific on this runtime. Not the heap, not the size, not the
+  offset, not the layout, not the flag bits.
+- [MEASURED] the debug layer is unavailable: `D3D12GetDebugInterface` yields no info queue
+  (`E_NOINTERFACE`). Without it the runtime gives no reason.
+- [Next] install the Windows "Graphics Tools" optional feature (system change — ask the owner) to get
+  the exact validation message, or compare against a machine where buffers do create.
+- [Risks] the probe creates real D3D12 resources and a 185 MiB section; it is a diagnostic binary, not
+  part of the runtime path, and must never ship with the proxies.
