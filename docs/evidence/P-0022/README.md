@@ -52,3 +52,15 @@ this build). Both are necessary to reach the descriptor-heap path.
 - The next stop (`D3D12Core+0x87fa2`, reading `0x136633062`) is UNKNOWN: not yet decoded.
 - Nothing here shows a frame, a present or a tick. `Game State: System Init`, `Frame: 0` in the
   image's own crash log.
+
+## Stack at the last stop (MEASURED with `tools/dmp_exc.py`, same dump)
+
+    D3D12Core.dll+0x41340        <- innermost return address on the stack
+    d3d12_xs.dll+0x21568         <- proxy forwarding frame
+    d3d12_xs.dll+0x33e8e
+    D3D12Core.dll+0x412c0
+    d3d12_xs.dll+0x6b870
+    game_scarlett_master.exe+0x6a0ca
+
+The fault is inside `D3D12Core`, below a proxy forwarder, not in our wrapper code. Which device call
+is on that path is not established yet: the proxy offsets above are not mapped back to slot names.

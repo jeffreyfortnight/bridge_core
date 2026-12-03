@@ -16,6 +16,49 @@ import sys
 STREAM_MODULE_LIST = 4
 STREAM_EXCEPTION = 6
 STREAM_THREAD_LIST = 3
+STREAM_MEMORY_LIST = 5
+STREAM_MEMORY64_LIST = 9
+_MAX_FRAMES = 14
+
+
+def memory_ranges(buf, streams):
+    ranges = []
+    for _size, rva in streams.get(STREAM_MEMORY_LIST, []):
+        (count,) = struct.unpack_from("<I", buf, rva)
+        for i in range(count):
+            start, size, data_rva = struct.unpack_from("<QII", buf, rva + 4 + i * 16)
+            ranges.append((start, size, data_rva))
+    for _size, rva in streams.get(STREAM_MEMORY64_LIST, []):
+        count, base_rva = struct.unpack_from("<QQ", buf, rva)
+        cursor = base_rva
+        for i in range(count):
+            start, size = struct.unpack_from("<QQ", buf, rva + 16 + i * 16)
+            ranges.append((start, size, cursor))
+            cursor += size
+    return ranges
+
+
+def read_va(ranges, buf, va, length):
+    for start, size, rva in ranges:
+        if start <= va and va + length <= start + size:
+            offset = rva + (va - start)
+            return buf[offset:offset + length]
+    return None
+
+
+def scan_stack(ranges, buf, mods, rsp, depth=0x800):
+    """Return addresses on the stack, in order: each a candidate frame."""
+    raw = read_va(ranges, buf, rsp, depth)
+    if not raw:
+        return []
+    hits = []
+    for i in range(0, len(raw) - 8, 8):
+        (value,) = struct.unpack_from("<Q", raw, i)
+        for base, size, name in mods:
+            if base <= value < base + size:
+                hits.append((rsp + i, value, name, value - base))
+                break
+    return hits
 
 
 def read_header(buf):
@@ -94,6 +137,18 @@ def main(argv):
         for index, name in enumerate(names):
             (value,) = struct.unpack_from("<Q", buf, ctx_rva + 0x78 + index * 8)
             print("%-8s 0x%x" % (name.lower(), value))
+
+    # Stack scan: a dump is the only local way to see whose frame called into D3D12Core.
+    ranges = memory_ranges(buf, streams)
+    ctx = {}
+    if ctx_size >= 0x100 and ctx_rva:
+        names = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"]
+        for index, name in enumerate(names):
+            (ctx[name],) = struct.unpack_from("<Q", buf, ctx_rva + 0x78 + index * 8)
+    stack = scan_stack(ranges, buf, mods, ctx.get("rsp", 0)) if ctx.get("rsp") else []
+    print("stack    %d candidate frame(s)" % len(stack))
+    for slot, value, name, offset in stack[:_MAX_FRAMES]:
+        print("  [rsp+0x%-4x] %s+0x%x" % (slot - ctx["rsp"], name, offset))
     return 0
 
 
