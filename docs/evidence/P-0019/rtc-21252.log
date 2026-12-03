@@ -1,0 +1,67 @@
+#H rtc=0.0.1 mode=tick qpf=10000000 cyc_per_ms=3974035
+IDENT export_rva=0x6844380 expected=0x6844380 base=0x7ff641d30000 ok=true
+drive map: G: -> <TARGET_ROOT> define_ok=true err=0 resolved="<unresolved err 122>"
+PATCH module=alloc_shim symbol=XMemAlloc slot_rva=0x6793a00 idx=0 orig=0x7ff93ed58ae0 dry=false
+PATCH module=alloc_shim symbol=XMemAllocDefault slot_rva=0x6793a08 idx=1 orig=0x7ff93ed58af0 dry=false
+PATCH module=alloc_shim symbol=XMemAllocatePhysicalPages slot_rva=0x6793a10 idx=2 orig=0x7ff93ed58cf0 dry=false
+PATCH module=alloc_shim symbol=XMemFree slot_rva=0x6793a18 idx=3 orig=0x7ff93ed58b00 dry=false
+PATCH module=alloc_shim symbol=XMemFreeDefault slot_rva=0x6793a20 idx=4 orig=0x7ff93ed58b10 dry=false
+PATCH module=alloc_shim symbol=XMemFreePhysicalPages slot_rva=0x6793a28 idx=5 orig=0x7ff93ed58b20 dry=false
+PATCH module=alloc_shim symbol=XMemGetWorkingSetStatistics slot_rva=0x6793a30 idx=6 orig=0x7ff93ed58b50 dry=false
+PATCH module=alloc_shim symbol=XMemIsToolsMemAvailable slot_rva=0x6793a38 idx=7 orig=0x7ff93ed58cc0 dry=false
+PATCH module=alloc_shim symbol=XMemMapPhysicalPages slot_rva=0x6793a40 idx=8 orig=0x7ff93ed59810 dry=false
+PATCH module=alloc_shim symbol=XMemMapPhysicalPagesScatter slot_rva=0x6793a48 idx=9 orig=0x7ff93ed59d50 dry=false
+PATCH module=alloc_shim symbol=XMemTransferMemory slot_rva=0x6793a50 idx=10 orig=0x7ff93ed5a3b0 dry=false
+PATCH module=alloc_shim symbol=XMemVirtualAlloc slot_rva=0x6793a58 idx=11 orig=0x7ff93ed5a500 dry=false
+PATCH module=gfx_x symbol=D3D12ConfigureVirtualMemoryX slot_rva=0x6793c08 idx=12 orig=0x7ff91b75b650 dry=false
+PATCH module=gfx_x symbol=D3D12SerializeVersionedRootSignature slot_rva=0x6793c10 idx=13 orig=0x7ff91b75dd40 dry=false
+PATCH module=gfx_x symbol=D3D12XboxCreateDevice slot_rva=0x6793c18 idx=14 orig=0x7ff91b75bf00 dry=false
+PATCH module=apu_x symbol=ApuCreateHeap slot_rva=0x6794190 idx=15 orig=0x7ff8dd4e2670 dry=false
+PATCH module=file_trace symbol=CreateFileW slot_rva=0x6793900 dry=false
+PATCH module=file_trace symbol=FindFirstFileW slot_rva=0x6793920 dry=false
+PATCH module=file_trace symbol=GetFileAttributesExW slot_rva=0x6793948 dry=false
+PATCH module=file_trace symbol=GetFileAttributesW slot_rva=0x6793950 dry=false
+PATCH module=file_trace symbol=_wfopen slot_rva=0x6794418 dry=false
+FILE GetFileAttributesW path="<TARGET_ROOT>\xgameruntime.dll" ret=0xffffffff gle=2
+T t=0.272 calls=0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:0,10:0,11:7,12:1,13:0,14:0,15:0,
+PROXY module=alloc_shim dll=alloc_shim.dll abi=1 n=13
+PROXY module=gfx_x dll=gfx_x.dll abi=1 n=3
+PROXY module=apu_x dll=apu_x.dll abi=1 n=9
+PROXY module=audio_x dll=xapu.dll abi=1 n=5
+PROXY module=chad_x dll=chad.dll abi=1 n=5
+PROXY module=gfx_extra dll=xg_xs.dll abi=1 n=2
+PROXY module=cred_x dll=xcrdapi.dll abi=1 n=1
+T t=0.537 calls=0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,
+T t=0.789 calls=0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,
+T t=1.039 calls=0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,
+T t=1.290 calls=0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,
+T t=1.541 calls=0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,
+FILE GetFileAttributesW path="G:\appdata0.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\appdata0.rpf" ret=0xeec gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\common.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\common.rpf" ret=0xefc gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\movies.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\movies.rpf" ret=0xf00 gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\shaders.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\shaders.rpf" ret=0xf08 gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\anim.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\anim.rpf" ret=0xf10 gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\data.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\data.rpf" ret=0xe64 gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\levels.rpf" ret=0x220 gle=0
+FILE CreateFileW path="G:\levels.rpf" ret=0xf1c gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\navmeshes.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\navmeshes.rpf" ret=0xf24 gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\packs.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\packs.rpf" ret=0xe9c gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\textures.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\textures.rpf" ret=0xec8 gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\audio.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\audio.rpf" ret=0xf2c gle=0 access=0x80000000 creation=3
+FILE GetFileAttributesW path="G:\script.rpf" ret=0x20 gle=0
+FILE CreateFileW path="G:\script.rpf" ret=0xf30 gle=0 access=0x80000000 creation=3
+T t=1.840 calls=0:0,1:0,2:1,3:0,4:0,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:1,15:0,
+T t=2.104 calls=0:0,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:0,10:0,11:1,12:0,13:0,14:0,15:0,
+FILE CreateFileW path="T:\\65a698c0-2e39-428b-9d27-4665ffcdac10.dmp" ret=0xffffffffffffffff gle=0 access=0xc0000000 creation=1
+FILE _wfopen path="t:\game_scarlett_master-20261203-065343-21252.crash.log" ret=0x0 gle=5 mode="w"
+FILE _wfopen path="t:\game_scarlett_master-20261203-065343-21252.crash.log" ret=0x0 gle=5 mode="w"

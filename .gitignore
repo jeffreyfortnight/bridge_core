@@ -1,13 +1,64 @@
+# ---- secrets and local-only knowledge (never commit) ----
 private/
+.env
+.env.*
+!.env.example
+config/local.target.json
+proxy/modules.toml
+rtc/config/layer.toml
+*.key
+*.pfx
+*.pem
+
+# ---- build output ----
 target/
+**/target/
+proxy-out/
+**/proxy-out/
+*.dll
+*.exe
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.obj
+
+# ---- runtime noise ----
+*.log
+logs/
+*.etl
+*.dmp
+*.bin
+*.zip
+*.png
+*.jpg
+*.jpeg
+
+# ---- evidence is text and IS committed (negations override the patterns above) ----
+!docs/evidence/
+!docs/evidence/**/
+!docs/evidence/**/*.log
+!docs/evidence/**/*.txt
+!docs/evidence/**/*.csv
+!docs/evidence/**/*.md
+!docs/inbox/
+!docs/inbox/**/
+!docs/inbox/**/*.log
+
+# ---- third-party material that must never be vendored ----
 vendor/
 vendor-src/
 quarantine/
 attic/
-logs/
-*.log
-config/local.target.json
-rtc/config/layer.toml
-proxy/modules.toml
-proxy-out/
+
+# ---- editors / OS ----
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- workspace-local tooling noise ----
 .workbuddy-ai/
+tmp/
