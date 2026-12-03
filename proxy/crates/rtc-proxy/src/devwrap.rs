@@ -211,6 +211,13 @@ fn experiment_s_ok_78_79() -> bool {
     })
 }
 
+/// DIAG-ONLY probe for the guarded-boolean investigation. Not a fix: an out-parameter may be
+/// required. Default off; S_OK here only tests whether slot 0x85 decides the caller's AL.
+fn experiment_s_ok_85() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_EXPERIMENT_S_OK_85", "BRIDGE_EXPERIMENT_S_OK_85"]))
+}
+
 /// DIAG-ONLY probe from RA-0008. Not a fix: an unknown IID may need a real foreign object.
 fn experiment_qi_wrapper() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
@@ -227,7 +234,8 @@ extern "system" fn high_slot_hit(slot: u32, regs: *const u64, frame: *const u64)
     let r = unsafe { core::slice::from_raw_parts(regs, 4) };
     let s = unsafe { core::slice::from_raw_parts(frame.add(5), 4) };
     let ret = unsafe { *frame };
-    let experiment = (i == 78 || i == 79) && experiment_s_ok_78_79();
+    let experiment = ((i == 78 || i == 79) && experiment_s_ok_78_79())
+        || (i == 0x85 && experiment_s_ok_85());
     let result = if experiment { S_OK } else { E_NOTIMPL };
     let ring = {
         let m = SLOT_RING.get_or_init(|| Mutex::new(StopRing::new()));

@@ -28,6 +28,8 @@ mod devwrap;
 #[cfg(rtc_module = "gfx_x")]
 mod framepace;
 #[cfg(rtc_module = "gfx_x")]
+mod hwbp_trace;
+#[cfg(rtc_module = "gfx_x")]
 mod objwrap;
 #[cfg(rtc_module = "gfx_x")]
 mod stop_ring;

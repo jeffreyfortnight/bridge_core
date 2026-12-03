@@ -129,6 +129,31 @@
 - [Next] Wait for `RA-0011`; keep `RTC_FRAMEPACE_X` off by default.
 - [Risks] No first tick yet, so E2 metrics remain blocked. `S_OK` from `SetFrameIntervalX` may be wrong because GDKX allows `S_FALSE`; UNTRUSTED until measured.
 
+## 2026-12-03 — entry 014
+
+- [Done] Filed `implement-rq-0011-rust-files.zip` as `docs/inbox/RA-0011/` (`source.zip`, `source/index.html`, `ANSWER.md`, `NOTES.md`) after the user confirmed the intended number was RA-0011, not RA-0006. Marked UNTRUSTED; no quarantine and no binary execution.
+- [Done] RA-0011 contains no Rust files: the external reviewer refused to invent complete replacements because RQ-0011 did not inline the sources. MEASURED locally: `README.md` still said "Phase 0 … No code built yet", which explains the failed guessed path. Corrected `README.md`.
+- [Done] Completed step 1 of the external verification plan locally and read-only: dumped `IMG+0x2478440` and resolved its IAT calls to `RegisterClassExA`, `CreateWindowExA`, `ShowWindow`, plus a thunk to our typed `D3D12XboxCreateDevice`. Static flow also shows `GetCustomHeapProperties` x3 and `CreateCommandQueue` with an HRESULT-to-boolean failure path. Recorded in `docs/inbox/RA-0011/CALLEE_DUMP.md`.
+- [Done] Cross-checked run 22484 typed log: `D3D12XboxCreateDevice hr=0x0`, `CreateCommandQueue(base) hr=0x0`, all wrapped objects `hr=0x0`, all memory calls success — so "device create returned an error" is rejected, not accepted.
+- [Done] Updated `STATE.md`, `HANDOFF.md` and `README.md`; no runtime code changed, no patch file needed.
+- [Done] Prepared self-contained alias-only `docs/outbox/RQ-0012.md` with the exact interfaces and static dump; published it together with the corrected README (commit `4e26198`, `main -> main`). No local paths or private mapping were pasted.
+- [What it means] The guarded call is an initialization routine, not an unknown stub. We now know what to trace instead of guessing a return value. Forcing `AL=1` remains forbidden.
+- [Next] Prepare self-contained `RQ-0012` with exact inline sources/interfaces and the local dump; ask for a complete opt-in tracer module. A host run of any new diagnostic build requires explicit permission.
+- [Risks] The exact exit that returned `AL=0` is still UNKNOWN. The external answer is UNTRUSTED and its "init/validation predicate" idea is only a HYPOTHESIS. No frame measurements exist yet.
+
+## 2026-12-03 — entry 015
+
+- [Done] Filed `implement-rq-0012-in-rust.zip` as `docs/inbox/RA-0012/` (`source.zip`, `source/`, `ANSWER.md`, `NOTES.md`) and marked it UNTRUSTED. It contained `hwbp_trace.rs`, `lib.rs`, and an HTML explanation; no prebuilt binary was run.
+- [Done] Verified RA-0012 locally: the first build failed on `unsafe { ... } as u64`; one unit test was wrong because `bad` is valid hex; a clashing `GetCurrentProcess` declaration was removed; the watcher now re-arms all scanned threads. Recorded as P-0018.
+- [Done] MEASURED: final tests 49/49 gfx_x + 29/29 alloc_shim green; proxy pack rebuilt; `check --exe` OK, 0 missing imports in all 7 modules.
+- [Done] MEASURED: diagnostic runs with `RTC_HWBP_TRACE=1/2` installed the VEH and armed threads, but produced no `ENTRY`/`EXIT-CAND`/`RETURN` lines — even with a breakpoint on the known `IMG+0x19f4ef8`. Cause UNKNOWN; the tracer stays opt-in and off.
+- [Done] MEASURED: without `RTC_FRAMEPACE_X=1` the image stops at `IMG+0x2478dee` (`rax=0x80004001`) because slots `0x4e`/`0x4f` answer `E_NOTIMPL`. With it, the current wall is `IMG+0x19f4f58`. Updated the reproduction requirement.
+- [Done] MEASURED A/B: `DEV slot=0x85 off=0x428 -> E_NOTIMPL` is the decisive call. A DIAG-only `S_OK` without a written out-parameter moves the fault to `MOD@0x7ff8d0290000+0x5c0c7`, `0xC0000005`; therefore slot 0x85 needs an honest implementation, not a forced success.
+- [Done] Prepared self-contained `docs/outbox/RQ-0013.md` with the call-site bytes, A/B result and current interfaces; asks for complete Rust files identifying and implementing slot 0x85.
+- [What it means] We no longer need to guess the guarded boolean: a specific device slot controls it. The hardware-breakpoint path did not work here, but the existing VEH/log instrumentation still gives causal evidence.
+- [Next] Send RQ-0013; wait for RA-0013, verify it locally, then integrate only an implementation that writes required outputs or keeps honest failure.
+- [Risks] Slot 0x85 may need an Xbox-specific object. No first tick and no frame metrics yet. The DIAG-only `S_OK` probe must never become default.
+
 
 
 

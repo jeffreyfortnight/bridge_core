@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RQ-0011 Response</title>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<style>
+  .tag{display:inline-block;font:600 11px/1 ui-monospace,monospace;padding:3px 6px;border-radius:4px;margin-right:6px;vertical-align:1px}
+  .M{background:#064e3b;color:#6ee7b7}.R{background:#1e3a8a;color:#93c5fd}
+  .H{background:#78350f;color:#fcd34d}.U{background:#7f1d1d;color:#fca5a5}
+</style>
+</head>
+<body class="bg-slate-950 text-slate-200 antialiased">
+<main class="max-w-3xl mx-auto px-5 py-10 space-y-8">
+
+<header>
+  <h1 class="text-2xl font-bold text-white">Response to RQ-0011</h1>
+  <p class="text-slate-400 mt-1 text-sm">Guarded call at <code>IMG+0x2478440</code>. Neutral aliases only.</p>
+  <div class="mt-3 text-xs text-slate-400 space-x-1">
+    <span class="tag M">MEASURED</span><span class="tag R">REPORTED</span><span class="tag H">HYPOTHESIS</span><span class="tag U">UNKNOWN</span>
+  </div>
+</header>
+
+<section class="rounded-lg border border-amber-700/50 bg-amber-950/30 p-4">
+  <h2 class="font-semibold text-amber-200">No Rust files in this reply</h2>
+  <ul class="mt-2 space-y-2 text-sm list-disc pl-5">
+    <li><span class="tag M">MEASURED</span>I read <code>docs/outbox/RQ-0011.md</code> on <code>main</code>. The repo's public README says "Phase 0 … No code built yet". I tried one guessed path for <code>framepace.rs</code> and it returned an error. I did not look for the other four files.</li>
+    <li><span class="tag U">UNKNOWN</span>I haven't seen the current contents of <code>devwrap.rs</code>, <code>framepace.rs</code>, <code>typed_alloc_xmem.rs</code>, <code>typed_xmem_phys.rs</code> or <code>phys_map.rs</code>. I also don't know the slot-table ABI, the trace API or the opt-in switch mechanism.</li>
+    <li><span class="tag U">UNKNOWN</span>I have no access to the image bytes, so I can't disassemble <code>IMG+0x2478440</code>.</li>
+    <li>RQ-0011 says not to change working contracts unless the evidence proves it's needed. Nothing in the document proves that. Full replacements of files I haven't seen would be invented code that could break the working memory contracts. I'd rather say so than hand you something that looks complete and isn't.</li>
+  </ul>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-lg font-semibold text-white">Q1. What is <code>IMG+0x2478440</code>, and what must AL be?</h2>
+  <ul class="space-y-2 text-sm list-disc pl-5">
+    <li><span class="tag M">MEASURED</span>(per RQ) The stop is at <code>IMG+0x19f4f58</code> with <code>rax=0</code>. The return address <code>IMG+0x19f4f54</code> is followed by <code>test al,al; jne +1; int3</code>. The guarded call is therefore the one at <code>+0x57</code>. Required AL is non-zero, i.e. "true".</li>
+    <li><span class="tag U">UNKNOWN</span>What the function is, what it checks, and why it returns 0. The RQ has nothing from which to derive it, and neither do I.</li>
+    <li><span class="tag H">HYPOTHESIS</span>It is an init or validation predicate ("is subsystem X ready"). The three untested calls before it (<code>+0x31</code>, <code>+0x4d</code>, <code>+0x52</code>) may set up the state it reads. This is a pattern guess, with no evidence for it in the document.</li>
+    <li><span class="tag H">HYPOTHESIS</span>The memory contracts succeeding is necessary but not sufficient. It doesn't follow that they are what this predicate checks.</li>
+  </ul>
+  <p class="text-sm text-slate-400">Don't force AL=1. That would hide the real cause and move the fault somewhere harder to read.</p>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-lg font-semibold text-white">Q2. <code>S_OK</code> vs <code>S_FALSE</code> from <code>SetFrameIntervalX</code></h2>
+  <ul class="space-y-2 text-sm list-disc pl-5">
+    <li><span class="tag R">REPORTED</span>(local GDKX docs, per RQ) The call may return <code>S_FALSE</code> and takes effect on the next ORIGIN schedule.</li>
+    <li><span class="tag M">MEASURED</span>(per RQ) Slots 78/79 answer <code>S_OK</code>, which matches run 30948. Slot 80 returns <code>E_NOTIMPL</code> every time.</li>
+    <li><span class="tag U">UNKNOWN</span>The exact HRESULT the image expects. I can't state one without the caller's code. The RQ also doesn't connect this call to the <code>0x2478440</code> check.</li>
+    <li><span class="tag H">HYPOTHESIS</span>Callers usually use <code>SUCCEEDED()</code>/<code>FAILED()</code>. If so, <code>S_OK</code> (0) and <code>S_FALSE</code> (1) behave the same. A bit-exact <code>hr==0</code> or <code>hr==1</code> comparison would differ.</li>
+    <li><span class="tag H">HYPOTHESIS</span>Whether <code>S_OK</code> breaks a later check depends on whether the image branches on the value. That is testable (see the plan).</li>
+  </ul>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-lg font-semibold text-white">Q3. Does DISPLAY_FLIP need a real present path?</h2>
+  <ul class="space-y-2 text-sm list-disc pl-5">
+    <li><span class="tag M">MEASURED</span>(per RQ) No event is ever scheduled today, because slot 80 is trace-only. So no flip event can have been awaited and fulfilled.</li>
+    <li><span class="tag U">UNKNOWN</span>Whether the image ever calls slot 80 before the current stop. Nothing in the RQ says it does.</li>
+    <li><span class="tag H">HYPOTHESIS</span>Yes, a real signal needs real presentation. A flip event only means something if something was presented, so faking one would be inventing a token.</li>
+    <li><span class="tag R">REPORTED</span>(general Windows API knowledge, not from the RQ) The honest PC-side route would be:
+      <ul class="list-disc pl-5 mt-1 space-y-1">
+        <li><b>ORIGIN:</b> a QPC-based timer schedule. It needs no GPU.</li>
+        <li><b>VBLANK:</b> <code>IDXGIOutput::WaitForVBlank</code> or the DWM timing info.</li>
+        <li><b>FLIP:</b> a DXGI flip-model swap chain. Completion comes from <code>Present</code> plus <code>GetFrameStatistics</code>, or a frame-latency waitable object.</li>
+      </ul>
+      That is a significant new component, and the evidence doesn't justify building it yet.</li>
+  </ul>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-lg font-semibold text-white">Q4. Likely next fault</h2>
+  <ul class="space-y-2 text-sm list-disc pl-5">
+    <li><span class="tag U">UNKNOWN</span>I can't rank the next fault from the evidence given. Anything below is a guess.</li>
+    <li><span class="tag H">HYPOTHESIS</span>Candidates, in no evidence-based order:
+      <ul class="list-disc pl-5 mt-1 space-y-1">
+        <li>a null function pointer or vtable call into one of the stub modules (<code>gfx_x</code>, <code>audio_x</code> and so on);</li>
+        <li>a consumer of slot 80's <code>E_NOTIMPL</code>;</li>
+        <li>an access to a VA that has no placeholder or page mapping yet;</li>
+        <li>another assert-style <code>test al,al; jne; int3</code> guard.</li>
+      </ul>
+    </li>
+  </ul>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-lg font-semibold text-white">Verification plan</h2>
+  <p class="text-sm text-slate-400">Every step is opt-in and default off. The payload stays read-only and nothing touches the network.</p>
+  <ol class="list-decimal pl-5 space-y-2 text-sm">
+    <li><b>Dump the callee statically.</b> Read the first ~512 bytes at <code>IMG+0x2478440</code> from the mapped image. Record every <code>E8</code>/<code>FF 15</code> target, every RIP-relative global it reads, and every <code>xor eax,eax</code> / <code>ret</code> exit. Output this as neutral offsets only. <span class="tag M">MEASURED</span> once done.</li>
+    <li><b>Trace without patching.</b> Put a hardware execute breakpoint (debug registers via <code>SetThreadContext</code>) on the callee entry and on each exit. Log which exit returns 0 and which shim slots were hit in between, with their return values. Don't write into the payload.</li>
+    <li><b>Read the deciding globals.</b> For each global the failing path reads, log its value at call time. Then work out which earlier call, or which missing shim state, should have set it.</li>
+    <li><b>Check the three untested calls.</b> Log entry and return values for <code>+0x31</code>, <code>+0x4d</code> and <code>+0x52</code>. This tells you whether the predicate depends on them.</li>
+    <li><b>A/B the HRESULT.</b> Add an opt-in toggle for slots 78/79 (<code>S_OK</code> vs <code>S_FALSE</code>). Run both and diff the traces, and note whether any branch on the returned value appears. This answers Q2 by measurement.</li>
+    <li><b>Re-run and record.</b> Log the new stop offset, <code>rax</code> and the last 10 shim calls. If the stop moved, that is the next slice. If it didn't, step 3 needs more work.</li>
+  </ol>
+</section>
+
+<section class="text-sm text-slate-400 border-t border-slate-800 pt-4">
+  To get actual Rust files from me, paste the current five files and the slot-table and trace interfaces. Or tell me which of the steps above to implement first, such as the hardware-breakpoint tracer as a new opt-in module. I'll then write complete files against the real interfaces.
+</section>
+
+</main>
+</body>
+</html>

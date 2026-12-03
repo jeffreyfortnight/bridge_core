@@ -1,13 +1,16 @@
 # STATE — bridge_core
 
-Updated: 2026-12-02 19:40
+Updated: 2026-12-03 05:20
 
 ## Current phase
 
-Phase E1k: `RA-0010` diagnostics and GDKX-derived memory contracts are integrated (P-0017).
-Placeholder reserve/split/replace and physical-page map/unmap now succeed. Frame pacing is still
-a DIAG-ONLY opt-in probe. The process stops later at the same `IMG+0x19f4f58` guard; the asserted
-call is `IMG+0x2478440`. `RQ-0011` is prepared and published.
+Phase E1k: `RA-0012` supplied an opt-in hardware-breakpoint tracer, filed as UNTRUSTED and
+integrated with local fixes as P-0018. Tests are green: 49/49 gfx_x and 29/29 alloc_shim;
+`rtc-proxy-build build` + `check --exe` OK. The tracer installs and arms threads but produced
+**no breakpoint hits** on this host, so the cause of that is UNKNOWN. Diagnostic A/B narrowed the
+guarded `AL=0` to device slot `0x85` (`vtable+0x428`): honest `E_NOTIMPL` gives the known `int3`,
+while a DIAG-ONLY `S_OK` without an out-parameter moves the fault to an AV. Frame pacing must be
+`RTC_FRAMEPACE_X=1` to reach this wall; otherwise the older slots `0x4e`/`0x4f` stop first.
 
 ## What is true locally (MEASURED)
 
@@ -41,6 +44,13 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, followed by
 `test al,al; jne +1; int3`. Earlier wording that said "last three" was imprecise; corrected by
 the local `code_scan` module and filed in `RQ-0011`.
 
+MEASURED root-cause link (run 34368 + A/B 31012): the last decisive call inside that path is
+`DEV slot=0x85 off=0x428 -> E_NOTIMPL`. The call site at `IMG+0x1e86853` is `call [r10+0x428]`;
+after it the code does `test edi,edi; setns r15b; js`, so a negative HRESULT makes the helper
+return false. With a DIAG-ONLY `S_OK` (no out-parameter written) the fault moves to
+`MOD@0x7ff8d0290000+0x5c0c7`, `0xC0000005`. Therefore slot 0x85 needs an honest implementation,
+not a forced success. The DIAG-only probe stays default off.
+
 Frame pacing remains DIAG-ONLY: `SetFrameIntervalX(0,33333,3,0) -> S_OK` and
 `ScheduleFrameEventX(type=0 ORIGIN and type=2 DISPLAY_FLIP,0,NULL,0) -> S_OK`. GDKX says
 `SetFrameIntervalX` may return `S_FALSE`; keeping `S_OK` is deliberate for trace continuity and
@@ -52,10 +62,12 @@ local SDK header count: list 81, queue 19, fence 11, allocator 9.
 
 ## Next
 
-1. Wait for `RA-0011`: identify `IMG+0x2478440` and the expected HRESULT/boolean now that the
-   memory contracts succeed.
-2. Keep `RTC_FRAMEPACE_X` off by default until a run survives the first tick.
+1. Publish `docs/outbox/RQ-0013.md`: identify device slot `0x85` (`vtable+0x428`), its signature,
+   required out-parameters, and an honest implementation. Do not accept a fake `S_OK`.
+2. Keep all new controls off by default: `RTC_FRAMEPACE_X`, `RTC_HWBP_TRACE`,
+   `RTC_DEV_EXPERIMENT_S_OK_85`. Use `RTC_FRAMEPACE_X=1` only to reproduce the current wall.
 3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
+   Routine builds/tests and diagnostic launches are authorized by the user; no further ask is needed.
 
 ## Decisions
 

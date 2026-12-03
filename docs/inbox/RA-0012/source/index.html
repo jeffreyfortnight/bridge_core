@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RA-0012 — opt-in hardware-breakpoint tracer</title>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<style>
+  body { background:#0b0f14; color:#d6dde6; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .tag { font-size:11px; font-weight:700; letter-spacing:.04em; padding:2px 8px; border-radius:9999px; white-space:nowrap; }
+  .t-MEASURED { background:#0f3d2e; color:#6ee7b7; border:1px solid #1f6b50; }
+  .t-REPORTED { background:#1e2d4d; color:#93c5fd; border:1px solid #2f4c86; }
+  .t-HYPOTHESIS { background:#4a3510; color:#fcd34d; border:1px solid #7a5a1c; }
+  .t-UNKNOWN { background:#4a1d24; color:#fca5a5; border:1px solid #7c2f3a; }
+  .card { background:#111821; border:1px solid #1e2a38; border-radius:14px; }
+  .fbtn[aria-pressed="true"] { outline:2px solid #60a5fa; }
+  pre { background:#0a0e13; border:1px solid #1e2a38; border-radius:10px; padding:12px 14px; overflow:auto; font-size:13px; }
+  th { text-align:left; }
+</style>
+</head>
+<body class="antialiased">
+<main class="max-w-5xl mx-auto px-5 py-10 space-y-8">
+
+  <header>
+    <p class="text-xs uppercase tracking-widest text-sky-400">RA-0012 · answer to RQ-0012</p>
+    <h1 class="text-3xl font-bold mt-1">Opt-in hardware-breakpoint tracer around the guarded boolean</h1>
+    <p class="mt-3 text-slate-400">Neutral aliases only (<code>IMG+offset</code>). Nothing here writes into the payload, forces a return value or invents <code>S_OK</code>. Default behaviour is unchanged: with <code>RTC_HWBP_TRACE</code> unset, no VEH, thread or debug register is created.</p>
+    <div class="mt-4 flex flex-wrap gap-2 text-sm">
+      <span class="tag t-MEASURED">MEASURED</span><span class="text-slate-400">observed by you or by the tracer's runtime logs</span>
+      <span class="tag t-REPORTED">REPORTED</span><span class="text-slate-400">stated by the brief or by documented platform behaviour, not observed here</span>
+      <span class="tag t-HYPOTHESIS">HYPOTHESIS</span><span class="text-slate-400">my inference</span>
+      <span class="tag t-UNKNOWN">UNKNOWN</span><span class="text-slate-400">not determined</span>
+    </div>
+  </header>
+
+  <section class="card p-5 border-amber-700/50">
+    <h2 class="text-xl font-semibold text-amber-300">Read this first</h2>
+    <ul class="mt-3 space-y-2 list-disc pl-5 text-slate-300">
+      <li><span class="tag t-UNKNOWN">UNKNOWN</span> I have no Rust toolchain in this environment. <b>Nothing was compiled and no test was run.</b> I re-checked the code and the test expectations by hand only. Treat "compiles" and "tests pass" as <span class="tag t-HYPOTHESIS">HYPOTHESIS</span> until step V1 below.</li>
+      <li><b>Deviation from req. 4 (design change, req. 7):</b> the VEH cannot return <code>CONTINUE_SEARCH</code> for every <code>STATUS_SINGLE_STEP</code>. <span class="tag t-REPORTED">REPORTED</span> (documented Windows behaviour): an execute breakpoint is a fault-class trap, the instruction only runs once RF is set in the context, and context edits only take effect on <code>CONTINUE_EXECUTION</code>. If every handler returns <code>CONTINUE_SEARCH</code>, the unhandled single-step ends the process. So the handler returns <code>CONTINUE_EXECUTION</code> <i>only</i> when RIP equals an address we armed. All other exceptions return <code>0</code> (<code>CONTINUE_SEARCH</code>). It never touches <code>rax</code>. The existing <code>first=1</code> VEH and the UEF observer are unaffected for every non-claimed exception. They will not see the claimed single-steps, because ours is registered later with <code>first=1</code> and so runs before them; we log those hits ourselves.</li>
+      <li><b>Two files cannot be complete replacements.</b> The brief gave only excerpts of <code>diag_veh.rs</code> and <code>typed_gfx_device.rs</code> (marked <code>// ...</code>). Writing them in full would mean inventing the rest and risking dropped behaviour, which is the RQ-0011 failure in reverse. The only hunks needed are the two marked lines below. They are the one place this answer is not "complete files".</li>
+    </ul>
+  </section>
+
+  <section class="card p-5">
+    <h2 class="text-xl font-semibold">Deliverables</h2>
+    <div class="overflow-x-auto mt-3">
+      <table class="w-full text-sm">
+        <thead class="text-slate-400"><tr><th class="py-2 pr-4">File</th><th class="py-2 pr-4">Status</th><th class="py-2">Contents</th></tr></thead>
+        <tbody class="divide-y divide-slate-800">
+          <tr><td class="py-2 pr-4"><code>proxy/crates/rtc-proxy/src/hwbp_trace.rs</code></td><td class="pr-4">new, complete</td><td>Pure logic (config, DR7 maths, arm planning, per-thread call tracker, ring buffer, formatting) plus Windows x86-64 module (CONTEXT, VEH, thread arming) plus 14 unit tests.</td></tr>
+          <tr><td class="py-2 pr-4"><code>proxy/crates/rtc-proxy/src/lib.rs</code></td><td class="pr-4">replacement, complete</td><td>Your pasted file plus one line: <code>#[cfg(rtc_module = "gfx_x")] mod hwbp_trace;</code>. Nothing else changed.</td></tr>
+          <tr><td class="py-2 pr-4"><code>diag_veh.rs</code></td><td class="pr-4">1 line (not a full file)</td><td>See "Integration lines".</td></tr>
+          <tr><td class="py-2 pr-4"><code>typed_gfx_device.rs</code></td><td class="pr-4">2 lines (not a full file)</td><td>See "Integration lines". Needed only for the "recent slot calls" part of the log.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card p-5">
+    <h2 class="text-xl font-semibold">Integration lines (the only non-complete part)</h2>
+    <p class="text-slate-400 mt-2 text-sm">In <code>diag_veh.rs</code>, inside <code>pub fn install()</code>, directly after the existing <code>trace(&amp;format!("VEH installed ok=..."))</code> line. It is the same lazy path as the existing VEH, so never DllMain. Idempotent, and a no-op unless <code>RTC_HWBP_TRACE=1|2</code>. <code>diag_veh</code> also compiles for <code>alloc_shim</code>, hence the cfg:</p>
+<pre>#[cfg(rtc_module = "gfx_x")]
+crate::hwbp_trace::install_if_enabled();</pre>
+    <p class="text-slate-400 mt-4 text-sm">In <code>typed_gfx_device.rs</code>, replace the two logger lines inside the existing <code>if rp.gfx_device == DeviceMode::Real</code> block. <code>logger()</code> returns plain <code>trace</code> while the tracer is off (identical behaviour) and a tee into the ring when it is on:</p>
+<pre>crate::devwrap::set_logger(crate::hwbp_trace::logger());
+crate::objwrap::set_logger(crate::hwbp_trace::logger());</pre>
+    <p class="text-slate-400 mt-3 text-sm"><span class="tag t-HYPOTHESIS">HYPOTHESIS</span> <code>set_logger</code> in <code>objwrap</code> has the same <code>fn(&amp;str)</code> signature as in <code>devwrap</code> (the brief's wiring snippet passes the same value to both). If not wired, the log says <code>RECENT empty ... [UNKNOWN]</code> and everything else still works.</p>
+  </section>
+
+  <section class="card p-5">
+    <h2 class="text-xl font-semibold">Design (and why)</h2>
+    <div class="grid md:grid-cols-2 gap-5 mt-3 text-sm text-slate-300">
+      <div>
+        <h3 class="font-semibold text-sky-300">Debug-register allocation</h3>
+        <ul class="list-disc pl-5 mt-2 space-y-1">
+          <li><b>DR0</b> = callee entry <code>IMG+0x2478440</code>.</li>
+          <li><b>DR1</b> = return address, armed dynamically by the VEH at entry from <code>[rsp]</code>. It is checked against the brief's <code>IMG+0x19f4f54</code> (<code>match</code> or <code>MISMATCH</code> is logged). Because it sits on the caller side, we see the real <code>rax</code> and <code>al</code> whichever exit the callee takes. It is cleared at the return hit.</li>
+          <li><b>DR2 / DR3</b> = two exit candidates, relative to the callee. Default <code>+0x361</code> (explicit failure block start) and <code>+0x21af</code>.</li>
+          <li>Only four DRs exist, so five-plus candidates cannot be armed in one run. Rotate with <code>RTC_HWBP_EXITS</code> (plan V4).</li>
+        </ul>
+      </div>
+      <div>
+        <h3 class="font-semibold text-sky-300">Threads and safety</h3>
+        <ul class="list-disc pl-5 mt-2 space-y-1">
+          <li>DRs are per thread. <span class="tag t-UNKNOWN">UNKNOWN</span> which thread runs the callee, so a watcher thread arms all existing threads and polls for new ones (default 50 ms).</li>
+          <li><code>install</code> only registers the VEH and spawns the watcher. It never joins or blocks, so it cannot deadlock if called under a lock.</li>
+          <li>While a target thread is suspended the watcher does no allocation, no logging and takes no lock (the thread might hold the heap or the sink).</li>
+          <li>It does not clobber foreign DR use: a busy slot gives <code>Busy</code> and that thread is skipped, with a log line.</li>
+          <li>Memory reads inside the VEH use <code>ReadProcessMemory</code> on self, so a bad pointer returns an error instead of faulting.</li>
+          <li>Log lines are numbered <code>HWBP#n</code>; a gap means <code>trace_try</code> lost a line to a busy sink.</li>
+          <li><code>SetUnwindErrorMode</code> is not used. <code>SetThreadContext</code> is genuinely needed because DRs are per thread.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="card p-5">
+    <h2 class="text-xl font-semibold">Environment controls (all default off / unset)</h2>
+    <div class="overflow-x-auto mt-3">
+      <table class="w-full text-sm">
+        <thead class="text-slate-400"><tr><th class="py-2 pr-4">Variable</th><th class="py-2">Meaning</th></tr></thead>
+        <tbody class="divide-y divide-slate-800">
+          <tr><td class="py-2 pr-4"><code>RTC_HWBP_TRACE</code></td><td>1 = entry / exit candidates / return + verdict + recent slot calls. 2 = also registers, stack and listed globals at each hit. Anything else = off.</td></tr>
+          <tr><td class="py-2 pr-4"><code>RTC_HWBP_EXITS</code></td><td>Hex offsets relative to the callee, e.g. <code>2b16,3221</code>. Max 2 armed; extras are dropped and reported.</td></tr>
+          <tr><td class="py-2 pr-4"><code>RTC_HWBP_GLOBALS</code></td><td>Level-2 read-only globals: <code>hexoff[:size]</code> as IMG offsets, size 1|2|4|8, e.g. <code>6793c18:8,5a1020:1</code>. Max 8.</td></tr>
+          <tr><td class="py-2 pr-4"><code>RTC_HWBP_ENTRY</code></td><td>Override the entry IMG offset (default <code>0x2478440</code>).</td></tr>
+          <tr><td class="py-2 pr-4"><code>RTC_HWBP_SCAN_MS</code></td><td>New-thread poll period (default 50; 0 = one scan only).</td></tr>
+          <tr><td class="py-2 pr-4"><code>RTC_HWBP_IMG_BASE</code></td><td>Hex absolute base override. Default: main executable module handle (<span class="tag t-HYPOTHESIS">HYPOTHESIS</span> that "IMG" is that module).</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card p-5">
+    <div class="flex flex-wrap items-center gap-2">
+      <h2 class="text-xl font-semibold mr-3">Fact ledger</h2>
+      <button class="fbtn tag bg-slate-800 text-slate-200" data-f="ALL" aria-pressed="true">ALL</button>
+      <button class="fbtn tag t-MEASURED" data-f="MEASURED" aria-pressed="false">MEASURED</button>
+      <button class="fbtn tag t-REPORTED" data-f="REPORTED" aria-pressed="false">REPORTED</button>
+      <button class="fbtn tag t-HYPOTHESIS" data-f="HYPOTHESIS" aria-pressed="false">HYPOTHESIS</button>
+      <button class="fbtn tag t-UNKNOWN" data-f="UNKNOWN" aria-pressed="false">UNKNOWN</button>
+    </div>
+    <p class="text-slate-400 text-sm mt-2">"Source" says whether a fact comes from the brief or from my own reasoning. I measured nothing myself; every MEASURED below was measured by you, per the brief.</p>
+    <div class="overflow-x-auto mt-3">
+      <table class="w-full text-sm" id="ledger">
+        <thead class="text-slate-400"><tr><th class="py-2 pr-3">Tag</th><th class="py-2 pr-3">Fact</th><th class="py-2">Source</th></tr></thead>
+        <tbody class="divide-y divide-slate-800"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card p-5">
+    <h2 class="text-xl font-semibold">Verification plan (no payload modification, no network)</h2>
+    <ol class="mt-3 space-y-4 text-sm text-slate-300 list-decimal pl-5">
+      <li><b>V1 — pure tests on any host.</b> Run <code>rustc --edition 2021 --test hwbp_trace.rs -o hwbp_trace_tests &amp;&amp; ./hwbp_trace_tests</code> from the <code>src</code> directory. Expect 14 passed. The pure part has no crate dependencies, so this works on non-Windows. On the Windows host also run <code>cargo build</code> for the <code>gfx_x</code> module and check for warnings in <code>hwbp_trace</code>. The struct-size assert (<code>CONTEXT == 1232</code>) fails the build if the layout is wrong. If the in-tree build does not build off Windows, that is <span class="tag t-UNKNOWN">UNKNOWN</span>; the standalone command is the supported route.</li>
+      <li><b>V2 — default-off proof.</b> Run the existing scenario with no <code>RTC_HWBP_*</code> variables. The log must be byte-for-byte the same shape as before: no <code>HWBP#</code> lines, no <code>VEH(hwbp)</code>, no new thread (<code>rtc-hwbp-watch</code>).</li>
+      <li><b>V3 — install sanity, level 1.</b> Set <code>RTC_HWBP_TRACE=1</code> and check the log for:
+        <ul class="list-disc pl-5 mt-1 space-y-1">
+          <li>an <code>install ...</code> line with <code>image_size</code> non-zero;</li>
+          <li><code>bytes entry=IMG+0x2478440: ...</code>, which must match the static dump;</li>
+          <li><code>bytes exit#N ...</code> for each exit; compare against the dump to confirm each starts on an instruction boundary;</li>
+          <li><code>VEH(hwbp) installed ok=true</code> and <code>threads scanned ... armed=N</code>.</li>
+        </ul>
+        If a <code>Busy</code> or <code>failed</code> problem is listed for the thread you care about, stop and read it.</li>
+      <li><b>V4 — find the exit.</b> The logs give the answer as follows:
+        <ul class="list-disc pl-5 mt-1 space-y-1">
+          <li><b>Run A</b>: defaults, exits <code>+0x361</code> and <code>+0x21af</code>. Look for <code>ENTRY</code> (<code>ret_vs_expected=match</code> ties it to <code>IMG+0x19f4f54</code>), any <code>EXIT-CAND</code>, then <code>RETURN ... al=0x00</code> and the <code>EXPLAIN</code> line.</li>
+          <li><b>Run B</b>: <code>RTC_HWBP_EXITS=2b16,3221</code>.</li>
+          <li>If no <code>ENTRY</code> ever appears, the callee ran on a thread we did not arm in time, or the entry offset is wrong. Lower <code>RTC_HWBP_SCAN_MS</code> and compare the entry bytes with the dump.</li>
+          <li>If <code>RETURN</code> reports <code>AL_ZERO</code> and both runs show no <code>EXIT-CAND</code>, the exit is not in the listed set. That is a real result: note <code>UNKNOWN</code> and read the callee between <code>+0x34a</code> and <code>+0x21af</code> statically.</li>
+        </ul>
+      </li>
+      <li><b>V5 — decided globals (level 2).</b> In the static dump, read the few instructions before the exit that run B or A identified. Find <code>cmp/test</code> on <code>[rip+disp]</code> and compute <code>IMG+offset</code>. Rerun with <code>RTC_HWBP_TRACE=2 RTC_HWBP_GLOBALS=&lt;off:size,...&gt;</code> and compare <code>GLOBAL</code> lines at <code>ENTRY</code> against <code>EXIT-CAND</code>/<code>RETURN</code> to see which state changed, and whether it was written by a wrapped call (cross-check with <code>RECENT[k]</code>).</li>
+      <li><b>V6 — non-interference checks.</b> Confirm the stop address and <code>rax=0</code> are still the same as the baseline (the tracer must not change them), the existing VEH still logs the final <code>int3</code> at <code>IMG+0x19f4f58</code>, and no <code>HWBP#</code> numbering gaps appear around the verdict. A gap there means a lost line, so rerun.</li>
+    </ol>
+  </section>
+
+  <footer class="text-xs text-slate-500 pb-6">Facts from the brief are quoted as MEASURED/REPORTED per the brief's own labels. Everything under "my reasoning" is mine and unverified until V1–V6 run.</footer>
+</main>
+
+<script>
+  const ledger = [
+    ["MEASURED","Process stops at IMG+0x19f4f58 with rax=0; the guarded call is IMG+0x2478440 (return IMG+0x19f4f54) followed by test al,al; jne +1; int3.","brief"],
+    ["MEASURED","Callee static facts: +0x95 RegisterClassExA, +0xfa CreateWindowExA, +0x113 ShowWindow, +0x177 typed CreateDevice thunk, +0x34a device slot 0x40 (negative HRESULT falls through to AL=0 exit), +0x361..+0x390 explicit failure exit; +0x21af/+0x2b16/+0x3221 other plausible exits.","brief (static dump)"],
+    ["MEASURED","Runtime: CreateDevice hr=0, CreateCommandQueue(base) hr=0, all wrapped CreateCommandQueueX/CreateFence/CreateCommandAllocator/CreateCommandListX hr=0, all XMem alloc/map calls succeed, one slot 0x85 E_NOTIMPL followed by continuing map/unmap calls.","brief (last full log)"],
+    ["MEASURED","'Device create returned an error' is rejected as the cause.","brief"],
+    ["REPORTED","Toolchain rustc/cargo 1.98.0, x86_64-pc-windows-msvc, std only, no DllMain, lazy init, VEH registered first=1, UEF observer present.","brief (I cannot verify the version string)"],
+    ["REPORTED","Debug registers are per thread; an execute breakpoint needs RF set to run the instruction; unhandled STATUS_SINGLE_STEP terminates the process; context edits apply only on CONTINUE_EXECUTION.","my reasoning from documented Windows/x86 behaviour, not measured here"],
+    ["REPORTED","Exception CONTEXT normally carries debug registers; a fallback via SetThreadContext on self is implemented in case it does not.","my reasoning; fallback present because unmeasured"],
+    ["HYPOTHESIS","'IMG' is the main executable module (default base = GetModuleHandleW(NULL)). Override with RTC_HWBP_IMG_BASE.","my reasoning"],
+    ["HYPOTHESIS","If the two je targets use 6-byte rel32 jcc, +0x95 and +0xfa both land near callee+0x367 (0x95+6+3+6+0x2c3 and 0xfa+6+3+6+0x25e both equal 0x367), i.e. just inside the failure block. If so, an exit at +0x361 would NOT see those two paths. The offset arithmetic depends on instruction lengths I have not seen.","my reasoning from the brief's table"],
+    ["HYPOTHESIS","Because CreateCommandQueue (+0x34a) succeeded, the zero return more likely leaves via a later exit (+0x21af, +0x2b16 or +0x3221) than via the +0x361 block. Not proven; the default arms +0x361 and +0x21af to test exactly this.","my reasoning"],
+    ["HYPOTHESIS","The DR1 return-address trick reports the real rax for any exit path, so which exit was taken is the only remaining unknown after run A/B.","my reasoning"],
+    ["HYPOTHESIS","hwbp_trace.rs compiles and its 14 tests pass as written; the layout assert guards CONTEXT size at build time.","my reasoning; no toolchain here"],
+    ["HYPOTHESIS","objwrap::set_logger has the same fn(&str) signature as devwrap::set_logger.","inferred from the brief's wiring snippet"],
+    ["UNKNOWN","Which of +0x21af, +0x2b16, +0x3221, +0x361 (or none) is the exit taken.","brief ('still UNKNOWN')"],
+    ["UNKNOWN","Which thread executes the callee, and whether it exists when the watcher's first scan runs.","not in brief"],
+    ["UNKNOWN","Exact instruction boundaries at +0x390 and the other candidates; install logs the bytes there so you can check.","not in brief"],
+    ["UNKNOWN","Which globals the failing path reads (level 2 needs offsets from the static dump).","not in brief"],
+    ["UNKNOWN","Whether the target inspects or resets its own debug registers, or another tool uses them (Busy detection covers the second case only).","not in brief"],
+    ["UNKNOWN","What diag_veh.rs / typed_gfx_device.rs contain beyond the pasted excerpts; hence two integration lines instead of full files.","brief gave excerpts only"],
+    ["UNKNOWN","Whether the full in-tree crate builds/tests on a non-Windows host (generated.rs, build.rs inputs unseen). The pure part is testable standalone.","not in brief"]
+  ];
+  const tbody = document.querySelector('#ledger tbody');
+  function render(f) {
+    tbody.innerHTML = '';
+    ledger.filter(r => f === 'ALL' || r[0] === f).forEach(([t, fact, src]) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td class="py-2 pr-3 align-top"><span class="tag t-' + t + '">' + t + '</span></td>' +
+                     '<td class="py-2 pr-3 align-top"></td><td class="py-2 align-top text-slate-400"></td>';
+      tr.children[1].textContent = fact;
+      tr.children[2].textContent = src;
+      tbody.appendChild(tr);
+    });
+  }
+  document.querySelectorAll('.fbtn').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('.fbtn').forEach(x => x.setAttribute('aria-pressed', 'false'));
+    b.setAttribute('aria-pressed', 'true');
+    render(b.dataset.f);
+  }));
+  render('ALL');
+</script>
+</body>
+</html>
