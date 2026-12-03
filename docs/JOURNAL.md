@@ -737,3 +737,29 @@
   whether the container needs a reshaped form or the host genuinely refuses it.
 - [Risks] `RTC_DEV_COMPUTE_PSO_SKIP` is diagnostic only and must not become a default; the failing
   program's DXIL was dumped but not decoded.
+
+## 2026-12-03 — entry 043: the builder programs need translation, not forward (ADR-0007)
+
+- [Done] Read the reference layers for this wall (AGENTS §11): Darner `crates/darner-gpu/src/pipeline/host.rs`
+  (compute-PSO creation), `crates/darner-shader/src/spill.rs` (spilled user-data table), `docs/fork-ray-tracing.md`,
+  `crates/darner-gpu/src/hwrt.rs` + `dxr.rs`. Contact with the live mirror `git.gtahub.st/.../Darner` is
+  content-less (root page only), so the local copy is the source of record.
+- [REPORTED] Darner **never hands the title's container to the host device**: it translates the container's
+  GFX10 code to host DXIL and passes *its own* `dxil.as_ptr()` as `CS`. It flags the BVH-builder programs by
+  the **spilled user-data table** ("every compute program of `XboxBvhBuilder.dll` is of this kind") and
+  translated **all 52/53** builder pipelines. Its "all or none" rule is a *post-translation* safety rule,
+  not a fix for creation.
+- [MEASURED] Our failing container is a **console RDNA2 blob** in a `DXBC`+`DXIL` shell (standard
+  DXBC parts incl. `DXIL`; ~256-byte stats block with ~1800 SSA values, vs ~290 for the accepted ones;
+  embeds an RDNA2 `...\XboxBvhBuilder\...LeafRehydration.pdb`). `d3d12.dll` cannot JIT it, and the
+  `D3D12Debug` layer stays silent (a hard fault, not a clean rejection).
+- [MEASURED] 48 of 49 build; the 49th is the builder class. NOT size/shape/memory (byte-identical every
+  run, larger containers build, 10.3 GB commit free) — P-0030.
+- [Decision] ADR-0007 **PROPOSED**: the builder programs must be translated (path A) or the builder
+  HLE-replaced (path B). Forwarding the raw container is rejected (faults the host); a mock return is
+  rejected (AGENTS §1); dropping them is rejected (image stops, P-0030). Open question for the owner: A or B.
+- [Next] Prove cheaply whether our 48 "ok" PSOs are JITed+run or only accepted (dispatch one and read
+  back a result), then choose the ADR-0007 path and start its first slice.
+- [Risks] The likely reading (HYPOTHESIS) is that the host accepts our console bytecode but cannot JIT
+  it, so the 48 "ok" pipelines and the E1k path may both need the translation before anything runs;
+  unverified without the dispatch experiment.

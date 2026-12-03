@@ -1,15 +1,17 @@
 # STATE — bridge_core
 
-Updated: 2026-12-03 15:30. Budget: 120 lines. This file wins over every other status document.
+Updated: 2026-12-03 15:40. Budget: 120 lines. This file wins over every other status document.
 
 ## Current phase
 
 E1k — sixteen walls behind us. The image leaves device init, serialises a versioned root signature for
 real, creates the root signature, creates **real PC compute pipelines** for the console
-`CreateComputePipelineStateX` (48/48 ordinary programs, P-0029), and now stops at **one specific**
-compute program: the BVH builder's `LeafRehydration`, whose container faults the host runtime inside
-`CreateComputePipeline` (P-0030). Default behaviour is unchanged; every translation is an opt-in flag.
-No frame yet.
+`CreateComputePipelineStateX` (48/48 ordinary programs, P-0029), and now stops at the console **BVH
+builder's** compute programs (`bvh_x`, e.g. `LeafRehydration`): handing the image's raw container to
+the host `CreateComputePipeline` faults the host inside the call (P-0030). The reference never forwards
+such a container — it **translates** the console GFX10 code to host DXIL first (REPORTED, Darner
+`pipeline/host.rs`, `spill.rs`). Direction recorded: **ADR-0007 (PROPOSED)**. Default behaviour is
+unchanged; every translation is an opt-in flag. No frame yet.
 
 ## Reproduction (MEASURED 2026-12-03, `docs/evidence/P-0022/`, `P-0025/`, `P-0028/`, `P-0029/`)
 
@@ -94,20 +96,22 @@ but the image still stops — a needed pipeline cannot be dropped.
 | 13 | unhandled `0xE06D7363` | `bvh_x` throws on the failing call's HRESULT | named, P-0026 (`RTC_DIAG_CPP_THROW`) |
 | 14 | `d3d12.dll` `E_INVALIDARG` | raw forward of the console root-signature desc | P-0028 masked-flags typed wrapper → `S_OK` |
 | 15 | device slot `0x1f0` | `CreateComputePipelineStateX` answers `E_NOTIMPL` | P-0029 console compute-PSO → real PC pipelines |
-| 16 | host fault in call #49 | the BVH `LeafRehydration` container faults the host runtime | OPEN — next patch (P-0031) |
+| 16 | host fault in call #49 | the raw BVH-builder container faults the host | OPEN — console→DXIL translation needed, ADR-0007 |
 
 ## Next
 
-1. Read the host's compile path or the reference's translated form for the BVH `LeafRehydration`
-   program: why does this one DXIL container fault `d3d12.dll`'s compute-PSO compile when 48 others
-   (and larger ones) build? Decide whether the container needs a reshaped form for the host or the host
-   genuinely refuses it. Do not fabricate a return; `RTC_DEV_COMPUTE_PSO_SKIP` is diagnostic only.
-2. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
-3. Keep every flag OFF in normal runs; flipping one to default needs its own A/B evidence.
-4. Read the reference layers before inventing: Darner/VIctory (mirror
-   `git.gtahub.st/github/tyr0nsur--Darner`). Their `root.rs` gave the P-0028 answer,
-   `pipeline.rs::create_compute_x` gave the P-0029 answer, `pipeline/refused.rs` + `memguard.rs` the
-   P-0030 framing (a refused host pipeline is logged, never fatal).
+1. Prove or refute cheaply that our 48 "ok" compute pipelines are actually executed by the host, not
+   only accepted: their `CS` is a console RDNA2 container the host cannot JIT, so acceptance may be
+   incidental. One experiment: read `Creator`/`GetDesc` of a returned PSO, or feed the host a
+   deliberately modified container and see whether it still accepts it silently.
+2. Choose ADR-0007 path A (console→DXIL translation) or B (HLE-replace the builder via DXR/D3D12) and
+   start it. Path A's first slice: flag the builder programs by the spilled user-data table (REPORTED,
+   Darner `spill::is_spilled`), which needs the console GFX10 → host DXIL translator.
+3. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
+4. Keep every flag OFF in normal runs; flipping one to default needs its own A/B evidence.
+5. Read the reference layers before inventing: Darner/VIctory (mirror
+   `git.gtahub.st/github/tyr0nsur--Darner`). Their `root.rs` gave P-0028; `pipeline.rs::create_compute_x`
+   gave P-0029; `pipeline/host.rs` + `spill.rs` + `docs/fork-ray-tracing.md` gave P-0030/ADR-0007.
 
 ## Decisions
 
