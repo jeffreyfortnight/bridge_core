@@ -207,27 +207,33 @@ mod win {
         s.encode_utf16().chain(core::iter::once(0)).collect()
     }
 
-    /// Opt-in skip for the console-only descriptor-heap CPU-base assert at `IMG+0x1cf336c`.
-    /// MEASURED: the image reserves a VA region and asserts that the PC heap's CPU handle equals
-    /// that base; the PC runtime allocates its own CPU descriptors, so the assert always fires.
-    /// The image then uses the handle we returned, so continuing is the PC translation. The flag is
-    /// OFF by default and the call site is identified by its 10 preceding bytes, not by the base.
-    unsafe fn skip_console_assert(info: *mut ExceptionPointers, address: usize) -> Option<usize> {
-        static ON: OnceLock<bool> = OnceLock::new();
-        if !*ON.get_or_init(|| {
-            std::env::var("RTC_DESC_HEAP_SKIP_ASSERT").map(|v| v == "1").unwrap_or(false)
-        }) {
-            return None;
-        }
-        const TAIL: [u8; 10] = [0x48, 0x85, 0xdb, 0x74, 0x06, 0x49, 0x39, 0xde, 0x74, 0x01];
+    /// Console-only assert skips. Each entry is (environment flag, the exact bytes that precede the
+    /// `int3`). Matching by bytes, never by a module offset, keeps the skip tied to this build.
+    ///
+    /// * `RTC_DESC_HEAP_SKIP_ASSERT` (P-0022): the image asserts that the PC descriptor-heap CPU
+    ///   handle equals the base it reserved. MEASURED: the handle we return is only used as
+    ///   `handle + size`, never subtracted back to the base.
+    /// * `RTC_SPAN_SKIP_ASSERT` (P-0025): `mov rax,[rsp+0x78]; sub rax,[rsp+0x70]; add rax,[g];
+    ///   cmp rax,0x1FFFFF; jbe; int3` — a 64 MiB span against a 2 MiB limit. MEASURED: the `int3`
+    ///   is not a branch target and the code after it (one log call, then the epilogue) does not
+    ///   read the span, so the check has no data effect. Skipping it is the PC translation of a
+    ///   sanity check that cannot hold here; whether the invariant matters is a separate question.
+    const ASSERT_SKIPS: [(&str, &[u8]); 2] = [
+        (
+            "RTC_DESC_HEAP_SKIP_ASSERT",
+            &[0x48, 0x85, 0xdb, 0x74, 0x06, 0x49, 0x39, 0xde, 0x74, 0x01],
+        ),
+        ("RTC_SPAN_SKIP_ASSERT", &[0x48, 0x3d, 0xff, 0xff, 0x1f, 0x00, 0x76, 0x01]),
+    ];
+
+    static SKIP_ON: [OnceLock<bool>; ASSERT_SKIPS.len()] = [OnceLock::new(), OnceLock::new()];
+
+    /// Opt-in skip for a matched console assert. Returns the new RIP and the flag that allowed it.
+    unsafe fn skip_console_assert(
+        info: *mut ExceptionPointers,
+        address: usize,
+    ) -> Option<(usize, &'static str)> {
         if readable_len(address, 1) < 1 || unsafe { *(address as *const u8) } != 0xcc {
-            return None;
-        }
-        if readable_len(address - 10, 10) < 10 {
-            return None;
-        }
-        let tail = unsafe { core::slice::from_raw_parts((address - 10) as *const u8, 10) };
-        if tail != TAIL {
             return None;
         }
         let ctx = unsafe { (*info).context } as *mut u8;
@@ -239,8 +245,22 @@ mod win {
         if rip != address {
             return None;
         }
-        unsafe { core::ptr::write_unaligned(ctx.add(RIP_OFF) as *mut u64, (rip + 1) as u64) };
-        Some(rip + 1)
+        for (i, (flag, tail)) in ASSERT_SKIPS.iter().enumerate() {
+            let on = *SKIP_ON[i]
+                .get_or_init(|| std::env::var(flag).map(|v| v == "1").unwrap_or(false));
+            if !on || readable_len(address - tail.len(), tail.len()) < tail.len() {
+                continue;
+            }
+            let before = unsafe {
+                core::slice::from_raw_parts((address - tail.len()) as *const u8, tail.len())
+            };
+            if before != *tail {
+                continue;
+            }
+            unsafe { core::ptr::write_unaligned(ctx.add(RIP_OFF) as *mut u64, (rip + 1) as u64) };
+            return Some((rip + 1, flag));
+        }
+        None
     }
 
     /// `IMG+rva` / `PROXY+rva` / `NTDLL+rva` / `KERNELBASE+rva` / `KERNEL32+rva` / `MOD@base+rva`.
@@ -378,9 +398,9 @@ mod win {
         let (code, flags, address) = unsafe { ((*rec).code, (*rec).flags, (*rec).address as usize) };
         #[cfg(rtc_module = "gfx_x")]
         if code == 0x8000_0003 {
-            if let Some(rip) = unsafe { skip_console_assert(info, address) } {
+            if let Some((rip, flag)) = unsafe { skip_console_assert(info, address) } {
                 trace_try(&format!(
-                    "VEH skip console assert at {} -> rip={} (flags: RTC_DESC_HEAP_SKIP_ASSERT=1)",
+                    "VEH skip console assert at {} -> rip={} (flags: {flag}=1)",
                     describe_addr(address),
                     describe_addr(rip)
                 ));

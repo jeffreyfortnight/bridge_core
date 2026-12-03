@@ -1,23 +1,24 @@
 # STATE — bridge_core
 
-Updated: 2026-12-03 11:58. Budget: 120 lines. This file wins over every other status document.
+Updated: 2026-12-03 12:05. Budget: 120 lines. This file wins over every other status document.
 
 ## Current phase
 
-E1k — five walls behind us in one session: the heap model (ADR-0005), the descriptor-heap handle ABI,
-the console allocation answer, the committed-resource call and the descriptor-handle base assert. The
-image now runs its device-init routine into a 2 MiB range check. Default behaviour is unchanged; every
-translation is an opt-in flag. No frame yet.
+E1k — six walls behind us in one session: the heap model (ADR-0005), the descriptor-heap handle ABI,
+the console allocation answer, the committed-resource call, the descriptor-handle base assert and the
+2 MiB span assert. The image now leaves its device-init routine, serialises a versioned root
+signature and dies on an unhandled C++ exception. Default behaviour is unchanged; every translation
+is an opt-in flag. No frame yet.
 
-## Reproduction (MEASURED 2026-12-03, `docs/evidence/P-0022/`)
+## Reproduction (MEASURED 2026-12-03, `docs/evidence/P-0022/`, `P-0025/`)
 
     RTC_FRAMEPACE_X=1 RTC_GFX_DEVICE=real RTC_GFX_VM=precedent RTC_CRED_FACTORY=object \
     RTC_DEV_SLOT85_IMPL=1 RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation \
-    [RTC_DESC_HEAP_ABI=1] [RTC_DESC_HEAP_SKIP_ASSERT=1] [RTC_SLOT25_ARGS=1] [RTC_DEV_COMMITTED3=1]
+    [RTC_DESC_HEAP_ABI=1] [RTC_DESC_HEAP_SKIP_ASSERT=1] [RTC_SLOT25_ARGS=1] [RTC_DEV_COMMITTED3=1] \
+    [RTC_SPAN_SKIP_ASSERT=1]
 
-This stack was never written down before this session; dropping `RTC_GFX_DEVICE=real` or
-`RTC_GFX_VM=precedent` stops the image at `IMG+0x1e1cfe9` with `E_NOTIMPL` in `RAX`, which is easy
-to misread as a new wall.
+Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops the image at `IMG+0x1e1cfe9` with
+`E_NOTIMPL` in `RAX`, which is easy to misread as a new wall.
 
 ## Current wall (MEASURED)
 
@@ -27,45 +28,46 @@ to misread as a new wall.
 | heap ABI on | `IMG+0x1cf336c` | `cmp r14,rbx; int3`: handle base vs the base the image reserved |
 | heap ABI on + skip assert | `D3D12Core+0x87fa2` | AV read of a page-boundary pointer (slot 25 forwarded) |
 | + `RTC_SLOT25_ARGS=1` (computed) | `IMG+0xcc2834` | int3: a nested call returned null (slot 0x3f8 `E_NOTIMPL`) |
-| + `RTC_DEV_COMMITTED3=1` | **`IMG+0x247af2d`** | `cmp rax,0x1FFFFF; jbe; int3`, `rax=0x4000000` — the current wall |
+| + `RTC_DEV_COMMITTED3=1` | `IMG+0x247af2d` | `cmp rax,0x1FFFFF; jbe; int3`, `rax=0x4000000` |
+| + `RTC_SPAN_SKIP_ASSERT=1` | **unhandled `0xE06D7363`** | the image serialises a root signature, then throws |
 
-The current wall is a **range check**: `[rsp+0x78] - [rsp+0x70] + <global>` must be <= 2 MiB and is
-64 MiB. MEASURED with the VEH frame dump: `[rsp+0x70]=0x0`, `[rsp+0x78]=0x4000000` — a range of
-64 MiB starting at zero, **not** a pair of descriptor handles (ADR-0006 recorded that guess and
-rejected it). The two slots are an **(offset, size) pair**, not pointers: the routine initialises
-`mov dword [rsp+0x70], eax` / `mov dword [rsp+0x78], 0` at `IMG+0x247a147`, then passes
-`lea rdi,[rsp+0x70]` to a callee at `IMG+0x247ad34` that fills them, and only afterwards runs the
-check. MEASURED result: offset `0`, size `0x4000000` (64 MiB).
+The 2 MiB assert is **not** a resource size. MEASURED (`tools/pe_rva.py`, read-only):
+`IMG+0x247ad10` is one function; it writes the pair inline — `mov qword [rdi],0` (offset) at
+`IMG+0x247ad34`, then a bool from `IMG+0x75140` selects `0x4000000` (64 MiB) or `0x5200000`
+(82 MiB), stored at `[rdi+8]`; `or byte [rdi+0xc],8` makes it `(offset, size, flags)`. The addend
+(global `IMG+0x75e6ff0`) is 0 in the run — `rax` equals the span exactly. The `int3` is not a branch
+target, nothing after it reads the span, and `jbe +1` lands on the instruction the skip writes.
 
-Ruled out so far: descriptor handles (ADR-0006, rejected), descriptor heaps (the four heaps are
-`0x80/0x80/0x1000/0x800` descriptors), XMem allocations (no `0x4000000` length in the trace), and D3D
-validation (a `RTC_D3D12_DEBUG=1` run produces no info-queue message before the break).
+After the skip: `PFIRST gfx_x D3D12SerializeVersionedRootSignature kind=stub caller_rva=0x2479455
+ret=0x80004001`, then an unhandled C++ exception. The WER dump shows `RaiseException` and stack
+candidates in `XboxBvhBuilder.dll` and the proxy module; the throw site is UNKNOWN because
+`diag_veh` treats `0xE06D7363` as noise.
 
-The first two rows are the console ABI: the image reads the heap handle from `RAX` after
-`call [heap+0x48]`; the PC runtime writes it through a hidden pointer in `RDX`, and the image passes
-`RDX=0`. The third row is UNKNOWN: not decoded yet, no hypothesis recorded.
+Ruled out for the span question: descriptor handles (ADR-0006, rejected), descriptor heaps (the four
+heaps are `0x80/0x80/0x1000/0x800` descriptors), XMem allocations (no `0x4000000` length in the
+trace), D3D validation (no info-queue message), and any callee computing the size (two constants).
 
 ## What is true locally (MEASURED)
 
 - Payload root reads; `target.exe` PE32+, image base `0x140000000`, one export `hook_export` at
   `0x6844380`, 587 imports from 68 DLLs.
 - `check --exe` OK, 0 missing imports in all 7 modules; `cargo build --release --locked` green in
-  both workspaces.
-- Unit tests: `gfx_x` 62/62, `alloc_shim` 52/52, `rtc` 6/6, 0 failed.
+  both workspaces; unit tests `gfx_x` 72/72, `alloc_shim` 52/52, `rtc` 6/6, 0 failed.
 - Slot 0x85 with `RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation`: `CreatePlacedResource`
   `hr=0` for the 174.0 MiB buffer at 11.0 MiB in a 185.0 MiB heap.
-- The image's own crash log still says `Game State: System Init`, `Frame: 0`; no tick, no present.
 - Device slot 0x3f8 (`CreateCommittedResource3`) translates to the PC call (P-0024): description
-  truncated to 56 bytes, resource flags masked to `0x1FF`, console heap flag `0x8` (allow display)
-  dropped, barrier layout mapped to an initial state. MEASURED: `hr=0x0`, resource created.
+  truncated to 56 bytes, flags masked to `0x1FF`, console heap flag `0x8` dropped, barrier layout
+  mapped to an initial state. MEASURED: `hr=0x0`, resource created.
 - Device slot 0xc8 answers with a **computed** console allocation (`alloc_info.rs`, P-0023):
   a 3840x2160 RGBA texture -> `size=0x1fb0000 align=0x10000`, and the 174 MiB buffer is created at
   `0xb00000`. Forwarding the same descs to the PC runtime faulted twice; it is the wrong move.
 - `python tools/dmp_exc.py <dmp>` prints a dump's exception code, module offset and registers; it is
   the only reliable way here to learn where a run stopped (WER does not record every run and the
   image's log carries no fault address).
-- The frame log writes `#H` before any thread starts and calibrates cycles lazily: a process that
-  dies in 20 ms now leaves a file instead of an empty one.
+- `python tools/pe_rva.py <image> <rva> [--len N] [--calls] [--xref]` prints a byte window, E8 call
+  candidates and RIP-relative references to an RVA, all read-only; the decodes above used it.
+- The image's own crash log still says `Game State: System Init`, `Frame: 0`, `Conole Type: Anaconda`;
+  no tick, no present.
 
 ## Closed walls
 
@@ -82,36 +84,37 @@ The first two rows are the console ABI: the image reads the heap handle from `RA
 | 9 | `IMG+0x1cf336c` | console-only assert: handle base must equal the reserved base | P-0022 `RTC_DESC_HEAP_SKIP_ASSERT` |
 | 10 | `IMG+0x344196` | console allocation info forwarded to the PC runtime | P-0023 `alloc_info` computed instead |
 | 11 | `IMG+0xcc2834` | `CreateCommittedResource3` answered `E_NOTIMPL`, caller got null | P-0024 `RTC_DEV_COMMITTED3` |
+| 12 | `IMG+0x247af2d` | 64 MiB inline span asserted against a 2 MiB limit | P-0025 `RTC_SPAN_SKIP_ASSERT` |
 
 ## Next
 
-1. Identify the callee at `IMG+0x247ad34` that fills (offset, size). Its result is 64 MiB, which is
-   exactly `4096x4096x4` — a 4096-square RGBA texture, or a 64 MiB buffer. Name the resource, then
-   decide whether the 2 MiB invariant belongs to placement or to a *tile/page* rule.
-2. Only after that: the arena itself, then the first tick.
-2. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
-3. Keep every flag OFF in normal runs; the recipe above is diagnostic. Flipping any flag to default
-   needs its own A/B evidence.
-
+1. Log C++ throw stacks behind an opt-in flag (`0xE06D7363` is currently silence) and name the
+   unhandled exception: which frame in `XboxBvhBuilder.dll` throws and why it is not caught.
+2. Forward `D3D12SerializeVersionedRootSignature` to `d3d12.dll` behind its own flag (the export list
+   already describes the intended opt-in shape); the caller passes `(object, desc, 0)` from
+   `IMG+0x2479430`, so verify the argument order before trusting the public prototype.
+3. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
+4. Keep every flag OFF in normal runs; flipping one to default needs its own A/B evidence.
 ## Decisions
 
 - ADR-0005 ACCEPTED 2026-12-03 (owner delegated the call). The aligned page model is the model; the
   flag stays opt-in until E1k closes.
 - License MIT (ADR-0001). Local repository is the source of truth; the public mirror is generated.
-- Rust first, offline, no foreign prebuilt binaries. Reference projects are patterns, never copies.
-- Diagnostics are opt-in and default off; every flag is in the README table.
+- Rust first, offline, no foreign prebuilt binaries; reference projects are patterns, never copies.
+  Diagnostics are opt-in and default off; every flag is in the README table.
 
 ## Risks
 
-- `RTC_DESC_HEAP_SKIP_ASSERT` removes an invariant we do not own. MEASURED shows the image only adds a
-  size to the handle and stores it (never subtracts the reserved base), so a PC pointer survives —
-  but a later code path may assume the console layout, and the skip hides that until it faults.
+- Two console asserts are now skipped (`RTC_DESC_HEAP_SKIP_ASSERT`, `RTC_SPAN_SKIP_ASSERT`). Both
+  remove invariants we do not own; each skip is logged on every hit, but a later fault that depends
+  on either invariant will surface far from the skip. The 64 MiB structure is still handed to its
+  consumer — the skip does not make it valid.
+- `RTC_DESC_HEAP_SKIP_ASSERT` assumes the image only adds a size to the handle (measured), so a PC
+  pointer survives — a later path may assume the console layout and fault.
 - The heap wrapper hands out a PC heap; the image may later query it through a slot we answer with
   `E_NOTIMPL` (`GetDesc` is logged, not translated).
 - `RTC_GFX_VM=precedent` writes third-party console-layout GPU VA bounds (`0x80000000`..`0x27d8000000`).
-  They are PRECEDENT, not measured here; anything downstream that trusts them inherits that doubt.
-- `RTC_CRED_FACTORY=object` fabricates a factory shell whose creating slots return `E_NOTIMPL`.
+  PRECEDENT, not measured here; anything downstream that trusts them inherits that doubt.
 - The computed allocation sizes (P-0023) are a *model*. The image accepts them; acceptance is not
   proof. If a resource is placed at the wrong offset later, check these numbers first.
-- Slot 25 is still infallible from the image's point of view: an unknown format answers
-  `u64::MAX`, which the image only catches through its own assert.
+- Slot 25 is still infallible from the image's point of view: an unknown format answers `u64::MAX`.

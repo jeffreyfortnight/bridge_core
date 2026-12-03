@@ -564,3 +564,32 @@
 - [Note] 64 MiB is exactly `4096*4096*4`; a 4096-square RGBA texture is the first candidate, a 64 MiB
   buffer the second.
 - [Next] Name the callee at `IMG+0x247ad34` (it receives the description and returns offset+size).
+
+## 2026-12-03 — entry 036: the 64 MiB span is a constant, not a computed size (P-0025)
+
+- [MEASURED] Static read of the whole function (`tools/pe_rva.py`, read-only): it starts at
+  `IMG+0x247ad10`, and the pair is built **inline** — `mov qword [rdi],0` at `IMG+0x247ad34`,
+  then `call IMG+0x75140` (bool in AL), `mov eax,0x5200000` / `mov ecx,0x4000000`,
+  `cmovne rcx,rax`, `mov [rdi+8],rcx`. There is no callee at `IMG+0x247ad34`; entry 035 named the
+  store instruction itself. `or byte [rdi+0xc],8` shows the struct is (offset, size, flags).
+- [MEASURED] The check's addend, global `IMG+0x75e6ff0`, is 0 in the run: `rax` at the break equals
+  `[rsp+0x78]-[rsp+0x70]` exactly. `--xref` finds four references to it: the `add`, a `cmp` at
+  `IMG+0x248d98e`, and a load/store pair in a bump allocator that aligns to 64 KiB
+  (`IMG+0x56a2a8b` / `IMG+0x56a2aca`).
+- [MEASURED] The `int3` is not a branch target and nothing after it reads the span: `jbe +1` lands
+  on `IMG+0x247af2e`, the code there is one `lea`/`mov`/`call` (a report helper) and the epilogue.
+  So skipping it reproduces the passing path's data flow exactly.
+- [Decision] `RTC_SPAN_SKIP_ASSERT=1` (default OFF) skips it, matched by the 8 bytes before the
+  `int3`, logged on every hit. The invariant is *not* claimed to be meaningless: it cannot hold with
+  a 64 MiB constant, and whether the console build keeps it is UNKNOWN.
+- [MEASURED] After the skip the image serialises a versioned root signature:
+  `PFIRST gfx_x D3D12SerializeVersionedRootSignature kind=stub caller_rva=0x2479455 ret=0x80004001`.
+- [MEASURED] The process then ends with an unhandled C++ exception (`0xe06d7363`); WER dump shows
+  `RaiseException` and stack candidates in `XboxBvhBuilder.dll` and the proxy module. The throw site
+  is UNKNOWN because `diag_veh` classifies `0xE06D7363` as noise.
+- [What it means] The 64 MiB "resource" question is closed: no allocation of 64 MiB exists, a
+  constant span is asserted against a 2 MiB limit. The next wall is a stub we answer for real.
+- [Next] Log C++ throw stacks behind a flag to name the unhandled exception; then forward
+  `D3D12SerializeVersionedRootSignature` to `d3d12.dll` behind its own opt-in flag.
+- [Risks] The skip removes an invariant we do not own; the 64 MiB structure is still handed to the
+  consumer, and a later fault from it would be the counter-evidence.
