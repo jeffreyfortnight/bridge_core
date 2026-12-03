@@ -12,6 +12,23 @@ is translated honestly (`RTC_DEV_SLOT85_IMPL=1`) and the real PC runtime rejects
 
 `IMG+0x19f4f58`, `rax=0`, unchanged after the P-0019 translation.
 
+Re-measured 2026-12-03 (runs 11740, 9484, 31080, 1880, 32560, 29732): the wall is still
+`IMG+0x19f4f58`, `int3`, `rax=0`, `eflags=0x246`. What is new is the surrounding picture:
+
+- The image survives initialization long enough to load all eight `.rpf` archives and to create
+  the device (`D3D12XboxCreateDevice hr=0x0`), then dies. The layer's tick thread keeps logging
+  through the death, so ticks are not proof that the main thread progressed.
+- `PFIRST` now appears: `XMemFreePhysicalPages` at caller RVA `0x2473138`, `ret=0x0`.
+- The image's own crash log is reachable: it wants a writable `T:`. Mapped to
+  `%LOCALAPPDATA%\rtc\tmp`, the image writes `…crash.log` (`Game State: System Init`, `Frame: 0`)
+  and a 26 MB minidump. The log records game state only, never the fault address.
+- A first-chance VEH in the layer now reports faults with module names. With
+  `RTC_DEV_SLOT85_IMPL=1` the image raises `0xE06D7363` (C++), chain
+  `D3D12Core.dll -> d3d12_xs.dll -> IMG+0x1e86853` — the slot-0x85 call site. Without the flag
+  that exception does not occur. So the opt-in translation does not move the wall and adds a
+  crash of its own: keep it off.
+
+
 Evidence: `docs/evidence/P-0019/rtc-21252.log`, `docs/evidence/P-0019/slot85-run.typed.log`
 (redacted, reproducible with `tools/redact.py`).
 

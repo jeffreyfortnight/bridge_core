@@ -157,6 +157,24 @@ fn emit(s: &str) {
     if h != 0 {
         let f: fn(&str) = unsafe { core::mem::transmute(h) };
         f(s);
+    } else {
+        // No layer logger yet (the typed init has not run): keep the line anyway. Without this the
+        // only copy goes to OutputDebugString, which nothing captures on this machine.
+        let dir = std::env::var("RTC_PROXY_TRACE_DIR")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .or_else(|| std::env::var("LOCALAPPDATA").ok().map(|d| format!("{d}\\rtc\\logs")));
+        if let Some(dir) = dir {
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(format!("{dir}\\devwrap-{}.log", crate::runtime::MODULE))
+            {
+                use std::io::Write as _;
+                let _ = writeln!(f, "{s}");
+            }
+        }
     }
     let mut b = String::with_capacity(s.len() + 16);
     b.push_str("[devwrap] ");

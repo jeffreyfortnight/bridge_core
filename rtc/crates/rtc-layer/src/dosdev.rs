@@ -50,7 +50,19 @@ pub fn map_for_this_process(letter: &str) -> String {
     let Some(dir) = image_dir() else {
         return "drive map: cannot resolve the image directory; skipped".to_string();
     };
+    map_dir_for_this_process(letter, &dir)
+}
 
+/// Creates `letter` → `dir` for this process. Used for the image's writable drive (`T:` for its
+/// own crash log), which must NOT point at the read-only payload root.
+pub fn map_dir_for_this_process(letter: &str, dir: &str) -> String {
+    if letter.is_empty() || dir.is_empty() {
+        return "drive map: disabled".to_string();
+    }
+    // An MS-DOS device target must be a plain NT path: a forward slash makes every later
+    // CreateFileW fail with ERROR_INVALID_NAME (MEASURED: gle=123).
+    let dir = dir.replace('/', "\\");
+    let dir = dir.as_str();
     let name = wide(letter);
 
     // Always (re)define. A probe with QueryDosDeviceW reported `G:` as already present while

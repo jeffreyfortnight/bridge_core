@@ -62,3 +62,15 @@ translation patch.
 
 This does not close the slot: if a future log line shows `heap desc size >= 182452224`, the decision
 is revisited with that number as the counterexample.
+
+## Addendum 2026-12-03 — the opt-in translation is harmful
+
+MEASURED (runs 32560 and 29732, same flags except `RTC_DEV_SLOT85_IMPL`): with the flag on, the
+image raises a C++ exception `0xE06D7363` whose chain is
+`D3D12Core.dll -> d3d12_xs.dll -> IMG+0x1e86853`, i.e. inside our slot-0x85 translation. With the
+flag off the exception does not occur at all. The stop itself (`IMG+0x19f4f58`) is identical in both
+cases.
+
+Consequence: the P-0019 translation must stay OFF. It neither moves the wall nor fails safely —
+it adds a D3D12-side crash on top of the existing one. Any further work on slot `0x85` starts from
+the exception, not from another translation attempt.

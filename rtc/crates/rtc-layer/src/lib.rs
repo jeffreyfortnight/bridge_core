@@ -1,5 +1,6 @@
 #![allow(non_camel_case_types, non_snake_case)]
 
+mod crashlog;
 mod dosdev;
 mod filetrace;
 mod framelog;
@@ -114,6 +115,10 @@ fn initialize_outside_loader_lock() -> Result<(), String> {
     let tick_ms = cfg.get_u64("layer", "tick_ms").unwrap_or(1000).max(1);
     framelog::init(&log_dir, tick_ms).map_err(|error| format!("cannot start logger: {error}"))?;
 
+    // Record the fault address before the image's own handler overwrites the picture. Diagnostic
+    // only: the filter always continues the search, so the image still handles the exception.
+    crashlog::install();
+
     let image_base = unsafe { GetModuleHandleW(std::ptr::null()) as usize };
     if let (Some(export_name), Some(expected_rva)) = (
         cfg.get("target", "export_name"),
@@ -145,6 +150,23 @@ fn initialize_outside_loader_lock() -> Result<(), String> {
     // hook. Process-local, so it must be created here rather than in the launcher.
     let drive = cfg.get("target", "map_drive").unwrap_or("");
     framelog::note(&dosdev::map_for_this_process(drive));
+
+    // The image also writes its own crash log to `T:`. That letter must point at a writable
+    // directory outside the payload root; without it the crash handler cannot record anything
+    // (MEASURED: `_wfopen("t:\\...crash.log")` -> gle=5). Opt-in: both keys must be set.
+    let temp_drive = cfg.get("target", "temp_drive").unwrap_or("");
+    if !temp_drive.is_empty() {
+        let temp_dir = config::expand_env(cfg.get("target", "temp_dir").unwrap_or(""));
+        if temp_dir.is_empty() {
+            framelog::note("drive map: temp_drive set but temp_dir is empty; skipped");
+        } else {
+            let created = std::fs::create_dir_all(&temp_dir).is_ok();
+            framelog::note(&format!(
+                "temp dir {temp_dir} created={created}; {}",
+                dosdev::map_dir_for_this_process(temp_drive, &temp_dir)
+            ));
+        }
+    }
 
     let dry = cfg.get_bool("layer", "scan_only");
     let modules = cfg.get("layer", "modules").unwrap_or("");

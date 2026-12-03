@@ -16,6 +16,11 @@ exe = "C:/path/to/target.exe"
 cwd = "C:/path/to"
 args = ""
 map_drive = "G:"
+# The image writes its own crash log and minidump to `T:`. That letter must point at a writable
+# directory OUTSIDE the payload root, otherwise the crash handler records nothing (gle=5 / gle=123).
+# Leave both keys empty to disable the mapping.
+temp_drive = "T:"
+temp_dir = "%LOCALAPPDATA%/rtc/tmp"
 expect_size = 0
 expect_sha256 = ""
 # expect_image_base = "0x140000000"   # not read by v0 code

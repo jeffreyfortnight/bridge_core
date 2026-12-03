@@ -71,6 +71,8 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_DEV_SLOT85_IMPL` | device slot 0x85 translation; returns the real HRESULT |
 | `RTC_SLOT85_DIAG` | slot 0x85 extra diagnostics (heap desc, size fit) |
 | `RTC_HWBP_TRACE` | hardware-breakpoint tracer, DIAG only |
+| `RTC_PHYS_MAP_RUNS` | one mapped view per contiguous page run instead of per 64 KiB page (ADR-0003) |
+| `RTC_LAYER_UEF` | `0` disables the layer's exception report (`EXC`/`VEH` lines) |
 | `RTC_DEV_EXPERIMENT_S_OK_85` | DIAG probe, never a fix |
 | `RTC_PROXY_RET_<MODULE>_<SYMBOL>` | temporary return override without rebuild |
 

@@ -269,3 +269,25 @@
 - [MEASURED] pack rebuilt, `check --exe` -> OK, 0 missing in all 7 modules.
 - [Next] One run with `RTC_PHYS_MAP_RUNS=1 RTC_DEV_SLOT85_IMPL=1 RTC_FRAMEPACE_X=1` and compare
   `region_size` in the slot-85 line.
+## 2026-12-03 — entry 022: diagnostics that see the fault, and the slot-85 exception
+
+- [Done] `crashlog.rs` in the layer: unhandled filter plus a first-chance VEH. It never handles
+  anything (always `EXCEPTION_CONTINUE_SEARCH`), it only records `EXC`/`VEH` lines with module
+  names, and it is switchable with `RTC_LAYER_UEF=0`.
+- [Done] `dosdev::map_dir_for_this_process` + `[target] temp_drive` / `temp_dir`: the image writes
+  its own crash log and minidump to `T:`. Mapped to `%LOCALAPPDATA%\rtc\tmp` it now succeeds.
+  MEASURED: `_wfopen` went from `gle=5` to a real handle; a forward slash in the mapping target
+  produced `gle=123` (ERROR_INVALID_NAME) until normalised to backslashes.
+- [MEASURED] Six runs, same flags: the wall is still `IMG+0x19f4f58`, `int3`, `rax=0`.
+- [MEASURED] The image now reaches archive loading (all eight `.rpf`) and device creation
+  (`D3D12XboxCreateDevice hr=0x0`), then dies; its crash log says `Game State: System Init`,
+  `Frame: 0`. `PFIRST` appears: `XMemFreePhysicalPages`, caller RVA `0x2473138`, `ret=0x0`.
+- [MEASURED] With `RTC_DEV_SLOT85_IMPL=1` the image raises `0xE06D7363` with chain
+  `D3D12Core.dll -> d3d12_xs.dll -> IMG+0x1e86853`. Without the flag: no such exception.
+  Same wall either way, so the opt-in translation adds a crash and moves nothing. ADR-0002 addendum.
+- [What it means] The next blocker is no longer invisible: the guarded boolean at `IMG+0x19f4f58`
+  decides the fatal path, and we can now see fault chains with module names.
+- [Next] Find who produces the boolean at `IMG+0x19f4f54`: `RTC_HWBP_TRACE=1` on `IMG+0x2478440`,
+  or decode the 96 bytes before the `int3` (the bytes are already in the trace).
+- [Risks] The minidumps are 26 MB each and land in `%LOCALAPPDATA%\rtc\tmp`; they are local only and
+  were deleted after reading. Never commit them.
