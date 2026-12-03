@@ -494,3 +494,26 @@
   then continue to the first tick.
 - [Risks] The computed sizes are a model that the image merely accepts; an unknown format answers
   `u64::MAX` and only the image's own assert catches it.
+
+## 2026-12-03 — entry 031: the committed-resource call was the null, and the next wall is a span check
+
+- [MEASURED] The break at `IMG+0xcc2834` is `if (rax == 0) __debugbreak()`: a nested call returns
+  null and the image breaks. The VEH backtrace names the chain `IMG+0xcc2834 <- IMG+0x247aeb6 <-
+  IMG+0x2479430 <- IMG+0x19f4f54`, i.e. inside the device-init routine.
+- [MEASURED] The null comes from device slot `0x3f8`, which we answered `E_NOTIMPL`. `0x3f8/8 = 127`
+  is `CreateCommittedResource3`; the reference project documents the same offset and shape.
+- [Done] P-0024: translate it to the PC `CreateCommittedResource` — description truncated to its
+  56-byte prefix, resource flags masked to the PC `0x1FF` (`0x300005 -> 0x5`), console heap flag
+  `0x8` (allow display) dropped because PC reads it as `SHARED`, barrier layout mapped to an initial
+  state (`3 -> UNORDERED_ACCESS`), protected session and castable formats refused honestly.
+- [MEASURED] Before: `hr=0x80070057`, `out=0`; after: `hr=0x0`, `out=0x2a7f3726aa0`. The resource is
+  created and the image moves on.
+- [MEASURED] New stop `IMG+0x247af2d`: `mov rax,[rsp+0x78]; sub rax,[rsp+0x70]; add rax,[rip+…];
+  cmp rax,0x1FFFFF; jbe +1; int3` with `rax=0x4000000` — a 64 MiB span where 2 MiB is allowed.
+- [What it means] Both console-ABI calls that the init routine depends on now succeed; the wall is
+  a *size* assertion about a range, not another missing method.
+- [Next] Name that span: check the heap size the image derives from its own 185 MiB reservation and
+  the descriptor heap the wrapper returns; the slot-25 answers are excluded (one entry,
+  `size=0x1fb0000`).
+- [Risks] The layout->state mapping is a model (`GENERIC_READ` maps to a mix of states); a wrong
+  initial state shows up later as a validation failure or a corrupt frame, not here.

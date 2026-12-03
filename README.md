@@ -81,6 +81,7 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_CRED_FACTORY` | `object` serves `DStorageGetFactory` from a logging object; default `off` |
 | `RTC_SLOT85_HEAP` | `section` opens the heap from the mapped section instead of the VA region |
 | `RTC_DESC_HEAP_ABI` | translate the descriptor-heap console ABI: slot 14 wrapper and heap handle getters returned in RAX |
+| `RTC_DEV_COMMITTED3` | translate device slot 0x3f8 (`CreateCommittedResource3`) to the PC call (P-0024) |
 | `RTC_SLOT25_ARGS` | answer device slot 0xc8 (`GetResourceAllocationInfo`) with the computed console rules instead of forwarding (P-0023) |
 | `RTC_SLOT25_TRACE` | log every slot 0xc8 answer to `slot25.log` in the trace directory |
 | `RTC_DESC_HEAP_SKIP_ASSERT` | skip the console-only handle-base assert at `IMG+0x1cf336c`; logged on every hit |
@@ -93,7 +94,7 @@ The phase below needs more than one flag; this is the measured combination (see
 
     RTC_FRAMEPACE_X=1 RTC_GFX_DEVICE=real RTC_GFX_VM=precedent RTC_CRED_FACTORY=object \
     RTC_DEV_SLOT85_IMPL=1 RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation \
-    [RTC_DESC_HEAP_ABI=1] [RTC_DESC_HEAP_SKIP_ASSERT=1] [RTC_SLOT25_ARGS=1]
+    [RTC_DESC_HEAP_ABI=1] [RTC_DESC_HEAP_SKIP_ASSERT=1] [RTC_SLOT25_ARGS=1] [RTC_DEV_COMMITTED3=1]
 
 Drop `RTC_GFX_DEVICE=real` and the image stops at `IMG+0x1e1cfe9` with `E_NOTIMPL` in `RAX`.
 
@@ -106,7 +107,8 @@ MEASURED 2026-12-03: the 174 MiB buffer of device slot `0x85` is created (`hr=0`
 follows the reservation (`RTC_PHYS_MAP_ALIGN=reservation`, ADR-0005), and the next wall is the
 descriptor-heap console ABI — the image reads the heap handle from `RAX`, the PC runtime writes it
 through a hidden pointer in `RDX`. `RTC_DESC_HEAP_ABI` translates that shape, and slot 0xc8 answers with computed console allocation
-rules (P-0023). The current stop is `IMG+0xcc2834`, still `UNKNOWN`. No frame has been produced yet. Every new control is off by
+rules (P-0023). The current stop is `IMG+0x247af2d` (a 64 MiB span where the image allows 2 MiB), still `UNKNOWN`.
+No frame has been produced yet. Every new control is off by
 default.
 
 ## Non-goals

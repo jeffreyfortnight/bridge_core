@@ -1051,6 +1051,116 @@ unsafe extern "system" fn get_resource_allocation_info_x(
     out
 }
 
+/// PC mask of the resource flags; the high bits are console-only (P-0023 evidence).
+const PC_RESOURCE_FLAGS: u32 = 0x1FF;
+
+/// Console device slot 0x3f8 (`CreateCommittedResource3`): `(heap, heap flags, desc1, initial
+/// layout, clear, protected session, castable count, castable formats, iid, out)`.
+///
+/// MEASURED 2026-12-03 (typed trace, run pid 32220): the image calls it with `rdx` = heap
+/// properties on its stack, `r8` = 8 (heap flags), `r9` = a 64-byte description, stack0 = 3
+/// (barrier layout) — and a `null` returned from here makes the image break at `IMG+0xcc2834`
+/// (`if (rax == 0) __debugbreak()`), which is what stopped the run.
+///
+/// The PC call is the plain `CreateCommittedResource` (slot 27): the description's first 56 bytes
+/// are the same structure both sides, the barrier layout becomes an initial resource state, and a
+/// protected session or castable format list is refused (UNKNOWN mapping) instead of dropped.
+fn committed3_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_COMMITTED3"]))
+}
+
+/// Barrier layout -> PC initial resource state. PRECEDENT (d3d12.h enumerations); an unknown value
+/// falls back to COMMON and says so in the trace.
+fn state_for_layout(layout: u32) -> u32 {
+    match layout {
+        0 => 0,                    // COMMON
+        1 => 0xC00 | 0x40 | 0x80,  // GENERIC_READ -> copy source + shader resource
+        2 => 0x4,                  // RENDER_TARGET
+        3 => 0x8,                  // UNORDERED_ACCESS
+        4 => 0x10,                 // DEPTH_STENCIL_WRITE
+        5 => 0x20,                 // DEPTH_STENCIL_READ
+        6 => 0x40 | 0x80,          // SHADER_RESOURCE
+        7 => 0x800,                // COPY_SOURCE
+        8 => 0x400,                // COPY_DEST
+        11 => 0,                   // PRESENT
+        _ => 0,
+    }
+}
+
+type CommittedFn = unsafe extern "system" fn(
+    *mut c_void,
+    *const u32,
+    u32,
+    *const u8,
+    u32,
+    *const c_void,
+    *const Guid,
+    *mut *mut c_void,
+) -> i32;
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn create_committed3_x(
+    this: *mut c_void,
+    heap: *const u32,
+    heap_flags: u32,
+    desc: *const u8,
+    layout: u32,
+    clear: *const c_void,
+    protected: *mut c_void,
+    castable_count: u32,
+    _castable: *const u32,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    if !protected.is_null() || castable_count != 0 {
+        dlog!(
+            "DEV slot=0x3f8 protected={:p} castable={} -> E_NOTIMPL (mapping UNKNOWN)",
+            protected, castable_count
+        );
+        return E_NOTIMPL;
+    }
+    if !readable(heap as usize, 20) || !readable(desc as usize, 56) {
+        dlog!("DEV slot=0x3f8 unreadable heap={:p} desc={:p} -> E_INVALIDARG", heap, desc);
+        return E_INVALIDARG;
+    }
+    let state = state_for_layout(layout);
+    // The PC description is the first 56 bytes of the console one; the sampler-feedback mip
+    // region after them is only meaningful on the console side.
+    let mut pc_desc = [0u8; 56];
+    unsafe { core::ptr::copy_nonoverlapping(desc, pc_desc.as_mut_ptr(), 56) };
+    // Resource flags carry console-only bits (MEASURED 0x300005 here, and 0x20004 on the placed
+    // path earlier). The PC runtime rejects the word outright, so keep the PC mask.
+    let console_flags = u32::from_le_bytes(pc_desc[48..52].try_into().unwrap());
+    let pc_flags = console_flags & PC_RESOURCE_FLAGS;
+    pc_desc[48..52].copy_from_slice(&pc_flags.to_le_bytes());
+    // Heap flag 0x8 is the console "allow display" bit; on PC that bit means SHARED, which a
+    // DEFAULT heap with this resource cannot satisfy (E_INVALIDARG). Drop it and say so.
+    let mut pc_heap_flags = heap_flags;
+    if heap_flags & 0x8 != 0 {
+        pc_heap_flags &= !0x8;
+        dlog!("DEV slot=0x3f8 heap flag 0x8 (console allow-display) dropped: {:#x} -> {:#x}", heap_flags, pc_heap_flags);
+    }
+    let w = unsafe { &*(this as *const DevWrap) };
+    let vt = unsafe { *(w.real as *const *const usize) };
+    let f: CommittedFn = unsafe { core::mem::transmute(*vt.add(27)) };
+    let hr = unsafe { f(w.real, heap, pc_heap_flags, pc_desc.as_ptr(), state, clear, iid, out) };
+    let hw = unsafe { core::slice::from_raw_parts(heap, 5) };
+    let dw = unsafe { core::slice::from_raw_parts(desc as *const u32, 14) };
+    dlog!(
+        "DEV slot=0x3f8 layout={} -> state={:#x} flags={:#x} hr={:#x} out={:p} | heap=[{}, {}, {}, {}, {}] desc14=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
+        layout, state, pc_heap_flags, hr as u32, unsafe { *out },
+        hw[0], hw[1], hw[2], hw[3], hw[4],
+        dw[0], dw[1], dw[2], dw[3], dw[4], dw[5], dw[6],
+        dw[7], dw[8], dw[9], dw[10], dw[11], dw[12], dw[13]
+    );
+    hr
+}
+
 /// Registers the slots that are ours rather than a forward. Called once per create.
 pub fn install_overrides() {
     set_override(8, create_queue_base_x as usize);
@@ -1072,6 +1182,11 @@ pub fn install_overrides() {
     // RQ-0013: opt-in only. With the flag unset slot 0x85 keeps the logging E_NOTIMPL stub.
     if slot85_impl_enabled() {
         set_override(SLOT_85, create_placed_resource_x as usize);
+    }
+    // Console `CreateCommittedResource3`: opt-in, because it turns a console-only call into a real
+    // PC allocation and the layout mapping is a model.
+    if committed3_enabled() {
+        set_override(0x7f, create_committed3_x as usize);
     }
     // RA-0009 DIAG-ONLY: off by default; slots 78/79/80 stay E_NOTIMPL otherwise.
     crate::framepace::install(set_override);
