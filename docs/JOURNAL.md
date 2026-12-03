@@ -619,3 +619,26 @@
   public prototype, then re-run and check the throw disappears.
 - [Risks] The type name is still UNKNOWN; the `E_NOTIMPL` -> throw link is the measured payload, the
   mechanism remains HYPOTHESIS until the forward makes the throw go away.
+
+## 2026-12-03 — entry 038: the serialiser forward is opt-in, and a raw forward is rejected (P-0027)
+
+- [Done] Declared `D3D12SerializeVersionedRootSignature` as `fwd=d3d12.dll!…` and made forwarding
+  opt-in (`RTC_PROXY_FWD_<MODULE>_<SYMBOL>=1`, default OFF). Before this, `KIND_FORWARD` forwarded
+  unconditionally, which contradicts the "default OFF" rule. Added `forward_flag_accepts` (pure,
+  unit-tested) and an A/B run.
+- [MEASURED] Console signature confirmed from the local GDKX reference (REPORTED source):
+  `HRESULT (const D3D12_VERSIONED_ROOT_SIGNATURE_DESC*, ID3DBlob**, ID3DBlob**)`; the caller's sample
+  `(desc, ppBlob, 0, ctx)` matches it.
+- [MEASURED] Forward ON: `PFIRST … fwd_hits=1 ret=0x80070057` (`E_INVALIDARG`) and the thrown
+  object's first word becomes `0x80070057`; forward OFF: `fwd_hits=0 ret=0x80004001` (`E_NOTIMPL`).
+  So (a) the forward reaches `d3d12.dll`, (b) the throw wraps the serialiser's HRESULT (P-0026
+  hypothesis, throw part, confirmed), and (c) a raw forward is rejected — not a fix.
+- [Fixed] `PFIRST kind=` printed the declared slot type even when the stub answered, so a log could
+  claim a forward that never ran. Added `Slot::fwd_hits` (both ABI copies) and print it. All tests
+  green: gfx_x 75/75, alloc_shim 55/55, rtc 6/6; `check` 0 missing.
+- [What it means] The E1k wall is now "the console root-signature desc is not the PC desc the runtime
+  accepts", the same class as P-0023 (slot 0xc8), not "an unknown throw".
+- [Next] Decode the passed desc and translate it to the PC shape, then re-run: expect `S_OK` and the
+  throw gone. Keep the forward OFF until that translation exists.
+- [Risks] The rejected field is UNKNOWN; the ABI grew by one counter (both copies must move together,
+  the byte-identity test enforces it).

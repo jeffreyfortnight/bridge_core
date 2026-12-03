@@ -11,9 +11,14 @@ default ret=hr_notimpl
 # HRESULT-returning "create device" call (PRECEDENT: all D3D-style creators return HRESULT).
 # E_NOTIMPL = explicit, unmistakable failure. Returning S_OK without an output object would be a lie.
 
-# PRECEDENT: the public D3D12 function of the same shape returns HRESULT.
-# Opt-in forward (only if the sampled ARGS look like (ptr desc, ptr* blob, ptr* err) and <=4 args):
-#   serialize_versioned_root_signature  fwd=d3d12.dll!D3D12SerializeVersionedRootSignature
+# PRECEDENT: the public D3D12 function of the same shape returns HRESULT. The console prototype is
+# confirmed by the GDKX reference page (d3d12serializeversionedrootsignature_public.md):
+#   HRESULT D3D12SerializeVersionedRootSignature(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC*,
+#                                                ID3DBlob**, ID3DBlob**);
+# MEASURED 2026-12-03 (P-0026): the caller at IMG+0x2479455 passes (object=0x18-byte alloc,
+# global ctx, 0) — matching (desc, ppBlob, ppErrorBlob) with ppErrorBlob=NULL. Forwarding stays
+# OFF until the operator sets RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1: probing
+# D3D12 with an unproven argument set can raise a C++ exception through a Rust frame (AGENTS.md §7).
 D3D12ConfigureVirtualMemoryX  typed=rtc_typed_d3d12_configure_virtual_memory_x
-D3D12SerializeVersionedRootSignature
+D3D12SerializeVersionedRootSignature fwd=d3d12.dll!D3D12SerializeVersionedRootSignature
 D3D12XboxCreateDevice typed=rtc_typed_d3d12_xbox_create_device

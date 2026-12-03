@@ -138,12 +138,16 @@ impl Bridge {
                 if calls > 0 && !m.seen[i] {
                     m.seen[i] = true;
                     let sm = &slot.samples[0];
+                    // `kind=` is the *declared* slot type; `fwd_hits` is how many calls really took
+                    // the forward path. A declared `fwd=` slot with the gate OFF has fwd_hits=0 and
+                    // its return is the stub's, so the log never claims a forward that did not run.
                     let _ = writeln!(
                         w,
-                        "PFIRST module={} symbol={} kind={} caller_rva=0x{:x} ret=0x{:x} a=0x{:x},0x{:x},0x{:x},0x{:x}",
+                        "PFIRST module={} symbol={} kind={} fwd_hits={} caller_rva=0x{:x} ret=0x{:x} a=0x{:x},0x{:x},0x{:x},0x{:x}",
                         m.alias,
                         cstr(slot.name),
                         kind_name(slot.kind),
+                        slot.fwd_hits.load(Relaxed),
                         sm.caller_rva.load(Relaxed),
                         sm.ret.load(Relaxed),
                         sm.args[0].load(Relaxed),

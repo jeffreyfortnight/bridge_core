@@ -12,10 +12,11 @@ is an opt-in flag. No frame yet.
 
 ## Reproduction (MEASURED 2026-12-03, `docs/evidence/P-0022/`, `P-0025/`)
 
-    RTC_FRAMEPACE_X=1 RTC_GFX_DEVICE=real RTC_GFX_VM=precedent RTC_CRED_FACTORY=object \
+- `RTC_FRAMEPACE_X=1 RTC_GFX_DEVICE=real RTC_GFX_VM=precedent RTC_CRED_FACTORY=object \
     RTC_DEV_SLOT85_IMPL=1 RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation \
     [RTC_DESC_HEAP_ABI=1] [RTC_DESC_HEAP_SKIP_ASSERT=1] [RTC_SLOT25_ARGS=1] [RTC_DEV_COMMITTED3=1] \
-    [RTC_SPAN_SKIP_ASSERT=1]
+    [RTC_SPAN_SKIP_ASSERT=1] [RTC_DIAG_CPP_THROW=1] \
+    [RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1]
 
 Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops the image at `IMG+0x1e1cfe9` with
 `E_NOTIMPL` in `RAX`, which is easy to misread as a new wall.
@@ -29,7 +30,8 @@ Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops the image at `IMG
 | heap ABI on + skip assert | `D3D12Core+0x87fa2` | AV read of a page-boundary pointer (slot 25 forwarded) |
 | + `RTC_SLOT25_ARGS=1` (computed) | `IMG+0xcc2834` | int3: a nested call returned null (slot 0x3f8 `E_NOTIMPL`) |
 | + `RTC_DEV_COMMITTED3=1` | `IMG+0x247af2d` | `cmp rax,0x1FFFFF; jbe; int3`, `rax=0x4000000` |
-| + `RTC_SPAN_SKIP_ASSERT=1` | **unhandled `0xE06D7363`** | the image serialises a root signature, then throws |
+| + `RTC_SPAN_SKIP_ASSERT=1` | unhandled `0xE06D7363` | `bvh_x` throws the serialiser HRESULT (P-0026) |
+| + `RTC_DIAG_CPP_THROW=1` + forward ON | same throw, payload `E_INVALIDARG` | raw forward rejected by `d3d12.dll` (P-0027) |
 
 The 2 MiB assert is **not** a resource size. MEASURED (`tools/pe_rva.py`, read-only):
 `IMG+0x247ad10` is one function; it writes the pair inline — `mov qword [rdi],0` (offset) at
@@ -94,10 +96,12 @@ trace), D3D validation (no info-queue message), and any callee computing the siz
 1. ~~Log C++ throw stacks behind an opt-in flag and name the unhandled exception.~~
    DONE 2026-12-03 (P-0026): the build raises it from `bvh_x` on the `E_NOTIMPL` the
    `D3D12SerializeVersionedRootSignature` stub returned. Type name still UNKNOWN.
-2. Forward `D3D12SerializeVersionedRootSignature` to `d3d12.dll` behind its own flag (the export list
-   already describes the intended opt-in shape); the caller passes `(object, desc, 0)` from
-   `IMG+0x2479430`, so verify the argument order before trusting the public prototype. Re-run after
-   the forward: the throw must disappear if the `E_NOTIMPL` -> throw link is the whole cause.
+2. Forward `D3D12SerializeVersionedRootSignature` to `d3d12.dll` behind its own flag — DONE
+   (P-0027): opt-in `RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1`, default OFF.
+   MEASURED: the forward reaches `d3d12.dll` but the runtime answers `E_INVALIDARG` and the throw
+   remains, now carrying `0x80070057`. A raw forward is not the fix. Next: decode the console desc the
+   image passes and translate it to the PC shape the runtime accepts (the P-0023 pattern), then expect
+   `S_OK` and no throw.
 3. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
 4. Keep every flag OFF in normal runs; flipping one to default needs its own A/B evidence.
 ## Decisions

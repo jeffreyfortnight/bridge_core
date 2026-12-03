@@ -1,0 +1,17 @@
+# P-0027 raw extracts: D3D12SerializeVersionedRootSignature forward vs stub
+# Both runs: full STATE reproduction stack + RTC_DIAG_CPP_THROW=1. Run B adds the forward flag.
+
+## run A — forward OFF (flag unset): the stub answers
+PFIRST module=gfx_x symbol=D3D12SerializeVersionedRootSignature kind=stub caller_rva=0x2479455 ret=0x80004001 a=0xec191feab0,0xec191feaa8,0x0,0x7ff8cb38dbe8
+CPPTHROW code=0xe06d7363 magic=0x19930520 nparam=4 object=0xec191feaa0 throw_info=MOD@0x7ff8cb2c0000+0xd2538 image_base=MOD@0x7ff8cb2c0000+0x0 veh_owner=alloc_shim tid=28620 n=1
+CPPTHROW object_bytes=0140008095020000000000000000000002000000ffffffff0300000000000000
+CPPTHROW lines run A: 10
+
+## run B — forward ON (RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1)
+PFIRST module=gfx_x symbol=D3D12SerializeVersionedRootSignature kind=forward caller_rva=0x2479455 ret=0x80070057 a=0x25394ff240,0x25394ff238,0x0,0x7ff8c3d8dbe8
+CPPTHROW code=0xe06d7363 magic=0x19930520 nparam=4 object=0x25394ff230 throw_info=MOD@0x7ff8c3cc0000+0xd2538 image_base=MOD@0x7ff8c3cc0000+0x0 veh_owner=alloc_shim tid=12400 n=1
+CPPTHROW object_bytes=57000780fc010000000000000000000002000000ffffffff0300000000000000
+CPPTHROW lines run B: 12
+
+## gate control — forward OFF, no throw trace (proves the flag gates the forward, not the stub)
+PFIRST module=gfx_x symbol=D3D12SerializeVersionedRootSignature kind=forward caller_rva=0x2479455 ret=0x80004001 a=0x6c52bff020,0x6c52bff018,0x0,0x7ff8c6fadbe8

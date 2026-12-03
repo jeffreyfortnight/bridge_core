@@ -234,8 +234,9 @@ pub fn typed_ret(idx: usize, args: [u64; 4]) -> u64 {
 // ---------------------------------------------------------------------------------------------
 
 fn run(slot: &Slot, args: [u64; 4]) -> u64 {
-    if slot.kind == KIND_FORWARD {
+    if slot.kind == KIND_FORWARD && fwd_enabled(slot) {
         if let Some(v) = forward(slot, args) {
+            slot.fwd_hits.fetch_add(1, Relaxed);
             return v;
         }
     }
@@ -287,11 +288,11 @@ unsafe fn cstr<'a>(p: *const u8) -> &'a [u8] {
     std::slice::from_raw_parts(p, n)
 }
 
-/// env RTC_PROXY_RET_<MODULE>_<SYMBOL> = arg0 | zero | true | 0x<hex> | <decimal> | -<decimal>
-/// Lets the operator try alternative return values WITHOUT rebuilding (the answer to UNKNOWN stubs).
-fn env_override(slot: &Slot) -> Option<(u32, u64)> {
+/// One env value `RTC_PROXY_<PREFIX>_<MODULE>_<SYMBOL>`, ASCII only, trimmed. Shared by the return
+/// override and the forward gate so both use the exact same key spelling.
+fn slot_env(prefix: &[u8], slot: &Slot) -> Option<String> {
     let mut name = Buf16 { a: [0; 192], n: 0 };
-    for b in b"RTC_PROXY_RET_" {
+    for b in prefix {
         name.push(*b);
     }
     for b in MODULE.bytes() {
@@ -310,7 +311,26 @@ fn env_override(slot: &Slot) -> Option<(u32, u64)> {
     for i in 0..len {
         bytes[i] = if val[i] < 128 { val[i] as u8 } else { b'?' };
     }
-    let s = core::str::from_utf8(&bytes[..len]).ok()?.trim();
+    Some(String::from_utf8_lossy(&bytes[..len]).trim().to_string())
+}
+
+/// Does an opt-in forward flag value enable forwarding? Only `1` does; anything else (unset, empty,
+/// `0`, junk) keeps the stub. Pure, so it is unit-testable without a process environment.
+pub fn forward_flag_accepts(v: Option<&str>) -> bool {
+    matches!(v.map(str::trim), Some("1"))
+}
+
+/// Is forwarding enabled for this slot? Default OFF: a declared `fwd=` slot still answers with its
+/// stub return until the operator sets `RTC_PROXY_FWD_<MODULE>_<SYMBOL>=1`. AGENTS.md §7 forbids
+/// probing Direct3D with argument sets that are not known-valid, so a forward is never implicit.
+fn fwd_enabled(slot: &Slot) -> bool {
+    forward_flag_accepts(slot_env(b"RTC_PROXY_FWD_", slot).as_deref())
+}
+
+/// env RTC_PROXY_RET_<MODULE>_<SYMBOL> = arg0 | zero | true | 0x<hex> | <decimal> | -<decimal>
+/// Lets the operator try alternative return values WITHOUT rebuilding (the answer to UNKNOWN stubs).
+fn env_override(slot: &Slot) -> Option<(u32, u64)> {
+    let s = slot_env(b"RTC_PROXY_RET_", slot)?;
     if s.eq_ignore_ascii_case("arg0") {
         return Some((RET_ARG0, 0));
     }
@@ -492,9 +512,21 @@ mod tests {
         assert_eq!(proxy, layer, "proxy/shared/proxy_abi.rs and rtc/crates/shared/proxy_abi.rs diverged");
     }
 
+    /// A declared `fwd=` slot must stay a stub until the operator opts in: forwarding probes the PC
+    /// runtime with argument sets we have not proven valid (AGENTS.md §7), so it is never implicit.
     #[test]
-    fn override_directory_wins_and_trailing_separators_are_trimmed() {
-        assert_eq!(
+    fn forward_is_opt_in_only() {
+        assert!(!forward_flag_accepts(None));
+        assert!(!forward_flag_accepts(Some("")));
+        assert!(!forward_flag_accepts(Some("0")));
+        assert!(!forward_flag_accepts(Some("true")));
+        assert!(!forward_flag_accepts(Some("yes")));
+        assert!(forward_flag_accepts(Some("1")));
+        assert!(forward_flag_accepts(Some(" 1 "))); // trimmed
+    }
+
+    #[test]
+    fn override_directory_wins_and_trailing_separators_are_trimmed() {        assert_eq!(
             trace_dir(Some("D:\\traces\\"), Some("C:\\Users\\x\\AppData\\Local")).as_deref(),
             Some("D:\\traces")
         );

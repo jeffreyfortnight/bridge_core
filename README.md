@@ -88,6 +88,7 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_SPAN_SKIP_ASSERT` | skip the console-only 2 MiB span check at `IMG+0x247af2d` (P-0025); logged on every hit |
 | `RTC_DIAG_CPP_THROW` | `1` logs MSVC C++ throws (`0xE06D7363`) with the stack and the thrown type name, DIAG only |
 | `RTC_PROXY_RET_<MODULE>_<SYMBOL>` | temporary return override without rebuild |
+| `RTC_PROXY_FWD_<MODULE>_<SYMBOL>` | `1` lets a declared `fwd=` slot actually forward (default OFF; e.g. `D3D12SerializeVersionedRootSignature`) |
 
 ### Reaching the descriptor-heap path
 

@@ -60,6 +60,9 @@ pub struct Slot {
     pub ret_kind: AtomicU32,
     pub ret_val: AtomicU64,
     pub fwd_fn: AtomicUsize,
+    /// Number of calls that actually took the forward path. Distinguishes a declared `fwd=` slot
+    /// whose gate is OFF (0) from one that really forwarded, so `kind=` in the log is never a claim.
+    pub fwd_hits: AtomicU64,
     pub calls: AtomicU64,
     pub samples: [Sample; SAMPLES],
 }
@@ -85,6 +88,7 @@ impl Slot {
             ret_kind: AtomicU32::new(0),
             ret_val: AtomicU64::new(0),
             fwd_fn: AtomicUsize::new(0),
+            fwd_hits: AtomicU64::new(0),
             calls: AtomicU64::new(0),
             samples: [const { Sample::new() }; SAMPLES],
         }
