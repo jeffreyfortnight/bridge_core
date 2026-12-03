@@ -80,6 +80,39 @@ That is a HYPOTHESIS with a cheap test: call `CreateReservedResource` with the s
 see whether it succeeds where `CreatePlacedResource` fails; if it does, the next call in the image
 will be a tile update and the mapping side is already in place.
 
+## Probes on the description (MEASURED, 2026-12-03)
+
+With the 185 MiB section heap open, seven variants of the call were tried in one run:
+
+| Variant | Result |
+|---|---|
+| original description, offset 158.0 MiB | `E_INVALIDARG` |
+| layout `ROW_MAJOR` → `UNKNOWN`, same flags | `E_INVALIDARG` |
+| layout 0, flags `0x4` (unknown bit dropped) | `E_INVALIDARG` |
+| layout 0, flags `0x14` (`ALLOW_CROSS_ADAPTER` per Darner) | `E_INVALIDARG` |
+| 64 KiB buffer at offset 158.0 MiB | `E_INVALIDARG` |
+| original description at offset 0 | **C++ exception `0xE06D7363` inside `D3D12Core`** |
+| `CreateReservedResource`, same description | `E_INVALIDARG` |
+
+Readings:
+
+- Size and offset are not the whole story: a 64 KiB buffer at the measured offset is refused too.
+- The description is not the whole story either: fixing layout and flags changes nothing.
+- At offset 0 the runtime stops returning HRESULTs and **throws**. That is a different code path — the
+  description passes validation there and the failure happens deeper.
+- **Safety lesson:** a C++ exception raised inside `D3D12Core` unwinds through our Rust proxy frame.
+  Rust has no unwind tables for this and the process is corrupted from that point. Probing Direct3D
+  from the proxy without a guard is not a diagnostic, it is a crash generator. The probe code was
+  removed after this run; the rule is in `AGENTS.md` §7.
+
+## What is established now
+
+1. The section heap works and is 185.0 MiB (MEASURED, `GetDesc`).
+2. The image asks for 174.0 MiB at a section offset of 158.0 MiB — arithmetic that cannot fit.
+3. Neither the layout, the flag bits, nor the size alone explain `E_INVALIDARG`.
+4. The call at offset 0 takes a path that throws, which means the runtime *does* accept the shape and
+   fails later — the next measurement must be outside the proxy, not inside it.
+
 ## Verification plan (next)
 
 1. `RTC_SLOT85_HEAP=section` and the same flags as run 21252.

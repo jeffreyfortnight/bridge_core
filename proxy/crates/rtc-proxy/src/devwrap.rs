@@ -944,6 +944,7 @@ const IID_PC_HEAP: Guid = Guid {
 const PC_CREATE_PLACED_RESOURCE: usize = 29; // ID3D12Device
 const PC_OPEN_EXISTING_HEAP_FROM_ADDRESS: usize = 48; // ID3D12Device3 (Device1: 44..46, Device2: 47)
 const PC_OPEN_EXISTING_HEAP_FROM_FILE_MAPPING: usize = 49; // ID3D12Device3, right after 48
+const PC_CREATE_RESERVED_RESOURCE: usize = 30; // ID3D12Device, right after CreatePlacedResource (29)
 
 const D3D12_RESOURCE_STATE_COMMON: u32 = 0;
 const STATE_SENTINEL: u32 = 0xFFFF_FFFF; // MEASURED as r9 at the call site; meaning HYPOTHESIS
@@ -1193,6 +1194,7 @@ unsafe extern "system" fn create_placed_resource_x(
     let mut res: *mut c_void = null_mut();
     let hr = place(real, heap, heap_offset, desc, st, clear, iid, &mut res);
     dlog!("DEV slot=0x85 (#{}) REAL CreatePlacedResource hr={:#x} res={:p} off={:#x}", n, hr as u32, res, heap_offset);
+
     if hr < 0 || res.is_null() {
         // Fail closed: do not hand back a heap, do not claim success. (The heap reference is dropped here
         // because no resource depends on it.)

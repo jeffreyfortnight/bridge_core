@@ -93,6 +93,10 @@ detail nobody here can measure. Everything else is a local task.
 - No fake returns. Unknown contract => honest failure, arguments logged, feature off by default.
 - Do not probe memory with `IsBadReadPtr`/`IsBadWritePtr`. Validate with `VirtualQuery` plus an
   explicit state/protection predicate, or do not touch the pointer at all.
+- Do not probe Direct3D from inside the proxy with argument sets that are not known-valid. MEASURED
+  2026-12-03: `D3D12Core` raises a C++ exception that unwinds through a Rust frame — no unwind tables,
+  corrupted process. A probe is only allowed when the same call already returned an HRESULT for that
+  shape; otherwise measure from outside the process.
 - Capability and vtable knowledge lives in DATA (`proxy/exports/*.txt`,
   `config/contracts/*.toml`) or in one documented constants module; never scattered magic numbers.
   Header-derived counts cite the header and the interface.

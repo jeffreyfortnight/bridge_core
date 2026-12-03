@@ -338,3 +338,18 @@
 - [Risks] The section stays alive as long as the heap does; the page pool must not free it. UNKNOWN
   whether the runtime pins it. Tile mappings into such a heap remove the device (Darner) — do not
   experiment with tiling blindly.
+## 2026-12-03 — entry 025: description probes, and why in-process probing stops
+
+- [MEASURED] seven variants in one run against the 185 MiB section heap: original desc, layout
+  ROW_MAJOR→UNKNOWN, flags 0x4, flags 0x14 (ALLOW_CROSS_ADAPTER), 64 KiB at the measured offset,
+  `CreateReservedResource` — all `E_INVALIDARG`. Original desc at offset 0 — C++ exception in
+  `D3D12Core`.
+- [What it means] neither size, nor offset, nor layout, nor the unknown flag bit alone explains the
+  refusal. At offset 0 the runtime accepts the shape and fails deeper, by throwing.
+- [Done] probe code removed: a C++ exception unwinds through our Rust frame and corrupts the process.
+  Rule added to `AGENTS.md` §7 — no Direct3D probing from the proxy with argument sets that never
+  returned an HRESULT for that shape.
+- [MEASURED] gfx_x 60 tests green after removal; pack rebuilt.
+- [Next] measure the same call from outside the process (a small host-side harness or a debugger),
+  not from inside the proxy.
+- [Risks] any future slot-85 experiment can throw; the flag `RTC_DEV_SLOT85_IMPL` stays OFF.
