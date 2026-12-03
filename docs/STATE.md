@@ -76,10 +76,11 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
 
 ## Next
 
-1. ADR-0002 is ACCEPTED: NO_FIT (166.4 MiB into 64 KiB) is the cause of `E_INVALIDARG`. Slot `0x85`
-   is no longer treated as the bug; do not patch it again without a `heap desc size=…` counterexample.
-2. Instrument `IMG+0x2478440` (`RTC_HWBP_TRACE=1`): if `al=0` before slot 0x85 is reached, slot
-   0x85 is not the deciding call and the next work follows the trace, not a guess.
+1. ADR-0002 is ACCEPTED: NO_FIT is the cause of `E_INVALIDARG` for the heap we present today. Do not
+   patch slot `0x85` again without a `heap desc size=…` counterexample.
+2. ADR-0004 (from Darner): open the heap from the `SEC_COMMIT` section instead of the address. The
+   registry and `section_for_va` are implemented and tested; the blocker is the cross-DLL bridge
+   (`alloc_shim` exports the lookup, `gfx_x` resolves it by symbol, no hardcoded name).
 3. Measure the heap behind `va` with `ID3D12Heap::GetDesc` (`RTC_SLOT85_DIAG=1`); record the size
    before any further change.
 4. One diagnostic run with `RTC_PHYS_MAP_RUNS=1` (ADR-0003) and the same slot-85 flags: expect

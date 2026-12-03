@@ -291,3 +291,31 @@
   or decode the 96 bytes before the `int3` (the bytes are already in the trace).
 - [Risks] The minidumps are 26 MB each and land in `%LOCALAPPDATA%\rtc\tmp`; they are local only and
   were deleted after reading. Never commit them.
+## 2026-12-03 — entry 023: the rule "look where it is solved", and Darner
+
+- [Done] `AGENTS.md` §11: when stuck, search the reference sources first, take the idea and the
+  measured constraints (never the code), reproduce locally, record provenance in REFERENCES.
+  Requested by the owner so it stops being a per-session decision.
+- [Done] Darner (`git.gtahub.st/github/tyr0nsur--Darner`, revision `6ff7e83a…`, 542 files, ~484k
+  lines of Rust) unpacked to `.workbuddy-ai/tmp/darner` and read. It runs the same game and
+  documents the same stops by address (`docs/crash-addresses.md`: `+0x2237178` package mounts,
+  `+0x1ce6e13` data check, `+0x2215eca`/`+0x23cf683` watchdog).
+- [REPORTED, from `crates/darner-gpu/src/inplace.rs`] the Direct3D rules we were missing:
+  `OpenExistingHeapFromAddress` takes only the base of a whole `VirtualAlloc` allocation;
+  `OpenExistingHeapFromAddress1` (Device13) takes a committed part;
+  `OpenExistingHeapFromFileMapping` takes a `SEC_COMMIT` section and refuses `SEC_RESERVE`, and the
+  heap is the section, not a view; a buffer in such a heap needs `ALLOW_CROSS_ADAPTER`; tile
+  mappings into it remove the device.
+- [MEASURED locally] our page pool already creates `SEC_COMMIT` sections
+  (`CreateFileMappingW(INVALID_HANDLE_VALUE, …, PAGE_READWRITE)`), so the section path is open to us.
+- [Done] `phys_map`: mapping registry `(base, first page, count)`, pure `page_index_in`, and
+  `section_for_va` returning `(section, offset inside the section)`. Three new tests, 46 total.
+- [Done] ADR-0004 with the design and the honest blocker: the registry lives in the `alloc_shim`
+  proxy, slot `0x85` lives in `gfx_x` — different DLLs, so an export bridge is required before the
+  section heap can be used from there.
+- [What it means] The wall now has a sourced explanation and a concrete design instead of another
+  guess. The remaining work is a bridge plus one run, not research.
+- [Next] Implement the bridge (`rtc_xmem_section_for_va` export + symbol scan in `gfx_x`), then
+  `RTC_SLOT85_HEAP=section` and compare `heap desc size` with 64 KiB.
+- [Risks] Darner is REPORTED, not reproduced here; their rules may depend on a driver or a Windows
+  build we do not have. The first local run is the only thing that turns them into facts.

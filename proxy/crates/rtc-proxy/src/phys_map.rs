@@ -54,6 +54,54 @@ fn runs_enabled() -> bool {
     matches!(std::env::var(RUNS_ENV).ok().as_deref(), Some("1"))
 }
 
+/// Every live mapping as `(base VA, first page number, page count)`. Slot `0x85` needs it: the
+/// section behind a VA is the only honest heap source when the views are 64 KiB each
+/// (ADR-0004, knowledge taken from Darner).
+static MAPPINGS: std::sync::Mutex<Vec<(usize, usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+fn record_mapping(base: usize, first_page: usize, count: usize) {
+    if let Ok(mut g) = MAPPINGS.lock() {
+        g.push((base, first_page, count));
+    }
+}
+
+fn forget_mapping(base: usize) {
+    if let Ok(mut g) = MAPPINGS.lock() {
+        g.retain(|&(b, _, _)| b != base);
+    }
+}
+
+/// Pure: index of the page that contains `va` inside a mapping of `count` pages at `base`.
+/// `None` when the VA is outside the mapping or the arithmetic would overflow.
+pub fn page_index_in(base: usize, count: usize, va: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let end = base.checked_add(count.checked_mul(PAGE)?)?;
+    if va < base || va >= end {
+        return None;
+    }
+    Some((va - base) / PAGE)
+}
+
+/// `(section handle, offset inside the section)` for a VA that lies in one of our mappings.
+/// The offset is what a resource placed in a section-backed heap must use: the VA offset and the
+/// section offset differ by the first page's index in the section.
+///
+/// NOTE: this lives in the alloc_shim proxy. Slot `0x85` lives in the gfx_x proxy, which is a
+/// different DLL and cannot read these statics — see ADR-0004 for the bridge that has to exist
+/// before this function can be called from there.
+pub fn section_for_va(va: usize) -> Option<(usize, usize)> {
+    let g = MAPPINGS.lock().ok()?;
+    for &(base, first, count) in g.iter() {
+        let Some(i) = page_index_in(base, count, va) else { continue };
+        let (section, index) = page_pool::lookup(first.checked_add(i)?)?;
+        let offset = index.checked_mul(PAGE)? + (va - base) % PAGE;
+        return Some((section, offset));
+    }
+    None
+}
+
 /// Pure: group resolved `(section, page index)` pairs into maximal runs of the same section with
 /// consecutive indices. A run is what one `MapViewOfFileEx` can cover, because the destination VAs
 /// are consecutive by construction.
@@ -115,6 +163,7 @@ pub fn map_contiguous(base: *mut c_void, pages: &[usize]) -> Result<usize, u32> 
                 return Err(unsafe { GetLastError() });
             }
         }
+        record_mapping(base as usize, pages[0], pages.len());
         return Ok(pages.len());
     }
 
@@ -134,6 +183,7 @@ pub fn map_contiguous(base: *mut c_void, pages: &[usize]) -> Result<usize, u32> 
             return Err(unsafe { GetLastError() });
         }
     }
+    record_mapping(base as usize, pages[0], pages.len());
     Ok(pages.len())
 }
 
@@ -142,6 +192,7 @@ pub fn unmap(base: *mut c_void, pages: usize) -> Result<usize, u32> {
     if base.is_null() {
         return Err(ERROR_INVALID_PARAMETER);
     }
+    forget_mapping(base as usize);
     let n = pages.max(1);
     if runs_enabled() {
         // Views may cover several pages, so walk view boundaries instead of stepping by page.
@@ -225,5 +276,26 @@ mod tests {
         // 0x2746a2b0000. With ADR-0003 they must map as a single view.
         let pages: Vec<(usize, usize)> = (0..432).map(|i| (3usize, 100 + i)).collect();
         assert_eq!(group_runs(&pages), vec![(0, 3, 432)]);
+    }
+
+    #[test]
+    fn page_index_covers_the_whole_mapping() {
+        let base = 0x1000_0000;
+        assert_eq!(page_index_in(base, 4, base), Some(0));
+        assert_eq!(page_index_in(base, 4, base + PAGE), Some(1));
+        assert_eq!(page_index_in(base, 4, base + 4 * PAGE - 1), Some(3));
+    }
+
+    #[test]
+    fn page_index_rejects_what_is_outside() {
+        let base = 0x1000_0000;
+        assert_eq!(page_index_in(base, 4, base - 1), None);
+        assert_eq!(page_index_in(base, 4, base + 4 * PAGE), None);
+        assert_eq!(page_index_in(base, 0, base), None);
+    }
+
+    #[test]
+    fn page_index_refuses_to_overflow() {
+        assert_eq!(page_index_in(usize::MAX - PAGE, 4, usize::MAX - 1), None);
     }
 }

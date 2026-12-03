@@ -129,3 +129,21 @@ A change is done only when all of these hold:
 Chat with the user: Russian, `[Сделано] [Что это значит] [Дальше] [Риски]`, every fact labelled.
 Code, config keys, commit messages and UI strings are English. Rule docs are English.
 Do not translate identifiers.
+
+## 11. When stuck, look where it is already solved
+
+A wall another project has already passed is not a research problem. Before spending a session on a
+private contract, check `docs/REFERENCES.md` and the public projects listed there — in that order:
+
+1. Search the reference sources for the same API, the same failure, the same address class.
+2. Take the **idea and the measured constraints**, not the code. Rewrite under bridge_core names and
+   structure; never copy files, symbols or comments.
+3. Reproduce their claim locally before trusting it. Their measurement is REPORTED, ours becomes
+   MEASURED. If we cannot reproduce it, record the disagreement instead of adopting it.
+4. Write down in `docs/REFERENCES.md` what was taken, from which revision, and what was rejected
+   and why. A borrowed idea without a provenance line is a future mystery.
+5. If their solution is better than ours, replace ours — but keep the rollback: one commit, one
+   flag, default OFF until a local run proves it.
+
+This applies to walls, not to style: do not import their architecture, their naming, or their
+dependencies. We take answers to questions we already asked.
