@@ -1,0 +1,8 @@
+# P-0027 addendum: the desc the image passes to the serialiser (RTC_PROXY_FWD_DUMP=1)
+# Same run as 'run B': forward ON, full reproduction stack.
+
+CALL gfx_x D3D12SerializeVersionedRootSignature arg0_dump=02000000ffffffff0300000000000000a0f11fe1ab00000000000000ab000000000000000000000000000003ab000000f3ce861cbba60000a31af5c6f87f0000
+CALL gfx_x D3D12SerializeVersionedRootSignature a0=0xabe11feef0 a1=0xabe11feee8 a2=0x0 a3=0x7ff8c6f1dbe8 ret=0x80070057
+
+# Layer PFIRST for the same run (kind/fwd_hits/ret):
+PFIRST module=gfx_x symbol=D3D12SerializeVersionedRootSignature kind=forward fwd_hits=1 caller_rva=0x2479455 ret=0x80070057 a=0xabe11feef0,0xabe11feee8,0x0,0x7ff8c6f1dbe8

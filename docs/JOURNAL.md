@@ -642,3 +642,21 @@
   throw gone. Keep the forward OFF until that translation exists.
 - [Risks] The rejected field is UNKNOWN; the ABI grew by one counter (both copies must move together,
   the byte-identity test enforces it).
+
+## 2026-12-03 — entry 039: what the image serialises — a 0x18-byte desc, version 1.1 (P-0027)
+
+- [Done] Added `RTC_PROXY_FWD_DUMP=1` (default OFF): before a forward, dump the first 0x40 readable
+  bytes of `args[0]` into the module trace. It reads the caller's own memory only, so it does not
+  probe D3D with an unproven argument set (AGENTS.md §7). `push` became generic over the buffer size;
+  `runtime` keeps a local `readable_len` because `typed_common` is compiled for only two modules.
+- [MEASURED] The object the image passes in RCX starts with `02 00 00 00` = `2` =
+  `D3D_ROOT_SIGNATURE_VERSION_1_1` (GDKX doc enum). The caller allocated 0x18 bytes and passes
+  `(RCX=desc, RDX=ctx-global, R8=0)`. The PC `D3D12_VERSIONED_ROOT_SIGNATURE_DESC` is >= 0x30 bytes.
+  Evidence: `docs/evidence/P-0027/desc-dump.txt`.
+- [HYPOTHESIS] The console desc layout differs from the PC one (0x18 vs >=0x30 with `Version=2`),
+  which is why the raw forward earns `E_INVALIDARG`. Experiment: read `d3d12_xs.h` from the GDKX
+  archive, diff the struct, translate the image's form into the PC form (the P-0023 pattern).
+- [MEASURED] All 7 modules build; gfx_x 75/75, alloc_shim 55/55, rtc 6/6; `check` 0 missing.
+- [Next] Read `d3d12_xs.h` from GDKX, diff `D3D12_VERSIONED_ROOT_SIGNATURE_DESC`, implement the
+  translation behind the existing forward flag, re-run: expect the `S_OK` and no throw.
+- [Risks] The field map beyond the version word is UNKNOWN; only the leading 0x40 bytes were read.

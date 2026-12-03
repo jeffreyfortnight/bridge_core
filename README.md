@@ -89,6 +89,7 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_DIAG_CPP_THROW` | `1` logs MSVC C++ throws (`0xE06D7363`) with the stack and the thrown type name, DIAG only |
 | `RTC_PROXY_RET_<MODULE>_<SYMBOL>` | temporary return override without rebuild |
 | `RTC_PROXY_FWD_<MODULE>_<SYMBOL>` | `1` lets a declared `fwd=` slot actually forward (default OFF; e.g. `D3D12SerializeVersionedRootSignature`) |
+| `RTC_PROXY_FWD_DUMP` | `1` logs the first 0x40 bytes of `args[0]` before each forward (why a forward was rejected); DIAG only |
 
 ### Reaching the descriptor-heap path
 

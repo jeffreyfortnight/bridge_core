@@ -70,16 +70,16 @@ pub fn note(idx: usize, args: [u64; 4], ret: u64) {
     emit_trace(slot, args, ret);
 }
 
-fn push(buf: &mut [u8; 512], n: &mut usize, s: &[u8]) {
+fn push<const N: usize>(buf: &mut [u8; N], n: &mut usize, s: &[u8]) {
     for &b in s {
-        if *n < buf.len() - 1 {
+        if *n < N - 1 {
             buf[*n] = b;
             *n += 1;
         }
     }
 }
 
-fn push_hex(buf: &mut [u8; 512], n: &mut usize, v: u64) {
+fn push_hex<const N: usize>(buf: &mut [u8; N], n: &mut usize, v: u64) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut shift = 60;
     let mut started = false;
@@ -354,7 +354,106 @@ fn env_override(slot: &Slot) -> Option<(u32, u64)> {
 // opt-in forwarder: fwd=<dll>!<function>, at most 4 integer arguments are passed through
 // ---------------------------------------------------------------------------------------------
 
+/// Opt-in (`RTC_PROXY_FWD_DUMP=1`): before a forward, dump the first 0x40 readable bytes of `args[0]`
+/// into the module trace. This is the only safe way to learn *why* a forward is rejected (e.g. the PC
+/// runtime answers `E_INVALIDARG` for a console desc): read the caller's own data, never probe D3D
+/// with a new argument set (AGENTS.md §7). Guarded by `readable_len`, so a bad pointer dumps nothing.
+fn dump_arg0_enabled() -> bool {
+    forward_flag_accepts(std::env::var("RTC_PROXY_FWD_DUMP").ok().as_deref())
+}
+
+#[repr(C)]
+struct Mbi {
+    base: usize,
+    alloc_base: usize,
+    alloc_protect: u32,
+    _pad0: u32,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    ty: u32,
+    _pad1: u32,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn VirtualQuery(addr: *const c_void, out: *mut Mbi, len: usize) -> usize;
+}
+
+/// How many bytes from `addr` (at most `want`) are committed and readable right now. Local copy of
+/// the `typed_common` helper: `runtime` is compiled for every module, `typed_common` only for two.
+/// Diagnostic guard against faulting inside our own logger; it does not stand for a race.
+fn readable_len(addr: usize, want: usize) -> usize {
+    if addr == 0 || want == 0 {
+        return 0;
+    }
+    let mut got = 0usize;
+    let mut cur = addr;
+    while got < want {
+        let mut m: Mbi = unsafe { core::mem::zeroed() };
+        let r = unsafe { VirtualQuery(cur as *const c_void, &mut m, core::mem::size_of::<Mbi>()) };
+        if r == 0 {
+            break;
+        }
+        let readable = m.state == 0x1000 && (m.protect & 0x101) == 0 && (m.protect & 0xEE) != 0;
+        if !readable {
+            break;
+        }
+        let end = m.base.saturating_add(m.region_size);
+        if end <= cur {
+            break;
+        }
+        let take = (want - got).min(end - cur);
+        got += take;
+        cur = cur.saturating_add(take);
+    }
+    got
+}
+
+fn emit_arg0_dump(slot: &Slot, args: [u64; 4]) {
+    let p = args[0] as usize;
+    let n = readable_len(p, 0x40);
+    if n == 0 {
+        emit_trace_line(slot, b" arg0_dump=<unreadable>");
+        return;
+    }
+    // Build " arg0_dump=" + hex in a fixed stack buffer; no heap on this path.
+    let mut tail = [0u8; 160];
+    let mut m = 0usize;
+    push(&mut tail, &mut m, b" arg0_dump=");
+    let bytes = unsafe { core::slice::from_raw_parts(p as *const u8, n) };
+    for &b in bytes {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        push(&mut tail, &mut m, &[HEX[(b >> 4) as usize]]);
+        push(&mut tail, &mut m, &[HEX[(b & 0xF) as usize]]);
+    }
+    emit_trace_line(slot, &tail[..m]);
+}
+
+/// Append one pre-formatted fragment as its own trace line (module + symbol + fragment).
+fn emit_trace_line(slot: &Slot, tail: &[u8]) {
+    let h = trace_handle();
+    if h.is_null() {
+        return;
+    }
+    let mut buf = [0u8; 512];
+    let mut n = 0usize;
+    push(&mut buf, &mut n, b"CALL ");
+    push(&mut buf, &mut n, MODULE.as_bytes());
+    push(&mut buf, &mut n, b" ");
+    push(&mut buf, &mut n, unsafe { cstr(slot.name) });
+    push(&mut buf, &mut n, tail);
+    push(&mut buf, &mut n, b"\n");
+    let mut wrote = 0u32;
+    unsafe {
+        WriteFile(h, buf.as_ptr() as *const c_void, n as u32, &mut wrote, std::ptr::null_mut());
+    }
+}
+
 fn forward(slot: &Slot, args: [u64; 4]) -> Option<u64> {
+    if dump_arg0_enabled() {
+        emit_arg0_dump(slot, args);
+    }
     let mut p = slot.fwd_fn.load(Relaxed);
     if p == usize::MAX {
         return None; // resolution failed once, do not retry on every call

@@ -58,6 +58,31 @@ Decode the desc the image passes (its version word and sub-desc fields) and tran
 shape the runtime accepts, exactly as P-0023 does for allocation info — then re-run and check the
 return is `S_OK` and the throw disappears. Keep the forward flag OFF until that translation exists.
 
+## Addendum — what the image passes (`RTC_PROXY_FWD_DUMP=1`, MEASURED)
+
+`forward-vs-stub.txt` name: `desc-dump.txt`. New opt-in flag `RTC_PROXY_FWD_DUMP=1` dumps the first
+0x40 readable bytes of `args[0]` before a forward (reading the caller's own memory only, never probing
+D3D — AGENTS.md §7):
+
+    CALL gfx_x D3D12SerializeVersionedRootSignature arg0_dump=02000000ffffffff0300000000000000a0...
+    CALL gfx_x D3D12SerializeVersionedRootSignature a0=0x…eef0 a1=0x…eee8 a2=0x0 a3=0x… ret=0x80070057
+
+MEASURED facts from the dump:
+
+- The first `u32` of the object passed in `RCX` is `2` = `D3D_ROOT_SIGNATURE_VERSION_1_1`
+  (GDKX doc enum: 1 = 1_0, 2 = 1_1). So the image serialises a **version 1.1** root signature.
+- The caller allocated a **0x18-byte** object (`mov ecx,0x18; call IMG+0x4f97130`) and passes its
+  pointer in `RCX`, the context global in `RDX`, `0` in `R8`. The PC
+  `D3D12_VERSIONED_ROOT_SIGNATURE_DESC` is at least 0x30 bytes (Version + union of Desc_1_0/Desc_1_1).
+
+HYPOTHESIS: the console build's `D3D12_VERSIONED_ROOT_SIGNATURE_DESC` is laid out differently from
+the PC one (a 0x18-byte object with `Version=2` where the PC runtime expects ≥0x30), and that is why
+a raw forward returns `E_INVALIDARG`. The experiment that settles it: read `d3d12_xs.h` from the GDKX
+archive and diff the struct, then translate the image's form into the PC form (the P-0023 pattern).
+
+UNKNOWN: the exact field map beyond the leading version word; the dump is redacted to hex and the
+sub-pointers are not followed (following them would be a separate, deliberate read).
+
 ## Rollback
 
 Unset the forward flag (default OFF), or revert the commit. The `fwd_hits` field is a log-only
