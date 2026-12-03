@@ -1,35 +1,30 @@
 # HANDOFF — bridge_core
 
-Updated: 2026-12-03 13:55. Budget: 40 lines. Pointer only; facts live in STATE.
+Updated: 2026-12-03 15:05. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Read in this order
 
 1. `AGENTS.md` — operating contract, truth labels, permission gates.
 2. `docs/STATE.md` — phase, wall, reproduction stack, next action, risks.
-3. `docs/JOURNAL.md` — append-only history (entry 036 is this session).
+3. `docs/JOURNAL.md` — append-only history (entry 040 is this session).
 4. `private/target-map.json` — LOCAL ONLY, git-ignored, never pasted anywhere.
 
 ## Last three decisions
 
-1. ADR-0005 ACCEPTED: section pages follow the reservation, opt-in via `RTC_PHYS_MAP_ALIGN`; the flag
-   stays OFF until E1k closes. The owner delegated engineering decisions on 2026-12-03.
-2. Descriptor-heap console ABI is translated behind `RTC_DESC_HEAP_ABI` (slot 14 wrapper, handle
-   getters return in RAX). Default path unchanged (P-0022).
-3. The 2 MiB span assert is skipped behind `RTC_SPAN_SKIP_ASSERT` (P-0025): the span is two inline
-   constants (64/82 MiB), the addend is 0, the `int3` gates nothing, and the skip lands on exactly
-   the instruction the passing branch would execute.
+1. The root-signature desc is PC-layout; the typed wrapper drops the console flag bits (`& 0xff000000`)
+   and forwards to System32 `d3d12.dll` behind `RTC_PROXY_FWD_GFX_X_…=1` (default OFF). MEASURED
+   `S_OK` with a real blob (P-0028).
+2. The reference layers to read before inventing anything: Darner/VIctory, local copy at
+   `.workbuddy-ai/tmp/darner/darner` (mirror `git.gtahub.st/github/tyr0nsur--Darner`). Their
+   `root.rs` gave the flag-mask answer; `pipeline.rs::create_compute_x` is the next read.
+3. Descriptor-heap console ABI stays behind `RTC_DESC_HEAP_ABI` (P-0022); default path unchanged.
+
 ## Open questions
 
-- Exception's C++ type: UNKNOWN. `ThrowInfo.pCatchableTypeArray` decodes (`+0xd2528`, `n=1`), but the
-  `TypeDescriptor` at `pType+0x10` is not a `.?A` string in this build, so only the neighbour cluster
-  is visible. Module and payload (`0x80004001`) are MEASURED.
-- `D3D12SerializeVersionedRootSignature` is a declared opt-in forward
-  (`RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1`, default OFF). MEASURED (P-0027): the
-  forward reaches `d3d12.dll` but the PC runtime answers `E_INVALIDARG`, and the throw remains (now
-  carrying `0x80070057`). A raw forward is not the fix; the next step is to translate the console
-  desc, as P-0023 does for slot 0xc8.
-- Does anything downstream assume the console descriptor layout (base equality) rather than plain
-  pointer arithmetic? The skip would hide it until it faults.
+- Device slot `0x1f0` (`CreateComputePipelineStateX`, REPORTED) answers `E_NOTIMPL` and `bvh_x` throws;
+  whether the console compute-PSO description has a PC-mappable form is UNKNOWN. Next patch.
+- The exception's C++ type is UNKNOWN (`pType+0x10` is not a `.?A` string in this build).
+- Do the nested root-signature arrays carry console-only bits too? Only the outer 0x40 bytes were read.
 
 ## Do not forget
 
@@ -39,7 +34,7 @@ Updated: 2026-12-03 13:55. Budget: 40 lines. Pointer only; facts live in STATE.
 - All new controls are environment flags, default OFF, listed in the README table.
 - Reach this path only with the full stack in STATE "Reproduction"; a missing `RTC_GFX_DEVICE=real`
   looks like a brand-new wall at `IMG+0x1e1cfe9`.
-- `python tools/dmp_exc.py` / `python tools/pe_rva.py` before guessing: WER misses runs, the crash
-  log has no fault address, hand-decoding by eye already misled us once.
-- Device slot 0xc8 must stay *computed* (`RTC_SLOT25_ARGS`), never forwarded: both orders fault
-  inside `D3D12Core`.
+- Rebuilding the proxy library is not enough: run
+  `cargo run -p rtc-proxy-build -- build --out ../proxy-out`, or a stale pack silently runs old code.
+- `python tools/dmp_exc.py` / `python tools/pe_rva.py` / `tools/redact.py` before guessing.
+- Device slot 0xc8 must stay *computed* (`RTC_SLOT25_ARGS`), never forwarded.

@@ -660,3 +660,31 @@
 - [Next] Read `d3d12_xs.h` from GDKX, diff `D3D12_VERSIONED_ROOT_SIGNATURE_DESC`, implement the
   translation behind the existing forward flag, re-run: expect the `S_OK` and no throw.
 - [Risks] The field map beyond the version word is UNKNOWN; only the leading 0x40 bytes were read.
+
+## 2026-12-03 — entry 040: the desc is PC-layout; drop console flag bits, get S_OK (P-0028)
+
+- [Done] Read the Darner/VIctory reference layers (user pointed at the mirror; a local copy is at
+  `.workbuddy-ai/tmp/darner/darner`). Their `crates/*/src/root.rs` documents the answer directly: the
+  console root-signature description "is laid out as on PC", and the only translation is to drop the
+  console-only flag bits (mask `0xff000000`) in a copy forwarded to System32 `d3d12.dll`.
+- [MEASURED] Our desc matches that: `Version=2`, `NumParameters=3`, `NumStaticSamplers=0`,
+  `pStaticSamplers=NULL`, and `Flags=0x0300_0000` — entirely inside the console mask.
+- [MEASURED] System32 `d3d12.dll` exports `D3D12SerializeVersionedRootSignature` (read its PE export
+  table).
+- [Done] New typed wrapper `typed_root_sig.rs`: copies the desc, clears the console flag bits, and
+  forwards to System32 `d3d12.dll` behind the shared gate
+  `RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1` (default OFF; OFF = E_NOTIMPL, out-params
+  untouched, byte-identical to the old stub). Layout asserted at compile time; 3 new unit tests.
+- [MEASURED A/B] OFF: `hr=0x80004001`, image never reaches `CreateRootSignature`. ON: `hr=0x00000000`
+  (**S_OK**) with a real blob, `flags 0x3000000->0x0`, and the image **advances** to device slot 0x10
+  `CreateRootSignature`. Evidence: `docs/evidence/P-0028/translation-ab.txt`.
+- [MEASURED] New wall: device slot `off=0x1f0` answers `E_NOTIMPL`; the `bvh_x` throw follows with that
+  payload. REPORTED (Darner/VIctory device table): `0x1f0` = `CreateComputePipelineStateX`,
+  `(this, desc, extension count, extensions, iid, out)`.
+- [Note] The throw tracks the *last failing call's* HRESULT, not specifically the serialiser: its
+  payload stayed `E_NOTIMPL` while the serialiser now returns `S_OK`.
+- [Tests] gfx_x 78/78, alloc_shim 55/55, rtc 6/6; all 7 modules build; `check` 0 missing.
+- [Next] Implement a console compute-PSO translation for slot 0x1f0 (read Darner
+  `crates/darner-gpu/src/pipeline.rs`, `create_compute_x`), behind its own opt-in flag.
+- [Risks] The nested desc arrays were not read past the outer 0x40 bytes; unknown whether the console
+  compute-PSO desc has a PC-mappable form.

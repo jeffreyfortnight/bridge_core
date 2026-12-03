@@ -327,6 +327,21 @@ fn fwd_enabled(slot: &Slot) -> bool {
     forward_flag_accepts(slot_env(b"RTC_PROXY_FWD_", slot).as_deref())
 }
 
+/// Is forwarding enabled for the export named `symbol` in this module? The same
+/// `RTC_PROXY_FWD_<MODULE>_<SYMBOL>` key as the argument-agnostic forwarder, so a typed wrapper and a
+/// declared `fwd=` slot share one convention. Default OFF.
+pub fn forward_enabled_for(symbol: &str) -> bool {
+    let mut name = String::from("RTC_PROXY_FWD_");
+    for b in MODULE.bytes() {
+        name.push(sanitize(b) as char);
+    }
+    name.push('_');
+    for b in symbol.bytes() {
+        name.push(sanitize(b) as char);
+    }
+    forward_flag_accepts(std::env::var(&name).ok().as_deref())
+}
+
 /// env RTC_PROXY_RET_<MODULE>_<SYMBOL> = arg0 | zero | true | 0x<hex> | <decimal> | -<decimal>
 /// Lets the operator try alternative return values WITHOUT rebuilding (the answer to UNKNOWN stubs).
 fn env_override(slot: &Slot) -> Option<(u32, u64)> {
@@ -489,6 +504,33 @@ fn resolve_fwd(slot: &Slot) -> usize {
             return 0;
         }
         GetProcAddress(h, fname.as_ptr()) as usize
+    }
+}
+
+/// Resolve `dll!export` from System32 only, returning the address or `None`. Shared by the generic
+/// forwarder and typed wrappers so there is one spelling of the System32-only rule.
+pub fn resolve_system32_export(dll: &str, export: &[u8]) -> Option<usize> {
+    if dll.is_empty() || dll.len() > 100 || export.is_empty() || export.len() > 120 {
+        return None;
+    }
+    let mut wide = [0u16; 128];
+    for (i, b) in dll.bytes().enumerate() {
+        wide[i] = b as u16;
+    }
+    let mut fname = [0u8; 128];
+    fname[..export.len()].copy_from_slice(export);
+    unsafe {
+        // System32 only: never resolve a host export through the proxy directory on PATH.
+        let h = LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if h.is_null() {
+            return None;
+        }
+        let p = GetProcAddress(h, fname.as_ptr()) as usize;
+        if p == 0 {
+            None
+        } else {
+            Some(p)
+        }
     }
 }
 

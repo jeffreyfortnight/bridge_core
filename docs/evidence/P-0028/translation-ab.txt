@@ -1,0 +1,17 @@
+# P-0028 raw extracts: masked-console-flags translation of the root-signature desc
+# Both runs: full STATE reproduction stack + RTC_DIAG_CPP_THROW=1.
+# run A (23360) = forward flag UNSET (default); run B (19484) = RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1
+
+## run A — default (flag OFF): typed wrapper answers E_NOTIMPL
+CALL typed D3D12SerializeVersionedRootSignature a0=0x58877fefa0 | version=0x2 num_params=3 params=0x58877ff250 num_samplers=0 samplers=0x0 flags=0x3000000->0x0 dropped=0x3000000 | forward=OFF grade=UNKNOWN hr=0x80004001 reason="RTC_ROOT_SIG_FWD is off; masked forward not taken, out-params untouched" | caller=PROXY+0x2d430 <- PROXY+0x330d1 <- MOD@0x7ff8c6ee0000+0xc335 <- MOD@0x7ff8c6ee0000+0x203b7
+run A: reached CreateRootSignature(slot 0x10)? 0
+run A: throw payload first word = CPPTHROW object_bytes=01400080fc010000000000000000000002000000ffffffff0300000000000000
+
+## run B — flag ON: masked flags, host d3d12.dll answers S_OK, image advances
+CALL typed D3D12SerializeVersionedRootSignature a0=0x666adff100 | version=0x2 num_params=3 params=0x666adff3b0 num_samplers=0 samplers=0x0 flags=0x3000000->0x0 dropped=0x3000000 | forward=ON grade=MEASURED hr=0x00000000 blob_out=0x1decef94d50 err_out=0x0 reason="console flag bits dropped in a copy, then System32 d3d12.dll; nested structures passed through unchanged (UNKNOWN)" | caller=PROXY+0x2d430 <- PROXY+0x33195 <- MOD@0x7ff8c6ee0000+0xc335 <- MOD@0x7ff8c6ee0000+0x203b7
+DEV slot=0x10 off=0x80 CreateRootSignature (#37) rcx=0x1de40ae16d0 rdx=0x1 r8=0x1dec753ec20 r9=0x8c | rcx_is_wrapper=true
+DEV slot=0x3e off=0x1f0 (#2) rcx=0x1de40ae16d0 rdx=0x666adff108 r8=0x0 r9=0x0 stk0=0x7ff8c6faaad8 stk1=0x1de3bc2deb0 stk2=0xffffffff00000002 stk3=0x1decefa64b0 ret=0x7ff8c6eec4e4 ring=FirstSeen -> E_NOTIMPL (honest failure)
+run B: throw payload first word = CPPTHROW object_bytes=01400080ffffffffb064facede010000b096fac6f87f00001014000000000000
+
+## slot 0x1f0 identity (reference layers, REPORTED)
+Darner/VIctory device table: (0x1f0, pipeline::create_compute_x, "CreateComputePipelineStateX")
