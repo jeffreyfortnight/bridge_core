@@ -66,8 +66,9 @@ The first two rows are the console ABI: the image reads the heap handle from `RA
 
 ## Next
 
-1. Decode `IMG+0xcc2834` (int3, `rax=0`, `rbp=0x80`): re-read the bytes with the right section
-   offsets first — the current decode does not line up, so the instruction is UNKNOWN.
+1. Decode `IMG+0xcc2834` (int3, `rax=0`, `rbp=0x80`): the byte is `cc` followed by `xor esi,esi;
+   jmp` — an MSVC `__debugbreak`, reached **indirectly** (no `jcc`/`jmp` within 768 bytes targets
+   it). Find the caller from the dump stack, then name the condition.
 2. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
 3. Keep every flag OFF in normal runs; the recipe above is diagnostic. Flipping any flag to default
    needs its own A/B evidence.

@@ -20,8 +20,8 @@ Updated: 2026-12-03 11:40. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Open questions
 
-- `IMG+0xcc2834` (int3, `rax=0`, `rbp=0x80`) is the current stop and is UNKNOWN. Re-read its bytes
-  with the right section offsets before decoding: the current decode does not line up.
+- `IMG+0xcc2834` (int3, `rax=0`, `rbp=0x80`) is the current stop: an MSVC `__debugbreak`, reached
+  indirectly. Name the caller from the dump stack before touching it.
 - Does anything downstream assume the console descriptor layout (base equality) rather than plain
   pointer arithmetic? The skip would hide it until it faults.
 

@@ -35,9 +35,10 @@ Passing the console descriptions to the PC runtime is the wrong move, not a wron
 
 ## Not established
 
-- What `IMG+0xcc2834` checks. The bytes around it end in `cc 31 f6 eb ea` after a `ret`, which is
-  padding unless something jumps into it; the address of the executed `int3` and the decoded
-  instruction do not line up yet. Treat the exact instruction as UNKNOWN until re-read with the
-  right offsets.
+- What `IMG+0xcc2834` checks. With the right section offsets (`.text` va `0x1000`, raw `0x400`) the
+  byte at the fault address is `cc`, followed by `31 f6` (`xor esi,esi`) and `eb ea` (`jmp`) — the
+  MSVC `__debugbreak` shape, i.e. an intentional break, not padding. No direct branch within 768
+  bytes targets it and no `jcc`/`jmp` reaches it, so the caller arrives indirectly: UNKNOWN until
+  the caller is found.
 - Whether the computed sizes are the console's real ones. They are a model; the image accepts them,
   which is not the same as being right.
