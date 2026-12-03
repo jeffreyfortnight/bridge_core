@@ -62,3 +62,4 @@ desktop.ini
 # ---- workspace-local tooling noise ----
 .workbuddy-ai/
 tmp/
+.public/

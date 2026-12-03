@@ -1,10 +1,10 @@
 # ADR-0001 — repository license
 
-Status: PROPOSED, awaiting the owner's decision. Date: 2026-12-03.
+Status: ACCEPTED — MIT. Date: 2026-12-03.
 
 ## Context
 
-The repository is public but has no `LICENSE`. Without one, no rights are granted: outside
+The repository is public but had no `LICENSE`. Without one, no rights are granted: outside
 contributions are legally undefined and nobody may reuse the code. The repository contains an
 original compatibility layer; it does not contain the target image, its assets, or third-party code.
 
@@ -37,4 +37,13 @@ layer is lawful in the owner's jurisdiction. That question is outside this repos
 
 ## Decision
 
-UNSET. The owner decides; the agent must not pick a license on its own.
+ACCEPTED: MIT, `LICENSE` at the repository root, copyright line "bridge_core contributors".
+
+Reason in plain terms: MIT is the shortest permissive license, it lets anyone read, build and reuse
+the code, and it costs nothing here because the repository has no dependencies and no patentable
+surface we care to defend. Apache-2.0 would add a patent grant we do not need yet; a proprietary
+license would block the external review workflow the owner wants. Reverting is one file: delete
+`LICENSE` and this ADR becomes PROPOSED again.
+
+The owner asked for the recommended option rather than choosing a license himself; the choice is
+recorded here so it is not re-litigated every session.

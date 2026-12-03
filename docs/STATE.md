@@ -35,7 +35,8 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
 - File trace works: `FILE <api> path=… ret=… gle=…` lines in the layer log.
 - Placeholder reserve/split/replace via `VirtualAlloc2`; physical pages via `MapViewOfFileEx`;
   all map/unmap calls returned `1` with `gle=0`.
-- Unit tests: `proxy/` compiles and tests green per module; `rtc/` has no tests yet (known gap).
+- Unit tests (MEASURED 2026-12-03): `gfx_x` 60/60, `alloc_shim` 37/37, `rtc_layer` 4/4, 0 failed.
+  `rtc_launcher` still has none.
 
 ## Closed walls
 
@@ -50,16 +51,18 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
 
 ## Next
 
-1. Decide whether `NO_FIT` (166.4 MiB into 64 KiB) is accepted as the cause of `E_INVALIDARG`
-   (user decision, see `docs/adr/ADR-0002-slot85-no-fit.md`). If accepted, stop patching slot 0x85
-   and trace the producer of the guarded boolean instead.
+1. ADR-0002 is ACCEPTED: NO_FIT (166.4 MiB into 64 KiB) is the cause of `E_INVALIDARG`. Slot `0x85`
+   is no longer treated as the bug; do not patch it again without a `heap desc size=…` counterexample.
 2. Instrument `IMG+0x2478440` (`RTC_HWBP_TRACE=1`): if `al=0` before slot 0x85 is reached, slot
    0x85 is not the deciding call and the next work follows the trace, not a guess.
-3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
+3. Measure the heap behind `va` with `ID3D12Heap::GetDesc` (`RTC_SLOT85_DIAG=1`); record the size
+   before any further change.
+4. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
    Routine builds, unit tests and diagnostic launches are pre-authorized.
 
 ## Decisions
 
+- License: MIT (`LICENSE`, ADR-0001). Owner asked for the recommended option.
 - Local repository is the source of truth; the public mirror is generated, never hand-edited.
 - External AI receives aliases only; the real mapping stays git-ignored.
 - Rust first, rebuild from pinned source, no foreign prebuilt binaries.

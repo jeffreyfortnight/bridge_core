@@ -1,6 +1,6 @@
 # ADR-0002 — accept NO_FIT as the cause of `E_INVALIDARG` on slot 0x85
 
-Status: PROPOSED, awaiting the owner's decision. Date: 2026-12-03.
+Status: ACCEPTED (owner, 2026-12-03). Date: 2026-12-03.
 
 ## Context
 
@@ -37,4 +37,9 @@ Arithmetic: `0x0AE00000 = 174,483,456` bytes = 2662.4 × 64 KiB.
 
 ## Decision
 
-UNSET. Requires the owner's explicit answer; the agent must not declare it settled.
+ACCEPTED by the owner on 2026-12-03: option 1. Slot `0x85` is no longer treated as the bug. The
+next step is the heap measurement and the trace of the guarded boolean's producer, not another
+translation patch.
+
+This does not close the slot: if a future log line shows `heap desc size >= 174483456`, the decision
+is revisited with that number as the counterexample.
