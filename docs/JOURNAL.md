@@ -192,3 +192,33 @@
 
 
 
+## 2026-12-03 — entry 019: repository hygiene P0/P1
+
+- [Done] `.gitignore` replaced: `docs/evidence/**` and `docs/inbox/**` text logs are committable,
+  archives/screenshots/dumps are not. `.gitattributes` added (LF for text, binary for images).
+- [Done] `tools/redact.py`: substitutes every string declared local in the git-ignored private map
+  and refuses to write an artifact where one survives. `docs/evidence/P-0019/` holds the redacted
+  trace of run 21252.
+- [Done] 12 `source.zip` archives and 2 screenshots untracked from `docs/inbox` (kept on disk).
+- [Done] Hardcoded `C:/Users/<name>/AppData/Local/rtc/logs` removed from `runtime.rs`: the trace
+  directory now comes from `RTC_PROXY_TRACE_DIR`, default `%LOCALAPPDATA%\rtc\logs`, and a failure
+  disables the trace instead of killing the process.
+- [Done] `AGENTS.md` and `README.md` rewritten; STATE/HANDOFF/ROADMAP reduced to their budgets;
+  `docs/REPOSITORY_REVIEW.md` merged into `docs/REFERENCES.md` and deleted; ADR-0001 (license) and
+  ADR-0002 (slot-85 NO_FIT) added as PROPOSED.
+- [Done] `rtc/config/layer.example.toml` now carries every key the parser reads, with four tests
+  that assert the example reaches the identity check and patches at least one slot.
+- [Done] `default ret=zero` -> `hr_notimpl` in apu_x, audio_x, chad_x, gfx_extra, gfx_x, with the
+  trade-off and the runtime override documented in each file.
+- [MEASURED] `cargo run --release -p rtc-proxy-build -- build --out ../proxy-out` -> done (7 modules).
+- [MEASURED] `cargo run --release -p rtc-proxy-build -- check --exe <target.exe>` -> check: OK,
+  0 missing imports in all 7 modules.
+- [MEASURED] `cd rtc && cargo build --release --locked --tests` -> Finished.
+- [MEASURED] `RTC_PROXY_MODULE=gfx_x cargo build -p rtc-proxy --release --locked --tests` -> Finished.
+- [MEASURED] `git grep -n 'ItcyP'` -> no match in tracked files.
+- [What it means] A MEASURED claim can now be backed by a committed log, and a fresh clone no longer
+  leaks a user profile or a fake S_OK default.
+- [Next] Run the test binaries (blocked by the local sandbox policy, needs one approval), then
+  decide ADR-0001 and ADR-0002, then P3 (slot-85 module) or the boolean trace.
+- [Risks] Local `main` and `origin/main` are two different trees (`0a1f176` vs `81f46dc`); publishing
+  from the local tree would push real names and paths. The publication model must be decided.

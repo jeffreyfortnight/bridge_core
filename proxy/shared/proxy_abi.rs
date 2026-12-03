@@ -1,8 +1,13 @@
 //! ABI v1 between the proxy DLLs and rtc_layer.dll.
 //!
 //! This file is included (via #[path]) by BOTH sides and must stay byte-identical:
-//!   proxy:  crates/rtc-proxy/src/lib.rs        -> ../../../shared/proxy_abi.rs
-//!   layer:  crates/rtc-layer/src/proxy_bridge.rs -> ../../shared/proxy_abi.rs (copy this file there)
+//!   proxy:  crates/rtc-proxy/src/lib.rs          -> ../../../shared/proxy_abi.rs
+//!   layer:  crates/rtc-layer/src/proxy_bridge.rs -> ../../shared/proxy_abi.rs
+//!
+//! The two copies exist because `proxy/` and `rtc/` are deliberately independent workspaces that
+//! must build offline on their own; a shared crate would couple them. Equality is not a promise,
+//! it is a test: `abi_copies_are_byte_identical` in crates/rtc-proxy/src/runtime.rs fails on any
+//! divergence, so the copies cannot drift silently.
 //!
 //! Model: PULL. A proxy never calls into the layer on the hot path. It only bumps atomics in
 //! static memory. The layer's writer thread reads them through `rtc_proxy_info()`.

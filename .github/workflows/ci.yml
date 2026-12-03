@@ -1,0 +1,69 @@
+name: ci
+
+# Offline workspaces, so CI only has to prove that a clean checkout builds, tests and stays clean.
+# Not verified on a runner from this machine: treat the first green run as the evidence.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.98.0"
+
+      - name: rtc — build
+        working-directory: rtc
+        run: cargo build --release --locked
+
+      - name: rtc — test
+        working-directory: rtc
+        run: cargo test --release --locked
+
+      - name: proxy — test alloc_shim
+        working-directory: proxy
+        env:
+          RTC_PROXY_MODULE: alloc_shim
+        run: cargo test -p rtc-proxy --release --locked
+
+      - name: proxy — test gfx_x
+        working-directory: proxy
+        env:
+          RTC_PROXY_MODULE: gfx_x
+        run: cargo test -p rtc-proxy --release --locked
+
+      - name: proxy — build the pack
+        working-directory: proxy
+        run: cargo run --release --locked -p rtc-proxy-build -- build --out ../proxy-out
+
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: No host user paths in docs or config
+        run: |
+          # Rust test fixtures are excluded on purpose: they need a path literal to test path
+          # handling, and they use a generic C:\Users\x, not a real profile.
+          # AGENTS.md and this workflow are excluded because they quote the rule itself.
+          if git grep -nE '[A-Za-z]:\\Users\\|/home/|/Users/' -- '*.md' '*.toml' '*.txt' '*.json' '*.yml' ':!AGENTS.md' ':!.github/**'; then
+            echo "::error::host user path found"
+            exit 1
+          fi
+
+      - name: No archives, screenshots or binaries tracked
+        run: |
+          if git ls-files | grep -iE '\.(zip|png|jpg|jpeg|dll|exe|pdb|dmp|etl|bin)$'; then
+            echo "::error::binary artifact tracked"
+            exit 1
+          fi
+
+      - name: ABI copies are identical
+        run: diff -q proxy/shared/proxy_abi.rs rtc/crates/shared/proxy_abi.rs

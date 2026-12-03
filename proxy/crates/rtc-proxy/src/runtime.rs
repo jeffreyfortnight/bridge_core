@@ -481,6 +481,17 @@ fn poke_layer() {
 mod tests {
     use super::*;
 
+    /// The ABI is duplicated by design (two independent offline workspaces). This test is the
+    /// contract: the copies may not drift. Line endings are normalised because git may check out
+    /// either form on Windows.
+    #[test]
+    fn abi_copies_are_byte_identical() {
+        let proxy = include_str!("../../../shared/proxy_abi.rs").replace("\r\n", "\n");
+        let layer =
+            include_str!("../../../../rtc/crates/shared/proxy_abi.rs").replace("\r\n", "\n");
+        assert_eq!(proxy, layer, "proxy/shared/proxy_abi.rs and rtc/crates/shared/proxy_abi.rs diverged");
+    }
+
     #[test]
     fn override_directory_wins_and_trailing_separators_are_trimmed() {
         assert_eq!(
