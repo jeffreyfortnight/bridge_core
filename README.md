@@ -76,16 +76,35 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_PHYS_MAP_ALIGN` | `reservation`: lay each section out 1:1 with the VA reservation (ADR-0005), default allocation order |
 | `RTC_LAYER_UEF` | `0` disables the layer's exception report (`EXC`/`VEH` lines) |
 | `RTC_DEV_EXPERIMENT_S_OK_85` | DIAG probe, never a fix |
+| `RTC_GFX_DEVICE` | `real` forwards the device wrapper to the PC device; without it the device create is `E_NOTIMPL` |
+| `RTC_GFX_VM` | `fail` (default) / `precedent` / `alloc_range` answer to `D3D12ConfigureVirtualMemoryX` |
+| `RTC_CRED_FACTORY` | `object` serves `DStorageGetFactory` from a logging object; default `off` |
+| `RTC_SLOT85_HEAP` | `section` opens the heap from the mapped section instead of the VA region |
+| `RTC_DESC_HEAP_ABI` | translate the descriptor-heap console ABI: slot 14 wrapper, heap handle getters return in RAX, slot 25 argument order |
+| `RTC_DESC_HEAP_SKIP_ASSERT` | skip the console-only handle-base assert at `IMG+0x1cf336c`; logged on every hit |
 | `RTC_PROXY_RET_<MODULE>_<SYMBOL>` | temporary return override without rebuild |
+
+### Reaching the descriptor-heap path
+
+The phase below needs more than one flag; this is the measured combination (see
+`docs/evidence/P-0022/README.md`):
+
+    RTC_FRAMEPACE_X=1 RTC_GFX_DEVICE=real RTC_GFX_VM=precedent RTC_CRED_FACTORY=object \
+    RTC_DEV_SLOT85_IMPL=1 RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation \
+    [RTC_DESC_HEAP_ABI=1] [RTC_DESC_HEAP_SKIP_ASSERT=1]
+
+Drop `RTC_GFX_DEVICE=real` and the image stops at `IMG+0x1e1cfe9` with `E_NOTIMPL` in `RAX`.
 
 ## Status
 
-REPORTED from `docs/STATE.md`: offline builds are green; the proxy pack loads and the layer runs in
-observe mode. The image stops before its first tick at an `int3` guarded by a boolean, reached from
-`IMG+0x19f4f58`. Device slot `0x85` is translated honestly; the PC runtime names its refusals
-(MEASURED with the debug layer): the console-only flag bit `0x20000` is dropped and
-`ALLOW_CROSS_ADAPTER` follows the heap. The remaining refusal is the heap model: the code places a
-174 MiB buffer at the section page offset (158 MiB) of a 185 MiB heap. All new controls stay off by
+REPORTED from `docs/STATE.md`: offline builds are green, the proxy pack loads, the layer runs in
+observe mode, and the image reaches the descriptor-heap path with the opt-in flag stack below.
+
+MEASURED 2026-12-03: the 174 MiB buffer of device slot `0x85` is created (`hr=0`) once the section
+follows the reservation (`RTC_PHYS_MAP_ALIGN=reservation`, ADR-0005), and the next wall is the
+descriptor-heap console ABI — the image reads the heap handle from `RAX`, the PC runtime writes it
+through a hidden pointer in `RDX`. `RTC_DESC_HEAP_ABI` translates that shape; the stop after it is
+`D3D12Core+0x87fa2`, still `UNKNOWN`. No frame has been produced yet. Every new control is off by
 default.
 
 ## Non-goals

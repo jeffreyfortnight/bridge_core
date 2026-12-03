@@ -425,3 +425,42 @@
 - [Risks] identity is per first mapping; a page mapped into a second reservation cannot be 1:1 with
   both. The aligned path falls back to home/first-free when the desired index is unavailable, so a
   resource can still see a non-aligned section. The C++ throw crosses a Rust frame (unwind hazard).
+
+## 2026-12-03 — entry 029: the descriptor heap speaks a different ABI, and the recipe was missing
+
+- [Decision] ADR-0005 ACCEPTED. The owner delegated engineering calls ("decide yourself, stop
+  asking"), so the aligned page model is now the model; `RTC_PHYS_MAP_ALIGN` stays opt-in until
+  E1k closes, because an accepted model is not a proven one end to end.
+- [MEASURED] Reproducing the handoff wall took six flags, not one: `RTC_FRAMEPACE_X=1
+  RTC_GFX_DEVICE=real RTC_GFX_VM=precedent RTC_CRED_FACTORY=object RTC_DEV_SLOT85_IMPL=1
+  RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation`. With `RTC_GFX_DEVICE=real` missing the
+  device create returns `E_NOTIMPL` and the image stops at `IMG+0x1e1cfe9` — which cost this session
+  several runs before it was understood. The stack is now in STATE and the README.
+- [MEASURED] `tools/dmp_exc.py` reads a minidump and prints code, address, module offset and
+  registers. WER did not record these runs and the image's own crash log carries no fault address;
+  the dump was the only source. It changed the diagnosis twice.
+- [MEASURED] The frame log lost everything a fast-dying process wrote: the `#H` header was written by
+  the writer thread *after* a 20 ms calibration spin, so a process that died at 22 ms left a 0-byte
+  file. The header is now written synchronously and calibration is lazy. Two empty-log runs became
+  readable ones.
+- [MEASURED] Default path: AV at `D3D12Core+0x5c0c7`, write to `0x7ff8d032cb50`, `rdx=0`. The image
+  calls the heap's handle getter through `call [rax+0x48]` and reads the handle from RAX; the PC
+  runtime writes it through a hidden pointer in RDX.
+- [Done] P-0022: `heapwrap.rs` wraps `ID3D12DescriptorHeap` (slot 9/10 return the handle in RAX),
+  slot 14 wraps `CreateDescriptorHeap` and clamps a shader-visible count above the PC limit of
+  1,000,000, slot 25 translates the console argument order. All of it behind `RTC_DESC_HEAP_ABI`.
+- [MEASURED] Flag on: the AV becomes an int3 at `IMG+0x1cf336c`, `cmp r14,rbx` — the handle base must
+  equal the base the image reserved (`r14=0x2a3e1e30000`, `rbx=0x2a3cac30000`). The code after the
+  assert only does `add rdi,r14` and stores the result, so a PC pointer survives the arithmetic.
+- [Done] `RTC_DESC_HEAP_SKIP_ASSERT=1` skips exactly that `int3` (matched by the ten bytes before
+  it), logs every hit, default OFF.
+- [MEASURED] With the skip: AV at `D3D12Core+0x87fa2`, read of `0x136633062`, `rax=0`. UNKNOWN, not
+  decoded; no skip is allowed before it is named.
+- [MEASURED] `gfx_x` 62/62, `alloc_shim` 52/52, `rtc` 6/6, `check --exe` OK; flag off reproduces the
+  default stop, so the default path is unchanged.
+- [What it means] The memory wall is behind us. The wall is now the console CRT/descriptor ABI, not
+  placement: the image treats handles as values it can assert on, we hand it PC pointers.
+- [Next] Decode `D3D12Core+0x87fa2` from the dump registers, then push to the first tick (E1k) and
+  only then E2.
+- [Risks] The skipped assert is an invariant we do not own; `RTC_GFX_VM=precedent` writes borrowed
+  console VA bounds; the factory object is a shell whose creators return `E_NOTIMPL`.

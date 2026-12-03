@@ -647,6 +647,7 @@ fn run() -> Result<i32, String> {
         if created == 0 {
             return Err(format!("CreateProcessW failed (err {})", GetLastError()));
         }
+        println!("target pid {}", process.dwProcessId);
 
         if let Err(error) = inject_at_entry(&process, &dll_path, timeout_ms) {
             TerminateProcess(process.hProcess, 1);

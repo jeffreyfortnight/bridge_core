@@ -123,6 +123,13 @@ unsafe extern "system" {
     fn VirtualQuery(addr: *const c_void, info: *mut MemoryBasicInformation, len: usize) -> usize;
 }
 
+/// "D3D12Core.dll" as UTF-16 with a terminating NUL. The declaration itself lives in
+/// `runtime::GetModuleHandleW`; one declaration per symbol in this crate.
+const UTF16_D3D12CORE: [u16; 14] = [
+    b'D' as u16, b'3' as u16, b'D' as u16, b'1' as u16, b'2' as u16, b'C' as u16, b'o' as u16,
+    b'r' as u16, b'e' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+];
+
 /// MEMORY_BASIC_INFORMATION, x64 layout (48 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -265,6 +272,17 @@ fn experiment_s_ok_85() -> bool {
 fn slot85_impl_enabled() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
     *FLAG.get_or_init(|| env_flag(&["RTC_DEV_SLOT85_IMPL", "BRIDGE_SLOT85_IMPL"]))
+}
+
+/// Descriptor-heap console ABI: slot 14 plus the heap handle getters. Default OFF.
+///
+/// MEASURED 2026-12-03 (dump `352c06f2`, `237a3cc1`): the image calls the heap's
+/// `GetCPUDescriptorHandleForHeapStart` through `mov rax,[rcx]; call [rax+0x48]` and reads the
+/// handle from **RAX**; the PC runtime writes it through a hidden pointer in **RDX**, so with
+/// RDX=0 the write faults at `D3D12Core+0x5c0c7`. This flag installs the translating wrapper.
+fn desc_heap_abi() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DESC_HEAP_ABI", "BRIDGE_DESC_HEAP_ABI"]))
 }
 
 /// DIAG-ONLY probe from RA-0008. Not a fix: an unknown IID may need a real foreign object.
@@ -800,6 +818,70 @@ type CreateAllocatorFn =
 type CreateFenceFn =
     unsafe extern "system" fn(*mut c_void, u64, u32, *const Guid, *mut *mut c_void) -> i32;
 
+/// Device slot 0x70. The image passes the PC argument order (MEASURED call site:
+/// `lea rdx,[rsp+..]; lea r8,[..]; lea r9,[..]; call [rax+0x70]`), so forward as-is and record the
+/// description. The description itself may carry console-only fields; the log is the measurement.
+type CreateDescriptorHeapFn =
+    unsafe extern "system" fn(*mut c_void, *const u32, *const Guid, *mut *mut c_void) -> i32;
+
+unsafe extern "system" fn create_descriptor_heap_x(
+    this: *mut c_void,
+    desc: *const u32,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    let asked = if iid.is_null() { "null".to_string() } else { fmt_guid(&unsafe { *iid }) };
+    let words = if desc.is_null() || !readable(desc as usize, 32) {
+        None
+    } else {
+        let d = unsafe { core::slice::from_raw_parts(desc, 8) };
+        Some([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
+    };
+    let w = unsafe { &*(this as *const DevWrap) };
+    let vt = unsafe { *(w.real as *const *const usize) };
+    let f: CreateDescriptorHeapFn = core::mem::transmute(unsafe { *vt.add(14) });
+    // PC limit for a shader-visible CBV/SRV/UAV heap is 1,000,000 descriptors; the console
+    // accepts more. The image asks for 0x130000 (1,245,184) and later dereferences the failed
+    // heap, so clamp the capacity and keep the description on the stack for the real call.
+    let mut pc = [0u32; 8];
+    let mut use_desc = desc;
+    if let Some(d) = words {
+        pc = d;
+        if d[0] == 0 && d[1] > 1_000_000 {
+            pc[1] = 1_000_000;
+            use_desc = pc.as_ptr();
+            dlog!("DEV CreateDescriptorHeap clamp type=0 count {} -> 1000000 (PC limit)", d[1]);
+        }
+    }
+    let hr = unsafe { f(w.real, use_desc, iid, out) };
+    let raw = unsafe { *out };
+    if hr >= 0 && !raw.is_null() {
+        let vt = unsafe { *(raw as *const *const usize) };
+        let core = unsafe { crate::runtime::GetModuleHandleW(UTF16_D3D12CORE.as_ptr()) } as usize;
+        let slot = |i: usize| unsafe { *vt.add(i) };
+        dlog!(
+            "DEV heap vt={:p} core_base={:#x} [8]={:#x} [9]={:#x} [10]={:#x}",
+            vt, core, slot(8).wrapping_sub(core), slot(9).wrapping_sub(core), slot(10).wrapping_sub(core)
+        );
+        unsafe { *out = crate::heapwrap::wrap(raw) };
+    }
+    match words {
+        Some(d) => dlog!(
+            "DEV CreateDescriptorHeap desc=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] asked={} hr={:#x} raw={:p}",
+            d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], asked, hr as u32, raw
+        ),
+        None => dlog!(
+            "DEV CreateDescriptorHeap desc=null asked={} hr={:#x} raw={:p}",
+            asked, hr as u32, raw
+        ),
+    }
+    hr
+}
+
 /// Device slot 0x40. Preserve the original arguments exactly; only replace the
 /// returned raw PC object with our wrapper. (MEASURED: substituting the IID here
 /// made the PC runtime answer E_NOINTERFACE.)
@@ -875,10 +957,85 @@ unsafe extern "system" fn create_fence_x(
     hr
 }
 
+const PAGE_NOACCESS: u32 = 0x01;
+const PAGE_GUARD: u32 = 0x100;
+
+/// VirtualQuery-based read check (AGENTS §7: no IsBadReadPtr probes).
+fn readable(addr: usize, len: usize) -> bool {
+    if addr == 0 || len == 0 {
+        return false;
+    }
+    let end = match addr.checked_add(len) {
+        Some(e) => e,
+        None => return false,
+    };
+    let mut mbi = MemoryBasicInformation::default();
+    let got = unsafe {
+        VirtualQuery(addr as *const c_void, &mut mbi, core::mem::size_of::<MemoryBasicInformation>())
+    };
+    got == core::mem::size_of::<MemoryBasicInformation>()
+        && mbi.state == MEM_COMMIT
+        && mbi.protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
+        && end <= mbi.base_address.saturating_add(mbi.region_size)
+}
+
+/// Device slot 0xc8 (25) in IMG order: `rcx=&ret, rdx=this, r8=mask, r9=num, [rsp+0x28]=descs`.
+/// The PC call is `rcx=real, rdx=&ret`. Log the result: the image asserts on it right after.
+type GetAllocInfoFn = unsafe extern "system" fn(*mut c_void, *mut [u64; 2], u32, u32, *const u32);
+
+unsafe extern "system" fn get_resource_allocation_info_x(
+    ret: *mut [u64; 2],
+    this: *mut c_void,
+    mask: u32,
+    num: u32,
+    arg5: *const u32,
+    arg6: *const u32,
+) {
+    if ret.is_null() {
+        return;
+    }
+    let w = unsafe { &*(this as *const DevWrap) };
+    let vt = unsafe { *(w.real as *const *const usize) };
+    let f: GetAllocInfoFn = core::mem::transmute(unsafe { *vt.add(25) });
+    let dump = |p: *const u32| -> String {
+        if p.is_null() || !readable(p as usize, 64) {
+            return format!("{p:p}(unreadable)");
+        }
+        let d = unsafe { core::slice::from_raw_parts(p, 16) };
+        format!(
+            "{p:p}=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
+            d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+            d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]
+        )
+    };
+    dlog!(
+        "DEV GetResourceAllocationInfo mask={} num={} ret={:p} arg5={} arg6={}",
+        mask, num, ret, dump(arg5), dump(arg6)
+    );
+    // PC shape: void GetResourceAllocationInfo(this, D3D12_RESOURCE_ALLOCATION_INFO* ret,
+    // UINT num, const D3D12_RESOURCE_DESC* desc). The image's third register is a node mask the
+    // PC call does not take, so num and desc shift down one register.
+    let f_pc: unsafe extern "system" fn(*mut c_void, *mut [u64; 2], u32, *const u32) =
+        unsafe { core::mem::transmute(f as *const ()) };
+    unsafe { f_pc(w.real, ret, num, arg5) };
+    let r = unsafe { *ret };
+    dlog!(
+        "DEV GetResourceAllocationInfo -> size={:#x} align={:#x}",
+        r[0], r[1]
+    );
+}
+
 /// Registers the slots that are ours rather than a forward. Called once per create.
 pub fn install_overrides() {
     set_override(8, create_queue_base_x as usize);
     set_override(9, create_allocator_base_x as usize);
+    // Descriptor-heap ABI translation, opt-in: slot 14 returns the heap handle in RAX on the
+    // console and through RDX on PC, so slot 14 and its handle getters need a wrapper. With the
+    // flag unset both slots forward exactly like before (default behaviour unchanged).
+    if desc_heap_abi() {
+        set_override(14, create_descriptor_heap_x as usize);
+        set_override(25, get_resource_allocation_info_x as usize);
+    }
     set_override(36, create_fence_x as usize);
     set_override(48, create_queue_x as usize);
     set_override(73, create_list_x as usize);

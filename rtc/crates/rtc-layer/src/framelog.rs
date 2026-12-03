@@ -100,7 +100,17 @@ pub fn init(dir: &str, tick_ms: u64) -> io::Result<()> {
 
     create_dir_all(dir)?;
     let path = Path::new(dir).join(format!("rtc-{}.log", std::process::id()));
-    let file = File::create(path)?;
+    let mut file = File::create(path)?;
+    // The header is written here, synchronously, not in the writer thread: a process that dies
+    // inside the first millisecond must still leave a file that says which build it was. The
+    // writer thread only appends after this point.
+    let _ = writeln!(
+        file,
+        "#H rtc=0.0.1 pid={} mode=tick qpf={}",
+        std::process::id(),
+        qpf()
+    );
+    let _ = file.flush();
     let (sender, receiver) = mpsc::channel();
     let interval = Duration::from_millis(tick_ms.max(1));
 
@@ -197,14 +207,11 @@ fn writer_loop(
     interval: Duration,
     mut proxy: Option<crate::proxy_bridge::Bridge>,
 ) {
-    let cycles_per_ms = calibrate_cycles_per_ms();
-    let start_ns = now_ns();
-    let _ = writeln!(
-        writer,
-        "#H rtc=0.0.1 mode=tick qpf={} cyc_per_ms={cycles_per_ms}",
-        qpf()
-    );
-    let _ = writer.flush();
+    // Calibration spins for 20 ms. Doing it here, before the first message is drained, threw away
+    // everything logged in the first 20 ms of a process that dies early (MEASURED: header only).
+    // So it runs lazily on the first frame instead; plain lines never wait for it.
+    let mut cycles_per_ms = 0u64;
+    let mut start_ns = 0u64;
 
     let (mut previous_ns, mut previous_cycles, mut frame_number) = (0u64, 0u64, 0u64);
     let mut previous_snapshot: Vec<(&'static str, u64)> = Vec::new();
@@ -223,6 +230,12 @@ fn writer_loop(
                 snapshot,
             }) => {
                 frame_number += 1;
+                if cycles_per_ms == 0 {
+                    cycles_per_ms = calibrate_cycles_per_ms();
+                    let _ = writeln!(writer, "#C cyc_per_ms={cycles_per_ms}");
+                    let _ = writer.flush();
+                    start_ns = now_ns();
+                }
                 if previous_ns != 0 {
                     let dt_ms = t_ns.saturating_sub(previous_ns) as f64 / 1e6;
                     let thread_ms = current_cycles.saturating_sub(previous_cycles) as f64

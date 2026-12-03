@@ -1,7 +1,9 @@
 # ADR-0005 — bind section pages to their reservation offsets
 
-Status: PROPOSED (implemented behind `RTC_PHYS_MAP_ALIGN=reservation`, default OFF). Date: 2026-12-03.
-Evidence: `docs/evidence/P-0021/`, patch `docs/patches/P-0021-va-aligned-pages.md`.
+Status: ACCEPTED (implemented behind `RTC_PHYS_MAP_ALIGN=reservation`, default OFF). Date: 2026-12-03.
+Owner delegated the choice ("decide the engineering calls yourself, stop asking"); accepted by the
+engineer on 2026-12-03 with the evidence below. Evidence: `docs/evidence/P-0021/`, patch
+`docs/patches/P-0021-va-aligned-pages.md`.
 
 ## Context
 
@@ -45,6 +47,10 @@ Option (a), opt-in. `page_pool` keeps each page's allocation index as `home`; `p
 desired index from the **largest enclosing `XMemVirtualAlloc` region** (the outer reservation, not a
 piece split from it) and binds on first map. `choose_index` is pure and tested.
 
+The flag stays OFF in normal runs until the phase it unblocks actually exits (first tick,
+`docs/ROADMAP.md` E1k): a model that is accepted is not yet a model that is proven end-to-end. When
+E1k closes, flipping the default is a one-line change and needs its own A/B run.
+
 ## Measurements
 
 | Run | Flag | Heap offset | `CreatePlacedResource` | Stop |
@@ -65,4 +71,4 @@ With the flag on, the heap is 185.0 MiB and the resource ends exactly at the hea
 - Pages not yet mapped reserve no space, so an aligned run may claim another page's home. That page
   binds elsewhere when its own first map happens.
 - Default behaviour is unchanged while the flag is OFF. The flag is not a general fix for arbitrary
-  remapping patterns; it is a model choice, and it needs owner acceptance before it becomes default.
+  remapping patterns; it is a model choice, now accepted, with the opt-in gate kept as the rollback.

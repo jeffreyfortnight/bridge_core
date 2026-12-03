@@ -158,7 +158,7 @@ pub use win::{backtrace_string, describe_addr, install};
 mod win {
     use core::ffi::c_void;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-    use std::sync::Mutex;
+    use std::sync::{Mutex, OnceLock};
 
     use super::{exception_class, exception_flag_names, is_fatalish, level_for, KeyTable, Level};
     use crate::typed_common::{
@@ -205,6 +205,42 @@ mod win {
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(core::iter::once(0)).collect()
+    }
+
+    /// Opt-in skip for the console-only descriptor-heap CPU-base assert at `IMG+0x1cf336c`.
+    /// MEASURED: the image reserves a VA region and asserts that the PC heap's CPU handle equals
+    /// that base; the PC runtime allocates its own CPU descriptors, so the assert always fires.
+    /// The image then uses the handle we returned, so continuing is the PC translation. The flag is
+    /// OFF by default and the call site is identified by its 10 preceding bytes, not by the base.
+    unsafe fn skip_console_assert(info: *mut ExceptionPointers, address: usize) -> Option<usize> {
+        static ON: OnceLock<bool> = OnceLock::new();
+        if !*ON.get_or_init(|| {
+            std::env::var("RTC_DESC_HEAP_SKIP_ASSERT").map(|v| v == "1").unwrap_or(false)
+        }) {
+            return None;
+        }
+        const TAIL: [u8; 10] = [0x48, 0x85, 0xdb, 0x74, 0x06, 0x49, 0x39, 0xde, 0x74, 0x01];
+        if readable_len(address, 1) < 1 || unsafe { *(address as *const u8) } != 0xcc {
+            return None;
+        }
+        if readable_len(address - 10, 10) < 10 {
+            return None;
+        }
+        let tail = unsafe { core::slice::from_raw_parts((address - 10) as *const u8, 10) };
+        if tail != TAIL {
+            return None;
+        }
+        let ctx = unsafe { (*info).context } as *mut u8;
+        if ctx.is_null() {
+            return None;
+        }
+        const RIP_OFF: usize = 0xF8; // x64 CONTEXT, winnt.h (same offset as fatal_extras)
+        let rip = unsafe { core::ptr::read_unaligned(ctx.add(RIP_OFF) as *const u64) } as usize;
+        if rip != address {
+            return None;
+        }
+        unsafe { core::ptr::write_unaligned(ctx.add(RIP_OFF) as *mut u64, (rip + 1) as u64) };
+        Some(rip + 1)
     }
 
     /// `IMG+rva` / `PROXY+rva` / `NTDLL+rva` / `KERNELBASE+rva` / `KERNEL32+rva` / `MOD@base+rva`.
@@ -331,6 +367,17 @@ mod win {
             return 0;
         }
         let (code, flags, address) = unsafe { ((*rec).code, (*rec).flags, (*rec).address as usize) };
+        #[cfg(rtc_module = "gfx_x")]
+        if code == 0x8000_0003 {
+            if let Some(rip) = unsafe { skip_console_assert(info, address) } {
+                trace_try(&format!(
+                    "VEH skip console assert at {} -> rip={} (flags: RTC_DESC_HEAP_SKIP_ASSERT=1)",
+                    describe_addr(address),
+                    describe_addr(rip)
+                ));
+                return -1; // EXCEPTION_CONTINUE_EXECUTION
+            }
+        }
         // Шум: именование потоков, C++ throw, OutputDebugString.
         if matches!(code, 0x406D_1388 | 0xE06D_7363 | 0x4001_0006 | 0x4001_000A) {
             return 0;

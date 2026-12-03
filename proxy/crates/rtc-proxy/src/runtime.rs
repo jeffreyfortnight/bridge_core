@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    pub(crate) fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     fn GetProcAddress(m: *mut c_void, name: *const u8) -> *const c_void;
     fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetEnvironmentVariableW(name: *const u16, buf: *mut u16, size: u32) -> u32;
