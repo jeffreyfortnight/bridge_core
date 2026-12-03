@@ -957,11 +957,12 @@ unsafe extern "system" fn create_fence_x(
     hr
 }
 
+const MAX_DESCS: usize = 8;
 const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_GUARD: u32 = 0x100;
 
 /// VirtualQuery-based read check (AGENTS §7: no IsBadReadPtr probes).
-fn readable(addr: usize, len: usize) -> bool {
+pub(crate) fn readable(addr: usize, len: usize) -> bool {
     if addr == 0 || len == 0 {
         return false;
     }
@@ -979,50 +980,75 @@ fn readable(addr: usize, len: usize) -> bool {
         && end <= mbi.base_address.saturating_add(mbi.region_size)
 }
 
-/// Device slot 0xc8 (25) in IMG order: `rcx=&ret, rdx=this, r8=mask, r9=num, [rsp+0x28]=descs`.
-/// The PC call is `rcx=real, rdx=&ret`. Log the result: the image asserts on it right after.
-type GetAllocInfoFn = unsafe extern "system" fn(*mut c_void, *mut [u64; 2], u32, u32, *const u32);
+/// Slot 25 translation, separate from the heap ABI. Default OFF: the slot forwards untouched.
+fn slot25_args() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_SLOT25_ARGS"]))
+}
 
-unsafe extern "system" fn get_resource_allocation_info_x(
-    ret: *mut [u64; 2],
-    this: *mut c_void,
-    mask: u32,
-    num: u32,
-    arg5: *const u32,
-    arg6: *const u32,
-) {
-    if ret.is_null() {
+/// Per-call trace of the computed answer, `RTC_SLOT25_TRACE=1`. Writes next to the other proxy
+/// traces so it survives a fault inside the same call.
+fn trace25(line: &str) {
+    if !env_flag(&["RTC_SLOT25_TRACE"]) {
         return;
     }
-    let w = unsafe { &*(this as *const DevWrap) };
-    let vt = unsafe { *(w.real as *const *const usize) };
-    let f: GetAllocInfoFn = core::mem::transmute(unsafe { *vt.add(25) });
-    let dump = |p: *const u32| -> String {
-        if p.is_null() || !readable(p as usize, 64) {
-            return format!("{p:p}(unreadable)");
+    use std::io::Write as _;
+    let dir = std::env::var("RTC_PROXY_TRACE_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .or_else(|| std::env::var("LOCALAPPDATA").ok().map(|d| format!("{d}\\rtc\\logs")));
+    let Some(dir) = dir else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{dir}\\slot25.log"))
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Device slot 0xc8 (25): the console `GetResourceAllocationInfo`. It returns the 16-byte value
+/// through a hidden first argument and takes `(out, device, visibleMask, count, descs)`, then
+/// answers the hidden pointer in RAX. The console rules are computed in `alloc_info`, not
+/// forwarded: the same descs sent to the PC runtime faulted inside `D3D12Core` (MEASURED
+/// 2026-12-03, `+0x87fa2` and `+0x87fde`).
+unsafe extern "system" fn get_resource_allocation_info_x(
+    out: *mut [u64; 2],
+    _this: *mut c_void,
+    _visible_mask: u32,
+    count: u32,
+    descs: *const u8,
+    _arg6: *const u8,
+) -> *mut [u64; 2] {
+    if out.is_null() {
+        return out;
+    }
+    let mut parsed = [crate::alloc_info::ResourceDesc::from_bytes(&[0; 56]); MAX_DESCS];
+    let n = (count as usize).min(MAX_DESCS);
+    let mut ok = count > 0 && count as usize <= MAX_DESCS;
+    for i in 0..n {
+        match unsafe { crate::alloc_info::ResourceDesc::read(descs.add(i * 56)) } {
+            Some(d) => parsed[i] = d,
+            None => {
+                ok = false;
+                break;
+            }
         }
-        let d = unsafe { core::slice::from_raw_parts(p, 16) };
-        format!(
-            "{p:p}=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
-            d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
-            d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]
-        )
+    }
+    let answer = if ok {
+        crate::alloc_info::for_descs(&parsed[..n])
+    } else {
+        crate::alloc_info::FAILED
     };
-    dlog!(
-        "DEV GetResourceAllocationInfo mask={} num={} ret={:p} arg5={} arg6={}",
-        mask, num, ret, dump(arg5), dump(arg6)
-    );
-    // PC shape: void GetResourceAllocationInfo(this, D3D12_RESOURCE_ALLOCATION_INFO* ret,
-    // UINT num, const D3D12_RESOURCE_DESC* desc). The image's third register is a node mask the
-    // PC call does not take, so num and desc shift down one register.
-    let f_pc: unsafe extern "system" fn(*mut c_void, *mut [u64; 2], u32, *const u32) =
-        unsafe { core::mem::transmute(f as *const ()) };
-    unsafe { f_pc(w.real, ret, num, arg5) };
-    let r = unsafe { *ret };
-    dlog!(
-        "DEV GetResourceAllocationInfo -> size={:#x} align={:#x}",
-        r[0], r[1]
-    );
+    unsafe { out.write([answer.size, answer.alignment]) };
+    unsafe {
+        trace25(&format!(
+            "slot25 count={count} desc0={:?} -> size={:#x} align={:#x}",
+            parsed[0], answer.size, answer.alignment
+        ))
+    };
+    out
 }
 
 /// Registers the slots that are ours rather than a forward. Called once per create.
@@ -1034,7 +1060,11 @@ pub fn install_overrides() {
     // flag unset both slots forward exactly like before (default behaviour unchanged).
     if desc_heap_abi() {
         set_override(14, create_descriptor_heap_x as usize);
-        set_override(25, get_resource_allocation_info_x as usize);
+        // Separate switch: the argument order of slot 25 is a different question from the heap
+        // handle ABI, and a wrong guess there crashes inside D3D12Core (MEASURED 2026-12-03).
+        if slot25_args() {
+            set_override(25, get_resource_allocation_info_x as usize);
+        }
     }
     set_override(36, create_fence_x as usize);
     set_override(48, create_queue_x as usize);

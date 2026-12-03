@@ -1,6 +1,6 @@
 # STATE — bridge_core
 
-Updated: 2026-12-03 11:20. Budget: 120 lines. This file wins over every other status document.
+Updated: 2026-12-03 11:40. Budget: 120 lines. This file wins over every other status document.
 
 ## Current phase
 
@@ -11,7 +11,7 @@ the descriptor-heap path. Default behaviour is unchanged.
 
     RTC_FRAMEPACE_X=1 RTC_GFX_DEVICE=real RTC_GFX_VM=precedent RTC_CRED_FACTORY=object \
     RTC_DEV_SLOT85_IMPL=1 RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation \
-    [RTC_DESC_HEAP_ABI=1] [RTC_DESC_HEAP_SKIP_ASSERT=1]
+    [RTC_DESC_HEAP_ABI=1] [RTC_DESC_HEAP_SKIP_ASSERT=1] [RTC_SLOT25_ARGS=1]
 
 This stack was never written down before this session; dropping `RTC_GFX_DEVICE=real` or
 `RTC_GFX_VM=precedent` stops the image at `IMG+0x1e1cfe9` with `E_NOTIMPL` in `RAX`, which is easy
@@ -23,9 +23,10 @@ to misread as a new wall.
 |---|---|---|
 | heap ABI off (default) | `D3D12Core+0x5c0c7` | AV write to `0x7ff8d032cb50`, `rdx=0` |
 | heap ABI on | `IMG+0x1cf336c` | `cmp r14,rbx; int3`: handle base vs the base the image reserved |
-| heap ABI on + skip assert | `D3D12Core+0x87fa2` | AV read `0x136633062`, `rax=0` |
+| heap ABI on + skip assert | `D3D12Core+0x87fa2` | AV read of a page-boundary pointer (slot 25 forwarded) |
+| + `RTC_SLOT25_ARGS=1` (computed) | **`IMG+0xcc2834`** | int3, `rax=0`, `rbp=0x80` — the current wall |
 
-The first row is the console ABI: the image reads the heap handle from `RAX` after
+The first two rows are the console ABI: the image reads the heap handle from `RAX` after
 `call [heap+0x48]`; the PC runtime writes it through a hidden pointer in `RDX`, and the image passes
 `RDX=0`. The third row is UNKNOWN: not decoded yet, no hypothesis recorded.
 
@@ -39,6 +40,9 @@ The first row is the console ABI: the image reads the heap handle from `RAX` aft
 - Slot 0x85 with `RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation`: `CreatePlacedResource`
   `hr=0` for the 174.0 MiB buffer at 11.0 MiB in a 185.0 MiB heap.
 - The image's own crash log still says `Game State: System Init`, `Frame: 0`; no tick, no present.
+- Device slot 0xc8 answers with a **computed** console allocation (`alloc_info.rs`, P-0023):
+  a 3840x2160 RGBA texture -> `size=0x1fb0000 align=0x10000`, and the 174 MiB buffer is created at
+  `0xb00000`. Forwarding the same descs to the PC runtime faulted twice; it is the wrong move.
 - `python tools/dmp_exc.py <dmp>` prints a dump's exception code, module offset and registers; it is
   the only reliable way here to learn where a run stopped (WER does not record every run and the
   image's log carries no fault address).
@@ -58,12 +62,12 @@ The first row is the console ABI: the image reads the heap handle from `RAX` aft
 | 7 | `IMG+0x19f4f58` (again) | heap model: 174 MiB resource at a 158 MiB section offset | P-0021 / ADR-0005 |
 | 8 | `D3D12Core+0x5c0c7` | heap handle returned in RDX on PC, expected in RAX | P-0022 `RTC_DESC_HEAP_ABI` |
 | 9 | `IMG+0x1cf336c` | console-only assert: handle base must equal the reserved base | P-0022 `RTC_DESC_HEAP_SKIP_ASSERT` |
+| 10 | `IMG+0x344196` | console allocation info forwarded to the PC runtime | P-0023 `alloc_info` computed instead |
 
 ## Next
 
-1. Decode `D3D12Core+0x87fa2` (read of `0x136633062` with `rax=0`): get the argument registers from
-   the dump, then decide whether it is a bad descriptor, a bad heap pointer or a bad count. Do not
-   add another skip before this is named.
+1. Decode `IMG+0xcc2834` (int3, `rax=0`, `rbp=0x80`): re-read the bytes with the right section
+   offsets first — the current decode does not line up, so the instruction is UNKNOWN.
 2. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
 3. Keep every flag OFF in normal runs; the recipe above is diagnostic. Flipping any flag to default
    needs its own A/B evidence.
@@ -86,3 +90,7 @@ The first row is the console ABI: the image reads the heap handle from `RAX` aft
 - `RTC_GFX_VM=precedent` writes third-party console-layout GPU VA bounds (`0x80000000`..`0x27d8000000`).
   They are PRECEDENT, not measured here; anything downstream that trusts them inherits that doubt.
 - `RTC_CRED_FACTORY=object` fabricates a factory shell whose creating slots return `E_NOTIMPL`.
+- The computed allocation sizes (P-0023) are a *model*. The image accepts them; acceptance is not
+  proof. If a resource is placed at the wrong offset later, check these numbers first.
+- Slot 25 is still infallible from the image's point of view: an unknown format answers
+  `u64::MAX`, which the image only catches through its own assert.

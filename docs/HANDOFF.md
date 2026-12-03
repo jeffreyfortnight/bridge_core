@@ -1,6 +1,6 @@
 # HANDOFF — bridge_core
 
-Updated: 2026-12-03 11:20. Budget: 40 lines. Pointer only; facts live in STATE.
+Updated: 2026-12-03 11:40. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Read in this order
 
@@ -14,14 +14,14 @@ Updated: 2026-12-03 11:20. Budget: 40 lines. Pointer only; facts live in STATE.
 1. ADR-0005 ACCEPTED: section pages follow the reservation, opt-in via `RTC_PHYS_MAP_ALIGN`; the flag
    stays OFF until E1k closes. The owner delegated engineering decisions on 2026-12-03.
 2. Descriptor-heap console ABI is translated behind `RTC_DESC_HEAP_ABI` (slot 14 wrapper, handle
-   getters return in RAX, slot 25 argument order). Default path unchanged (P-0022).
+   getters return in RAX). Default path unchanged (P-0022).
 3. One console-only assert is skipped behind `RTC_DESC_HEAP_SKIP_ASSERT` (`IMG+0x1cf336c`), because
    measured code shows the image only adds a size to the handle and stores it.
 
 ## Open questions
 
-- `D3D12Core+0x87fa2` (AV read `0x136633062`, `rax=0`) is the current stop and is UNKNOWN: which
-  descriptor, heap or count is bad? The dump has the registers; that is the next measurement.
+- `IMG+0xcc2834` (int3, `rax=0`, `rbp=0x80`) is the current stop and is UNKNOWN. Re-read its bytes
+  with the right section offsets before decoding: the current decode does not line up.
 - Does anything downstream assume the console descriptor layout (base equality) rather than plain
   pointer arithmetic? The skip would hide it until it faults.
 
@@ -35,3 +35,5 @@ Updated: 2026-12-03 11:20. Budget: 40 lines. Pointer only; facts live in STATE.
   `RTC_GFX_DEVICE=real` looks like a brand-new wall at `IMG+0x1e1cfe9`.
 - `python tools/dmp_exc.py <dmp>` before guessing: WER misses runs and the image's crash log has no
   fault address.
+- Device slot 0xc8 must stay *computed* (`RTC_SLOT25_ARGS`), never forwarded: both forwarded argument
+  orders fault inside `D3D12Core`.

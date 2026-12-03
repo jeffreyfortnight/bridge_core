@@ -464,3 +464,33 @@
   only then E2.
 - [Risks] The skipped assert is an invariant we do not own; `RTC_GFX_VM=precedent` writes borrowed
   console VA bounds; the factory object is a shell whose creators return `E_NOTIMPL`.
+
+## 2026-12-03 — entry 030: the allocation answer has to be computed, not forwarded
+
+- [Done] Read the console contract from the GDKX header (`d3d12_xs.h`, 261000): slot 0xc8 is
+  `D3D12_RESOURCE_ALLOCATION_INFO GetResourceAllocationInfo(ID3D12Device*, UINT VisibleMask,
+  UINT NumResourceDescs, const D3D12_RESOURCE_DESC*)` — a 16-byte value returned through a hidden
+  first argument, which explains the measured register shape `(rcx=&out, rdx=device, r8=mask,
+  r9=count, stack=descs)`.
+- [MEASURED] Forwarding that call to the PC runtime faulted twice, with both plausible argument
+  orders (`D3D12Core+0x87fa2` and `+0x87fde`, below `D3D12Core+0x41340`, which walks descs with a
+  56-byte stride). The descriptions themselves are valid: the traced one is
+  `dimension=3 3840x2160 format=28 mips=1`.
+- [Done] The reference project does not forward this call either: it computes the console answer in
+  its own code. Rewrote that idea as `alloc_info.rs` — buffer = `Width`, texture = mip chain from a
+  DXGI block table, size rounded to 64 KiB, alignment `max(desc, 64 KiB)` or 4 MiB for MSAA, and
+  `{u64::MAX, 0}` for anything unclassifiable. Ten new unit tests, all pure.
+- [MEASURED] The image's assert at `IMG+0x344196` is `cmp dword [rsi+4],0; je; int3` — it checks the
+  high dword of `SizeInBytes`, i.e. looks for the `0xFFFFFFFF` failure sentinel. So the documented
+  failure value is visible to the image instead of silently wrong.
+- [MEASURED] With `RTC_SLOT25_ARGS=1`: `CreatePlacedResource hr=0x0` for the 174 MiB buffer at
+  `0xb00000`, the heap-base assert fires once and is skipped, and the stop moved from
+  `IMG+0x344196` to `IMG+0xcc2834` (int3, `rax=0`, `rbp=0x80`).
+- [MEASURED] Tests: `gfx_x` 72/72, `alloc_shim` 52/52, `rtc` 6/6. Evidence: `docs/evidence/P-0023/`.
+- [What it means] The descriptor path is no longer the wall: the image creates the buffer, the heap,
+  the views and asks for allocation sizes successfully. The new stop is a plain int3 deep in the
+  image, not an ABI mismatch.
+- [Next] Decode `IMG+0xcc2834` with correct section offsets (the current decode does not line up),
+  then continue to the first tick.
+- [Risks] The computed sizes are a model that the image merely accepts; an unknown format answers
+  `u64::MAX` and only the image's own assert catches it.
