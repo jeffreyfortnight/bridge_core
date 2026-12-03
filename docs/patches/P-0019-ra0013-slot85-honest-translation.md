@@ -32,7 +32,7 @@ the slot still logs raw arguments and returns honest `E_NOTIMPL`. No fake `S_OK`
 - `RTC_PROXY_MODULE=alloc_shim cargo test -p rtc-proxy --lib`: **29 passed, 0 failed**.
 - `rtc-proxy-build build` → 7 DLLs; `check --exe <image>` → **OK**, 0 missing imports in all 7 modules.
 - Diagnostic run (pid 21252), `RTC_FRAMEPACE_X=1 RTC_DEV_SLOT85_IMPL=1 RTC_GFX_DEVICE=real`,
-  typed trace captured in `docs/inbox/RA-0013/slot85-run.typed.log`:
+  typed trace captured in `docs/evidence/P-0019/slot85-run.typed.log`:
   - slot call: `va=0x2746a2b0000`, `desc=0xf9675ff1f0`, `state=0xffffffff`, `clear=0x0`,
     `riid={696442be-a72e-4059-bc79-5b5c98040fad}` (**ID3D12Resource**, confirmed locally in d3d12.h),
     `out=0xf9675ff238`;
