@@ -29,4 +29,6 @@ tools/                 future measurement tools
 
 ## Current status
 
-Phase 0: scope and external design brief prepared. No code built yet.
+Phase E1k: offline builds are green; proxy pack and layer run in observe mode. The process still
+stops before the first tick at a guarded boolean in the initialization path. See `docs/STATE.md`
+for the measured details and `docs/ROADMAP.md` for the exit criteria.
