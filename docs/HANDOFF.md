@@ -1,6 +1,6 @@
 # HANDOFF — bridge_core
 
-Updated: 2026-12-03 09:55. Budget: 40 lines. Pointer only; facts live in STATE.
+Updated: 2026-12-03 10:05. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Read in this order
 
@@ -11,25 +11,25 @@ Updated: 2026-12-03 09:55. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Layout in one line each
 
-`rtc/` launcher + layer workspace · `proxy/` seven proxy DLLs from one source tree ·
-`proxy/exports/*.txt` data-only export lists · `docs/outbox/` briefs · `docs/inbox/` untrusted
-answers · `docs/evidence/` committed redacted logs · `docs/patches/` one file per landed change ·
-`tools/` reproducible measurements.
+`rtc/` launcher + layer · `proxy/` seven DLLs from one source tree · `proxy/exports/*.txt` data-only
+export lists · `docs/` outbox, inbox, evidence, patches · `tools/` reproducible measurements.
 
 ## Last three decisions
 
-1. Slot 0x85 stays opt-in; the description is translated (drop console flag `0x20000`, make
-   `ALLOW_CROSS_ADAPTER` follow the heap), never faked (P-0020, ADR-0002).
-2. The heap model is the next decision (new ADR), not the next patch: section layout is not 1:1.
+1. The section follows the reservation: on a page's first map its section index is the VA offset
+   inside the enclosing reservation, else its allocation-order home, else first free. Opt-in via
+   `RTC_PHYS_MAP_ALIGN=reservation`; ADR-0005 is PROPOSED, owner acceptance pending (P-0021).
+2. Slot 0x85 stays opt-in; the description is translated (P-0020, ADR-0002). With the aligned
+   section heap the 174.0 MiB buffer is created at 11.0 MiB with `hr=0` (run 15184).
 3. Evidence is committed as redacted text; license MIT (ADR-0001); the public tree is generated.
 
 ## Open questions
 
-- Does the guarded boolean at `IMG+0x19f4f54` come from slot 0x85 at all? Trace before patching.
-- The VA is at `0xb00000` in a 185 MiB reservation, resource 174 MiB; the probe places it with
-  `hr=0`, but the section page offset is 158 MiB. Is VA/resource byte identity required? UNKNOWN.
-- With the debug layer, the slot path raises `0xE06D7363` inside `D3D12SDKLayers` after the NO_FIT
-  message. Is that the layer's response to the same refusal or a second fault? UNKNOWN.
+- The new stop is a first-chance C++ `0xE06D7363` from `CreateDescriptorHeap` followed by an AV at
+  `D3D12Core+0x5c0c7`. Is the throw the same console-ABI mismatch as the later slot `0x48` call, or
+  a separate fault? A debug-layer trace of the heap path would settle it (unwind hazard: one call).
+- Does the image require the descriptor heap handle getters from device slot `0xe` to be translated,
+  or does it accept the raw PC heap? UNKNOWN; the call through `[object+0x48]` suggests the former.
 
 ## Do not forget
 

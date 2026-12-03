@@ -40,6 +40,10 @@ def build_rules(m):
     add(m.get("payload_root"), "<TARGET_ROOT>")
     add(m.get("reference_project"), "<REFERENCE_ROOT>")
     add(m.get("target_exe"), "<TARGET_EXE>")
+    # The image names its own crash log after the exe stem, without the extension.
+    stem = os.path.splitext(os.path.basename(m.get("target_exe") or ""))[0]
+    if stem:
+        add(stem, "<TARGET_STEM>")
     add(m.get("target_exe_sha256"), "<TARGET_SHA256>")
     add(m.get("hook_export"), "<HOOK_EXPORT>")
 

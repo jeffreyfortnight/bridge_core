@@ -284,6 +284,21 @@ pub fn regions_snapshot() -> Vec<Region> {
     REGIONS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The outer reservation containing `va`: the region with the largest recorded size. The image
+/// splits pieces out of a placeholder and each piece is recorded as its own region (MEASURED run
+/// 21252), so the largest one is the reservation whose offsets the backing section must match.
+pub fn largest_region_containing(va: usize, regions: &[Region]) -> Option<(usize, usize)> {
+    regions
+        .iter()
+        .filter(|r| r.base != 0 && r.size != 0 && va >= r.base && va - r.base < r.size)
+        .max_by_key(|r| r.size)
+        .map(|r| (r.base, r.size))
+}
+
+pub fn enclosing_region(va: usize) -> Option<(usize, usize)> {
+    largest_region_containing(va, &regions_snapshot())
+}
+
 /// (минимальный base, максимальный последний байт включительно) по всем записанным регионам.
 pub fn regions_span() -> Option<(u64, u64)> {
     let g = REGIONS.lock().unwrap_or_else(|e| e.into_inner());
@@ -517,5 +532,24 @@ mod tests {
         assert_eq!(regions_span(), Some((0x1000_0000, 0x3000_1fff)));
         assert!(!record_region(Region { base: 0, size: 1, xmem_flags: 0, orig_type: 0, host_type: 0 }));
         clear_regions_for_test();
+    }
+
+    #[test]
+    fn the_enclosing_reservation_is_the_largest_region() {
+        let r = |base, size| Region { base, size, xmem_flags: 0, orig_type: 0, host_type: 0 };
+        // Run 21252: one 185 MiB placeholder split into five pieces, all recorded as regions.
+        let regions = [
+            r(0x274_697b_0000, 0x0b90_0000),
+            r(0x274_697b_0000, 0x00a0_0000),
+            r(0x274_6a2b_0000, 0x01b0_0000),
+            r(0x274_6bdb_0000, 0x02f0_0000),
+        ];
+        // A piece's base is inside both the piece and the reservation; the reservation must win.
+        assert_eq!(
+            largest_region_containing(0x274_6a2b_0000, &regions),
+            Some((0x274_697b_0000, 0x0b90_0000))
+        );
+        assert_eq!(largest_region_containing(0x274_697b_0000 + 0x0b90_0000, &regions), None);
+        assert_eq!(largest_region_containing(0, &regions), None);
     }
 }

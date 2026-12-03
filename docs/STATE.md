@@ -4,43 +4,33 @@ Updated: 2026-12-03 09:55. Budget: 120 lines. This file wins over every other st
 
 ## Current phase
 
-E1k — the image reaches the guarded boolean at `IMG+0x19f4f58` and stops there. Device slot `0x85`
-is translated honestly (`RTC_DEV_SLOT85_IMPL=1`). Its `E_INVALIDARG` now has a MEASURED cause
-(description flags) and the next refusal has a MEASURED message (heap offset). The wall has not moved.
+E1k — the image passes the guarded boolean at `IMG+0x19f4f58` when the opt-in VA-aligned page model
+is on; the stop moved to a descriptor-heap path. Default behaviour is unchanged.
 
-## Current wall (MEASURED, run 19268)
+## Current wall (MEASURED, runs 15184 / 24168)
 
-`IMG+0x19f4f58`, `rax=0`, unchanged after the P-0020 translation.
+Default (`RTC_PHYS_MAP_ALIGN` unset): `IMG+0x19f4f58`, `rax=0` — unchanged (run 24168). Slot 0x85
+still places at the section offset `0x9e00000` and gets NO_FIT `hr=0x80070057`.
 
-Re-measured 2026-12-03 (runs 11740, 9484, 31080, 1880, 32560, 29732): the wall is still
-`IMG+0x19f4f58`, `int3`, `rax=0`, `eflags=0x246`. What is new is the surrounding picture:
+With `RTC_DEV_SLOT85_IMPL=1 RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation` (run 15184):
 
-- The image survives initialization long enough to load all eight `.rpf` archives and to create
-  the device (`D3D12XboxCreateDevice hr=0x0`), then dies. The layer's tick thread keeps logging
-  through the death, so ticks are not proof that the main thread progressed.
-- `PFIRST` now appears: `XMemFreePhysicalPages` at caller RVA `0x2473138`, `ret=0x0`.
-- The image's own crash log is reachable: it wants a writable `T:`. Mapped to
-  `%LOCALAPPDATA%\rtc\tmp`, the image writes `…crash.log` (`Game State: System Init`, `Frame: 0`)
-  and a 26 MB minidump. The log records game state only, never the fault address.
-- The D3D12 debug layer is available and signed (MEASURED 2026-12-03). The earlier "unavailable"
-  verdict was a wrong `IID_ID3D12InfoQueue` in `rtc-probe`; it now names every refusal.
-- Slot 0x85 (`va=0x21dc6da0000`, `riid=ID3D12Resource`, `state=0xffffffff`, 174.0 MiB buffer): the
-  original description is rejected for console-only flag `0x20000` and a missing
-  `ALLOW_CROSS_ADAPTER` (the section heap reports `SHARED_CROSS_ADAPTER`, flags `0x421`). With
-  flags `0x14` a 174 MiB buffer places at offset 0 **and at `0xb00000`** with `hr=0`.
-- The VA is at offset `0xb00000` in a `0xb900000` reservation; `0xb00000 + 0xae00000 = 0xb900000`.
-  The code opens the whole section as a 185.0 MiB heap but places at the **section page offset**
-  `0x9e00000` (158.0 MiB): `The resource doesn't fit … HeapOffset 165675008`. The section layout is
-  not 1:1 with the reservation (158 vs 11 MiB), so placing at 11 MiB would alias other bytes.
-  Whether the image needs VA/resource byte identity is UNKNOWN.
-- With `RTC_DEV_SLOT85_IMPL=1` the image raises `0xE06D7363` (C++) inside `D3D12SDKLayers` after the
-  refusal; without the flag that exception does not occur. Keep the flag off outside diagnostics.
+- The section is 185.0 MiB (`0xb900000`, 2960 pages) and its five mapping runs are rebound 1:1 to
+  their reservation offsets. `OpenExistingHeapFromFileMapping off=0xb00000 hr=0x0`.
+- `CreatePlacedResource hr=0x0` for the 174.0 MiB buffer at 11.0 MiB; it ends exactly at the heap
+  end. The old guard is passed.
+- New stop: first-chance C++ `0xE06D7363` from `CreateDescriptorHeap` (`IMG+0x1cf32fd`, device slot
+  `0xe`), then `0xc0000005` at `D3D12Core+0x5c0c7`, return address `IMG+0x1cf335b`, called through
+  `[object+0x48]` on the raw PC descriptor heap. HYPOTHESIS: console ABI for the heap handle
+  getters; the throw needs its own explanation first.
 
-Evidence: `docs/evidence/P-0019/`, `docs/evidence/P-0020/` (redacted, reproducible with
-`tools/redact.py`).
+- The D3D12 debug layer is present and signed (MEASURED 2026-12-03). The slot-0x85 path raises
+  `0xE06D7363` inside `D3D12SDKLayers` when `RTC_D3D12_DEBUG=1`; diagnostics only, not a run mode.
+- Of the four `call rel32` candidates in the 96 bytes before the old `int3`, only the last is
+  directly guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; int3`
+  (`RQ-0011`). With the aligned model the guard is now passed.
 
-Of the four `call rel32` candidates in the 96 bytes before the `int3`, only the last is directly
-guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; int3` (`RQ-0011`).
+Evidence: `docs/evidence/P-0021/` (redacted, reproducible with `tools/redact.py`), plus
+`docs/evidence/P-0019/` and `docs/evidence/P-0020/` for the earlier walls.
 
 ## What is true locally (MEASURED)
 
@@ -53,7 +43,7 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
 - File trace works: `FILE <api> path=… ret=… gle=…` lines in the layer log.
 - Placeholder reserve/split/replace via `VirtualAlloc2`; physical pages via `MapViewOfFileEx`;
   all map/unmap calls returned `1` with `gle=0`.
-- Unit tests (MEASURED 2026-12-03): `gfx_x` 62/62, `alloc_shim` 46/46, `rtc_layer` 4/4, 0 failed.
+- Unit tests (MEASURED 2026-12-03): `gfx_x` 62/62, `alloc_shim` 52/52, `rtc_layer` 4/4, 0 failed.
   `rtc_launcher` still has none.
 
 ## Closed walls
@@ -69,11 +59,16 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
 
 ## Next
 
-1. Decide the heap model (new ADR): (a) lay the page pool out 1:1 with each reservation, (b) place
-   at the reservation offset and accept the section bytes, (c) give slot 0x85 a device heap with no
-   VA identity. The description is no longer the blocker; the backing layout is.
-2. `RTC_DEV_SLOT85_IMPL` and `RTC_SLOT85_HEAP` stay off; `RTC_D3D12_DEBUG` is a diagnostic only.
-3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
+1. Owner accepts or rejects ADR-0005. The model is implemented behind `RTC_PHYS_MAP_ALIGN=reservation`
+   and default OFF; do not make it default before that decision.
+2. Explain the first-chance C++ `0xE06D7363` from `CreateDescriptorHeap` (`IMG+0x1cf32fd`) before
+   wrapping anything: a debug-layer run on the slot path is the cheap probe, but the throw crosses a
+   Rust frame (unwind hazard), so do not call the same shape twice from inside the proxy.
+3. Then wrap the descriptor heap output of device slot `0xe` and translate the slot `0x48` handle
+   getter path the image calls through `IMG+0x1cf335b`.
+4. `RTC_DEV_SLOT85_IMPL`, `RTC_SLOT85_HEAP` and `RTC_PHYS_MAP_ALIGN` stay off in normal runs;
+   `RTC_D3D12_DEBUG` is a diagnostic only.
+5. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
    Routine builds, unit tests and diagnostic launches are pre-authorized.
 
 ## Decisions
@@ -91,8 +86,11 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
 ## Risks
 
 - The device may need a real translating object, not forwarding — the largest subsystem so far.
-- A placement at the reservation offset (11 MiB) would succeed but alias section bytes that are not
-  the VA's bytes until the pool is 1:1 with the reservation. Do not enable it as a fix.
+- The aligned binding is per first mapping: a page mapped into a second reservation cannot be 1:1
+  with both. If the desired section index is taken or out of range, the page falls back to home or
+  first free and a resource over that VA may again not fit (opt-in risk, ADR-0005).
+- The C++ throw from `CreateDescriptorHeap` unwinds through a Rust frame without unwind tables; a
+  repeated call of the same shape inside the proxy can corrupt the process (AGENTS §7).
 - `OpenExistingHeapFromAddress` accepts a `MEM_MAPPED` region here (MEASURED); whether such a heap
   can back placed resources is a separate, still UNKNOWN question.
 - Factory and file objects are real over Win32, but the queue/status-array side is still

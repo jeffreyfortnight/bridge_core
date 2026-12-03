@@ -20,6 +20,10 @@ const MEM_COMMIT: u32 = 0x1000;
 /// Default OFF, so the behaviour that produced run 21252 stays reproducible.
 const RUNS_ENV: &str = "RTC_PHYS_MAP_RUNS";
 
+/// Opt-in: bind a page's offset in its section to its offset in the enclosing reservation, so the
+/// section is laid out exactly like the VA range the image asked for (ADR-0005). Default OFF.
+const ALIGN_ENV: &str = "RTC_PHYS_MAP_ALIGN";
+
 #[repr(C)]
 struct Mbi {
     base: usize,
@@ -52,6 +56,20 @@ unsafe extern "system" {
 
 fn runs_enabled() -> bool {
     matches!(std::env::var(RUNS_ENV).ok().as_deref(), Some("1"))
+}
+
+fn align_enabled() -> bool {
+    matches!(std::env::var(ALIGN_ENV).ok().as_deref(), Some("reservation"))
+}
+
+/// First section page index for a VA-aligned mapping: the VA's offset in its outer reservation.
+/// `None` keeps the allocation-order layout.
+fn aligned_first_page(va: usize) -> Option<usize> {
+    if !align_enabled() {
+        return None;
+    }
+    let (base, _) = crate::typed_alloc_xmem::enclosing_region(va)?;
+    (va - base).checked_div(PAGE)
 }
 
 /// Every live mapping as `(base VA, first page number, page count)`. Slot `0x85` needs it: the
@@ -134,14 +152,16 @@ pub fn map_contiguous(base: *mut c_void, pages: &[usize]) -> Result<usize, u32> 
     if pages.is_empty() {
         return Ok(0);
     }
+    // Bind before releasing the destination: a failure here leaves the reservation intact.
+    let first = aligned_first_page(base as usize);
+    let mut resolved = Vec::with_capacity(pages.len());
+    for (i, number) in pages.iter().enumerate() {
+        let desired = first.and_then(|d| d.checked_add(i));
+        resolved.push(page_pool::bind(*number, desired).ok_or(ERROR_INVALID_PARAMETER)?);
+    }
     // The destination was reserved by VirtualAlloc2 (placeholder replaced with a normal
     // reservation). Release it so MapViewOfFileEx can claim the exact addresses.
     unsafe { VirtualFree(base, 0, MEM_RELEASE) };
-
-    let mut resolved = Vec::with_capacity(pages.len());
-    for number in pages {
-        resolved.push(page_pool::lookup(*number).ok_or(ERROR_INVALID_PARAMETER)?);
-    }
 
     if runs_enabled() {
         // ADR-0003: one view per contiguous run. The whole point is that `VirtualQuery` then

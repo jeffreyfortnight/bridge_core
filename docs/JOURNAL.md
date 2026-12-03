@@ -397,3 +397,31 @@
   resource, or accept the section's physical layout. A counterexample run is in P-0020.
 - [Risks] placing at 11 MiB succeeds but would alias section bytes that are not the VA's bytes until
   the section is 1:1 with the reservation. Do not enable the path in a normal run.
+
+## 2026-12-03 - entry 028: the section now follows the reservation; slot 0x85 creates the buffer
+
+- [Done] Measured the mapping permutation in run 21252: one 2960-page allocation backs the whole
+  185.0 MiB reservation, but its five runs map section offsets in a different order. The 174.0 MiB
+  buffer at VA offset 11.0 MiB saw section offset 158.0 MiB and could not fit.
+- [Done] P-0021: `page_pool::bind` gives a page a section index on its first map, desired (VA
+  offset) -> home (allocation order) -> first free; first binding is permanent, so views alias. New
+  default-off `RTC_PHYS_MAP_ALIGN=reservation` computes the desired index from the largest enclosing
+  XMemVirtualAlloc region (the outer reservation, not a split piece).
+- [MEASURED] run 15184 (flag on): `OpenExistingHeapFromFileMapping off=0xb00000 hr=0x0`, heap
+  `0xb900000`, `CreatePlacedResource hr=0x0` for the 174.0 MiB buffer. The resource ends exactly at
+  the heap end; the old guarded boolean is passed.
+- [MEASURED] control run 24168 (flag off): `off=0x9e00000`, `hr=0x80070057`, stop `IMG+0x19f4f58`,
+  `rax=0`. The flag, not a rebuild, moved the wall.
+- [MEASURED] the new stop is a descriptor-heap path: first-chance C++ `0xE06D7363` from
+  `IMG+0x1cf32fd` (device slot 0xe, `CreateDescriptorHeap`), then an AV at `D3D12Core+0x5c0c7`,
+  return address `IMG+0x1cf335b`, called via `[object+0x48]`. The heap is raw PC; the console-side
+  ABI for its handle getters is the leading hypothesis.
+- [Done] tests: gfx_x 62/62, alloc_shim 52/52 (was 46); `rtc` release build green. Evidence:
+  `docs/evidence/P-0021/` (redacted); ADR-0005 proposed; patch P-0021.
+- [What it means] The heap-model wall is closed under an opt-in flag: the buffer exists and the
+  image gets past the guard. The next wall is the descriptor heap, not memory placement.
+- [Next] owner accepts/rejects ADR-0005; then explain the `CreateDescriptorHeap` throw and wrap the
+  heap output of slot 0xe (slot 0x48 handle getter first). Keep every new flag OFF by default.
+- [Risks] identity is per first mapping; a page mapped into a second reservation cannot be 1:1 with
+  both. The aligned path falls back to home/first-free when the desired index is unavailable, so a
+  resource can still see a non-aligned section. The C++ throw crosses a Rust frame (unwind hazard).

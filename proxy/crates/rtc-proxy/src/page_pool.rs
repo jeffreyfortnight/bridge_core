@@ -50,12 +50,15 @@ const INVALID_HANDLE_VALUE: *mut c_void = usize::MAX as *mut c_void;
 struct Section {
     handle: usize,
     pages: usize,
+    /// Section page index claimed by a first mapping. Unbound pages reserve nothing: a VA-aligned
+    /// mapping may claim their home index, and they bind elsewhere when they are first mapped.
+    used: Vec<bool>,
 }
 
 struct Pool {
     sections: Vec<Section>,
-    /// page number -> (section index, page index)
-    table: HashMap<usize, (usize, usize)>,
+    /// page number -> (section index, current page index, bound)
+    table: HashMap<usize, (usize, usize, bool)>,
     next_page: usize,
 }
 
@@ -109,10 +112,14 @@ pub fn allocate(pages: usize, out: *mut usize) -> Result<Allocated, u32> {
         return Err(1455); // ERROR_NO_SYSTEM_RESOURCES
     }
     let index = pool.sections.len();
-    pool.sections.push(Section { handle: handle as usize, pages });
+    pool.sections.push(Section {
+        handle: handle as usize,
+        pages,
+        used: vec![false; pages],
+    });
     for i in 0..pages {
         let number = first + i * FRAMES;
-        pool.table.insert(number, (index, i));
+        pool.table.insert(number, (index, i, false));
         unsafe { out.add(i).write(number) };
     }
     pool.next_page = first + span + FRAMES;
@@ -120,10 +127,48 @@ pub fn allocate(pages: usize, out: *mut usize) -> Result<Allocated, u32> {
     Ok(Allocated { first_page: first, pages, bytes })
 }
 
-/// `(section handle, page index)` for a page number, if it is one of ours.
+/// `(section handle, page index)` for a page that has already been mapped.
 pub fn lookup(number: usize) -> Option<(usize, usize)> {
     let pool = pool().lock().unwrap_or_else(|e| e.into_inner());
-    pool.table.get(&number).and_then(|(s, i)| pool.sections.get(*s).map(|sec| (sec.handle, *i)))
+    let &(section, index, bound) = pool.table.get(&number)?;
+    if !bound {
+        return None;
+    }
+    pool.sections.get(section).map(|sec| (sec.handle, index))
+}
+
+/// Bind a page to a section index on its first mapping; later mappings return the same index, so
+/// every view of the page aliases the same bytes. `desired` is the VA-aligned index when the
+/// caller wants the section laid out like the reservation.
+pub fn bind(number: usize, desired: Option<usize>) -> Option<(usize, usize)> {
+    let mut pool = pool().lock().unwrap_or_else(|e| e.into_inner());
+    let (section, home, bound) = *pool.table.get(&number)?;
+    if bound {
+        return Some((pool.sections.get(section)?.handle, home));
+    }
+    let (handle, index) = {
+        let sec = pool.sections.get_mut(section)?;
+        let index = choose_index(sec.pages, &sec.used, home, desired)?;
+        sec.used[index] = true;
+        (sec.handle, index)
+    };
+    let entry = pool.table.get_mut(&number)?;
+    entry.1 = index;
+    entry.2 = true;
+    Some((handle, index))
+}
+
+/// Pure: pick the section page for a first mapping. `desired` wins when free, then the
+/// allocation-order `home`, then any free page.
+pub fn choose_index(pages: usize, used: &[bool], home: usize, desired: Option<usize>) -> Option<usize> {
+    let free = |i: usize| i < pages && !used.get(i).copied().unwrap_or(true);
+    if let Some(d) = desired.filter(|&d| free(d)) {
+        return Some(d);
+    }
+    if free(home) {
+        return Some(home);
+    }
+    (0..pages).find(|&i| free(i))
 }
 
 pub fn stats() -> (usize, usize, usize) {
@@ -149,6 +194,53 @@ mod tests {
             let n = FRAMES + i * FRAMES;
             assert_eq!(n % FRAMES, 0);
             assert!(n >> 4 < (1 << 21));
+        }
+    }
+
+    #[test]
+    fn default_layout_uses_the_home_index() {
+        assert_eq!(choose_index(4, &[false; 4], 3, None), Some(3));
+        // Home taken → the next free page, never an overwrite.
+        assert_eq!(choose_index(4, &[true, false, false, false], 0, None), Some(1));
+    }
+
+    #[test]
+    fn aligned_layout_prefers_the_reservation_offset() {
+        assert_eq!(choose_index(4, &[false; 4], 0, Some(2)), Some(2));
+        // A desired index taken by an earlier box falls back to the home page, not out of range.
+        assert_eq!(choose_index(4, &[false, false, true, false], 0, Some(2)), Some(0));
+        assert_eq!(choose_index(4, &[false; 4], 0, Some(9)), Some(0));
+    }
+
+    #[test]
+    fn a_full_section_refuses_instead_of_overwriting() {
+        assert_eq!(choose_index(2, &[true, true], 0, Some(1)), None);
+    }
+
+    #[test]
+    fn bind_is_stable_across_later_mappings() {
+        let mut out = [0usize; 4];
+        allocate(4, out.as_mut_ptr()).expect("section");
+        // First map: the VA-aligned index. A later map of the same page keeps it, so views alias.
+        assert_eq!(bind(out[1], Some(3)).map(|(_, i)| i), Some(3));
+        assert_eq!(bind(out[1], Some(0)).map(|(_, i)| i), Some(3));
+        // An unbound page still gets its desired index when free.
+        assert_eq!(bind(out[2], Some(0)).map(|(_, i)| i), Some(0));
+    }
+
+    #[test]
+    fn aligned_runs_win_over_another_pages_home() {
+        // Run 21252: one allocation, mapped as runs whose VA offsets are not the allocation order.
+        // Unbound pages must not reserve their home index, or the first run cannot take its range.
+        let mut out = [0usize; 8];
+        allocate(8, out.as_mut_ptr()).expect("section");
+        for (token_start, desired_start) in [(0usize, 4usize), (4, 0)] {
+            for i in 0..4 {
+                assert_eq!(
+                    bind(out[token_start + i], Some(desired_start + i)).map(|(_, idx)| idx),
+                    Some(desired_start + i)
+                );
+            }
         }
     }
 }

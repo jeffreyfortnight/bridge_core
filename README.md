@@ -73,6 +73,7 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_D3D12_DEBUG` | enable the PC D3D12 debug layer before device creation; log info-queue messages on a failed placement |
 | `RTC_HWBP_TRACE` | hardware-breakpoint tracer, DIAG only |
 | `RTC_PHYS_MAP_RUNS` | one mapped view per contiguous page run instead of per 64 KiB page (ADR-0003) |
+| `RTC_PHYS_MAP_ALIGN` | `reservation`: lay each section out 1:1 with the VA reservation (ADR-0005), default allocation order |
 | `RTC_LAYER_UEF` | `0` disables the layer's exception report (`EXC`/`VEH` lines) |
 | `RTC_DEV_EXPERIMENT_S_OK_85` | DIAG probe, never a fix |
 | `RTC_PROXY_RET_<MODULE>_<SYMBOL>` | temporary return override without rebuild |
