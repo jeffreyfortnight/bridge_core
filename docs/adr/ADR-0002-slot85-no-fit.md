@@ -1,17 +1,35 @@
 # ADR-0002 — accept NO_FIT as the cause of `E_INVALIDARG` on slot 0x85
 
-Status: ACCEPTED (owner, 2026-12-03). Date: 2026-12-03.
+Status: ACCEPTED (owner, 2026-12-03), corrected 2026-12-03 after a re-read of the trace.
+Date: 2026-12-03.
 
 ## Context
 
-MEASURED, run 21252: device slot `0x85` is called with a 56-byte description that decodes, under the
-public PC `D3D12_RESOURCE_DESC` layout, to a **buffer of 174,483,456 bytes**. The region behind `va`
-is **65,536 bytes**, `MEM_MAPPED`, heap offset `0`. `OpenExistingHeapFromAddress` returned `S_OK`,
-then the real `CreatePlacedResource` returned `E_INVALIDARG`.
+Device slot `0x85` is called with a 56-byte description whose word 4 is `0xAE00000` — **182,452,224
+bytes = 174.0 MiB** for a BUFFER resource (REPORTED raw word in `docs/outbox/RQ-0014.md`; the
+decimal 174,483,456 quoted by an earlier external answer and copied into this repository was a bad
+hex conversion and is withdrawn). `OpenExistingHeapFromAddress` returned `S_OK`, then the real
+`CreatePlacedResource` returned `E_INVALIDARG`.
 
-Public placement rule (PRECEDENT): a placed resource must fit entirely inside its heap. 174,483,456
-bytes do not fit in 65,536 bytes. The call cannot succeed as passed, whatever the console signature
-turns out to be.
+Two different sizes were being confused, and the correction matters:
+
+| What | Size | Source |
+|---|---|---|
+| Resource asked for | 174.0 MiB (2784 × 64 KiB) | desc word 4, `0xAE00000` |
+| Piece of the reservation behind `va` | 27.0 MiB (`0x1b00000`) | `XMemVirtualAlloc` replace at the same VA |
+| What `VirtualQuery` reports at `va` | 64 KiB | one `MapViewOfFileEx` view — **our** granularity |
+| Whole placeholder reservation | 185.0 MiB (`0xb900000`), split 10+1+27+47+100 MiB | MEASURED, run 21252 |
+
+Public placement rule (PRECEDENT): a placed resource must fit entirely inside its heap. 174.0 MiB
+do not fit in a 27.0 MiB piece, and certainly not in a 64 KiB view.
+
+## Correction that weakens the model, not the conclusion
+
+A 174 MiB resource fits in **no single piece** of that 185 MiB reservation, so "place this resource
+into this piece" is probably not what slot `0x85` does. The conclusion (the call cannot succeed as
+we present it) still holds — the numbers are 6.4× apart at best — but the interpretation of the slot
+is now explicitly UNKNOWN again. The next measurement decides which of the two is wrong: our heap
+presentation, or the assumption that this call places a resource.
 
 ## Options
 
@@ -33,7 +51,8 @@ turns out to be.
 ## Evidence
 
 `docs/evidence/P-0019/rtc-21252.log`, `docs/evidence/P-0019/slot85-run.typed.log`.
-Arithmetic: `0x0AE00000 = 174,483,456` bytes = 2662.4 × 64 KiB.
+Arithmetic: `0xAE00000 = 182,452,224` bytes = 174.0 MiB = 2784 × 64 KiB; the piece is `0x1b00000` =
+28,311,552 bytes = 27.0 MiB = 432 × 64 KiB.
 
 ## Decision
 
@@ -41,5 +60,5 @@ ACCEPTED by the owner on 2026-12-03: option 1. Slot `0x85` is no longer treated 
 next step is the heap measurement and the trace of the guarded boolean's producer, not another
 translation patch.
 
-This does not close the slot: if a future log line shows `heap desc size >= 174483456`, the decision
+This does not close the slot: if a future log line shows `heap desc size >= 182452224`, the decision
 is revisited with that number as the counterexample.

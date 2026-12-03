@@ -242,3 +242,23 @@
   `ID3D12Heap::GetDesc` before touching slot 0x85 again.
 - [Risks] Force-push replaced the previous public history (single commit). The old tree is kept at
   `.workbuddy-ai/tmp/external-review-clone` if it is ever needed.
+## 2026-12-03 — entry 021: the 64 KiB "heap" was our own mapping granularity
+
+- [Done] Re-read the trace while answering the owner's question. Two numbers in our docs were wrong
+  or misleading and are corrected in STATE and ADR-0002.
+- [MEASURED] desc word 4 is `0xAE00000` = 182,452,224 B = 174.0 MiB. The decimal 174,483,456 that an
+  external answer produced (and this repository copied) is a bad hex conversion. Withdrawn.
+- [MEASURED] `va=0x2746a2b0000` is a 27.0 MiB piece (`0x1b00000`) of a 185.0 MiB placeholder
+  reservation at `0x274697b0000`, split 10+1+27+47+100 MiB (XMemVirtualAlloc replace calls, same run).
+- [MEASURED] `VirtualQuery` reports `0x10000` at that VA because `phys_map::map_contiguous` calls
+  `MapViewOfFileEx` once per 64 KiB page: 432 views for 432 pages. The 64 KiB was our granularity,
+  not the heap size.
+- [What it means] NO_FIT still holds (174.0 MiB against 27.0 MiB at best, 6.4x), but the model "slot
+  0x85 places one resource into this piece" is doubtful: no piece of that 185 MiB reservation is
+  large enough. The interpretation is UNKNOWN again, and the decision to stop patching it stands.
+- [Done] ADR-0003 PROPOSED: map one view per contiguous run, behind `RTC_PHYS_MAP_RUNS=1`, because a
+  64 KiB heap view will break any GPU resource larger than 64 KiB later.
+- [Next] Implement ADR-0003 behind the flag, then one diagnostic run to see whether `region_size`
+  becomes 0x1b00000. Then the boolean trace.
+- [Risks] Until that run, nothing about the graphics path is verified; the process still stops before
+  the first tick, so no texture or shader has been rendered or lost yet.

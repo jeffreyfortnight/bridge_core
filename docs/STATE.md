@@ -15,11 +15,19 @@ is translated honestly (`RTC_DEV_SLOT85_IMPL=1`) and the real PC runtime rejects
 Evidence: `docs/evidence/P-0019/rtc-21252.log`, `docs/evidence/P-0019/slot85-run.typed.log`
 (redacted, reproducible with `tools/redact.py`).
 
-- `va=0x2746a2b0000`, region `0x10000` bytes, `MEM_MAPPED`, heap offset `0`.
-- `riid` = `ID3D12Resource`, `state=0xffffffff`, `clear=0`, `out` writable.
+- `va=0x2746a2b0000`, `riid` = `ID3D12Resource`, `state=0xffffffff`, `clear=0`, `out` writable.
 - `OpenExistingHeapFromAddress hr=0x0`, real `CreatePlacedResource hr=0x80070057 (E_INVALIDARG)`.
-- The requested resource is `174,483,456` bytes; the region is `65,536` bytes. Under the public
-  placement rule the call cannot succeed as passed. The runtime's internal reason stays UNKNOWN.
+- The description word 4 is `0xAE00000` = **182,452,224 bytes = 174.0 MiB** (MEASURED: the raw word in
+  `docs/outbox/RQ-0014.md`; the decimal 174,483,456 that earlier docs quoted was a bad conversion in
+  an external answer and is withdrawn).
+- The VA is not a 64 KiB heap. It is one piece of a 185.0 MiB placeholder reservation at
+  `0x274697b0000` (`0xb900000`), split into 10 + 1 + 27 + 47 + 100 MiB. Slot `0x85` receives the
+  27.0 MiB piece. `VirtualQuery` reports `0x10000` because our own `MapViewOfFileEx` creates one
+  64 KiB view per page: the view size is our mapping granularity, not the heap size.
+- So the honest relation is 174.0 MiB requested against a 27.0 MiB piece (6.4×), and against a
+  64 KiB view (2784×). Either way it cannot fit, but the model "place one resource into this piece"
+  is itself doubtful: a 174 MiB resource cannot be placed in any single piece of that 185 MiB
+  reservation. What slot `0x85` really is stays UNKNOWN.
 
 Of the four `call rel32` candidates in the 96 bytes before the `int3`, only the last is directly
 guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; int3` (`RQ-0011`).
