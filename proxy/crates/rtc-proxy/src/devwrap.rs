@@ -943,6 +943,7 @@ const IID_PC_HEAP: Guid = Guid {
 /// vtable indices on the PC interfaces (PRECEDENT: public d3d12.h order).
 const PC_CREATE_PLACED_RESOURCE: usize = 29; // ID3D12Device
 const PC_OPEN_EXISTING_HEAP_FROM_ADDRESS: usize = 48; // ID3D12Device3 (Device1: 44..46, Device2: 47)
+const PC_OPEN_EXISTING_HEAP_FROM_FILE_MAPPING: usize = 49; // ID3D12Device3, right after 48
 
 const D3D12_RESOURCE_STATE_COMMON: u32 = 0;
 const STATE_SENTINEL: u32 = 0xFFFF_FFFF; // MEASURED as r9 at the call site; meaning HYPOTHESIS
@@ -964,8 +965,7 @@ type PlacedFn = unsafe extern "system" fn(
 type QiFn = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32;
 type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
 
-/// Pure state translation, kept separate so it can be unit-tested.
-/// HYPOTHESIS: the all-ones value means "unspecified"; COMMON is the only state that is legal for any
+/// Pure state translation, kept separate so it can be unit-tested./// HYPOTHESIS: the all-ones value means "unspecified"; COMMON is the only state that is legal for any
 /// resource in a custom (non-UPLOAD / non-READBACK) heap. Every other value is forwarded untouched.
 fn translate_initial_state(state: u32) -> u32 {
     if state == STATE_SENTINEL { D3D12_RESOURCE_STATE_COMMON } else { state }
@@ -982,6 +982,70 @@ unsafe fn release_com(p: *mut c_void) {
         let rel: ReleaseFn = core::mem::transmute(*vt.add(2));
         rel(p);
     }
+}
+
+// ---------------------------------------------------------------- cross-proxy section lookup
+// ADR-0004: the page pool and its mapping registry live in the alloc_shim proxy; this file is
+// built into the gfx_x proxy. Different DLLs, different statics, so the only way to ask "which
+// section backs this VA" is an exported symbol. The module is found by scanning loaded modules for
+// the symbol, never by a hardcoded file name (the real names are local and must not appear here).
+
+#[repr(C)]
+struct ModuleEntry32W {
+    dw_size: u32,
+    th32_module_id: u32,
+    th32_process_id: u32,
+    glblcnt_usage: u32,
+    proccnt_usage: u32,
+    mod_base_addr: *mut u8,
+    mod_base_size: u32,
+    h_module: *mut c_void,
+    sz_module: [u16; 256],
+    sz_exe_path: [u16; 260],
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+    fn Module32FirstW(snapshot: *mut c_void, entry: *mut ModuleEntry32W) -> i32;
+    fn Module32NextW(snapshot: *mut c_void, entry: *mut ModuleEntry32W) -> i32;
+    fn GetCurrentProcessId() -> u32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+}
+
+type SectionForVaFn = unsafe extern "system" fn(usize, *mut usize, *mut usize) -> i32;
+
+/// `0` = absent, `usize::MAX` = looked once and not found, anything else = the function address.
+static SECTION_LOOKUP: AtomicUsize = AtomicUsize::new(0);
+
+fn section_lookup() -> Option<SectionForVaFn> {
+    let cached = SECTION_LOOKUP.load(Relaxed);
+    if cached == usize::MAX {
+        return None;
+    }
+    if cached != 0 {
+        return Some(unsafe { core::mem::transmute(cached) });
+    }
+    let mut found = 0usize;
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(0x8 | 0x10, GetCurrentProcessId());
+        if !snapshot.is_null() && snapshot as isize != -1 {
+            let mut entry: ModuleEntry32W = core::mem::zeroed();
+            entry.dw_size = core::mem::size_of::<ModuleEntry32W>() as u32;
+            let mut ok = Module32FirstW(snapshot, &mut entry);
+            while ok != 0 {
+                let p = GetProcAddress(entry.h_module, b"rtc_xmem_section_for_va\0".as_ptr());
+                if !p.is_null() {
+                    found = p as usize;
+                    break;
+                }
+                ok = Module32NextW(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+        }
+    }
+    SECTION_LOOKUP.store(if found == 0 { usize::MAX } else { found }, Relaxed);
+    if found == 0 { None } else { Some(unsafe { core::mem::transmute(found) }) }
 }
 
 /// Device slot 0x85, opt-in (`RTC_DEV_SLOT85_IMPL=1`).
@@ -1057,13 +1121,67 @@ unsafe extern "system" fn create_placed_resource_x(
         return if hr < 0 { hr } else { E_NOINTERFACE };
     }
     let d3vt = *(dev3 as *const *const usize);
-    let open: OpenHeapFn = core::mem::transmute(*d3vt.add(PC_OPEN_EXISTING_HEAP_FROM_ADDRESS));
     let mut heap: *mut c_void = null_mut();
-    let hr = open(dev3, mbi.allocation_base as *const c_void, &IID_PC_HEAP, &mut heap);
+    let mut heap_offset = offset;
+    let mut opened = false;
+
+    // ADR-0004: prefer the section that backs this VA. The heap is then the whole section, not one
+    // 64 KiB view, which is the only way a resource larger than a page can ever fit.
+    if matches!(std::env::var("RTC_SLOT85_HEAP").ok().as_deref(), Some("section")) {
+        match section_lookup() {
+            Some(lookup) => {
+                let (mut section, mut section_offset) = (0usize, 0usize);
+                let found = unsafe { lookup(va, &mut section, &mut section_offset) };
+                if found == 1 && section != 0 {
+                    let open_section: OpenHeapFn =
+                        core::mem::transmute(*d3vt.add(PC_OPEN_EXISTING_HEAP_FROM_FILE_MAPPING));
+                    let hr_section = open_section(
+                        dev3,
+                        section as *const c_void,
+                        &IID_PC_HEAP,
+                        &mut heap,
+                    );
+                    dlog!(
+                        "DEV slot=0x85 (#{}) OpenExistingHeapFromFileMapping section={:#x} off={:#x} hr={:#x} heap={:p}",
+                        n, section, section_offset, hr_section as u32, heap
+                    );
+                    if hr_section >= 0 && !heap.is_null() {
+                        heap_offset = section_offset as u64;
+                        opened = true;
+                    } else {
+                        return if hr_section < 0 { hr_section } else { E_FAIL };
+                    }
+                } else {
+                    dlog!("DEV slot=0x85 (#{}) no section for va={:#x} (found={}); falling back to the address heap", n, va, found);
+                }
+            }
+            None => dlog!("DEV slot=0x85 (#{}) section lookup symbol not found; falling back to the address heap", n),
+        }
+    }
+
+    if !opened {
+        let open: OpenHeapFn = core::mem::transmute(*d3vt.add(PC_OPEN_EXISTING_HEAP_FROM_ADDRESS));
+        let hr_addr = open(dev3, mbi.allocation_base as *const c_void, &IID_PC_HEAP, &mut heap);
+        dlog!("DEV slot=0x85 (#{}) OpenExistingHeapFromAddress hr={:#x} heap={:p}", n, hr_addr as u32, heap);
+        if hr_addr < 0 || heap.is_null() {
+            release_com(dev3);
+            return if hr_addr < 0 { hr_addr } else { E_FAIL };
+        }
+    }
     release_com(dev3);
-    dlog!("DEV slot=0x85 (#{}) OpenExistingHeapFromAddress hr={:#x} heap={:p}", n, hr as u32, heap);
-    if hr < 0 || heap.is_null() {
-        return if hr < 0 { hr } else { E_FAIL };
+
+    // ADR-0002 step: measure the heap instead of guessing its size. `ID3D12Heap::GetDesc` is
+    // vtable slot 8 (QI/AddRef/Release/3x private data/SetName/GetDevice precede it, PRECEDENT).
+    if matches!(std::env::var("RTC_SLOT85_DIAG").ok().as_deref(), Some("1")) && !heap.is_null() {
+        let hvt = *(heap as *const *const usize);
+        let get_desc: unsafe extern "system" fn(*mut c_void, *mut u8) =
+            core::mem::transmute(*hvt.add(8));
+        let mut words = [0u64; 6];
+        get_desc(heap, words.as_mut_ptr() as *mut u8);
+        dlog!(
+            "DEV slot=0x85 (#{}) heap desc size={} bytes ({:#x}) align={:#x} flags={:#x}",
+            n, words[0], words[0], words[4], words[5] as u32
+        );
     }
 
     // 4. Placed resource. riid and clear value are forwarded unchanged.
@@ -1073,8 +1191,8 @@ unsafe extern "system" fn create_placed_resource_x(
     }
     let place: PlacedFn = core::mem::transmute(*rvt.add(PC_CREATE_PLACED_RESOURCE));
     let mut res: *mut c_void = null_mut();
-    let hr = place(real, heap, offset, desc, st, clear, iid, &mut res);
-    dlog!("DEV slot=0x85 (#{}) REAL CreatePlacedResource hr={:#x} res={:p}", n, hr as u32, res);
+    let hr = place(real, heap, heap_offset, desc, st, clear, iid, &mut res);
+    dlog!("DEV slot=0x85 (#{}) REAL CreatePlacedResource hr={:#x} res={:p} off={:#x}", n, hr as u32, res, heap_offset);
     if hr < 0 || res.is_null() {
         // Fail closed: do not hand back a heap, do not claim success. (The heap reference is dropped here
         // because no resource depends on it.)

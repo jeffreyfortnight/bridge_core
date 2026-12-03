@@ -238,6 +238,33 @@ pub fn unmap(base: *mut c_void, pages: usize) -> Result<usize, u32> {
     Ok(n)
 }
 
+/// Export for the other proxy DLL (ADR-0004). `gfx_x` cannot read this module's statics, so the
+/// only way to answer "which section backs this VA" is a symbol. Returns 1 on success, 0 when the
+/// VA is not ours, -1 on a null out-pointer.
+///
+/// Deliberately not a hardcoded name on the caller side: `gfx_x` scans loaded modules for this
+/// symbol instead of knowing that this DLL is called something in particular.
+#[no_mangle]
+pub extern "system" fn rtc_xmem_section_for_va(
+    va: usize,
+    out_section: *mut usize,
+    out_offset: *mut usize,
+) -> i32 {
+    if out_section.is_null() || out_offset.is_null() {
+        return -1;
+    }
+    match section_for_va(va) {
+        Some((section, offset)) => {
+            unsafe {
+                *out_section = section;
+                *out_offset = offset;
+            }
+            1
+        }
+        None => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -319,3 +319,22 @@
   `RTC_SLOT85_HEAP=section` and compare `heap desc size` with 64 KiB.
 - [Risks] Darner is REPORTED, not reproduced here; their rules may depend on a driver or a Windows
   build we do not have. The first local run is the only thing that turns them into facts.
+## 2026-12-03 — entry 024: section heap works, and proves the model wrong
+
+- [Done] Cross-proxy bridge (ADR-0004): `alloc_shim` exports `rtc_xmem_section_for_va`;
+  `gfx_x` finds it by scanning loaded modules with Toolhelp for the symbol — no DLL name in code.
+  Slot `0x85` uses it when `RTC_SLOT85_HEAP=section`.
+- [MEASURED] `OpenExistingHeapFromFileMapping section=… hr=0x0` — the section heap opens.
+- [MEASURED] `ID3D12Heap::GetDesc`: `size=193986560` bytes (`0xb900000`) = **185.0 MiB**, align
+  `0x10000`. The 64 KiB view is no longer the heap; the real heap is 2960 pages.
+- [MEASURED] the VA maps to section offset `0x9e00000` = 158.0 MiB (page 2528 of 2960).
+- [MEASURED] `CreatePlacedResource hr=0x80070057` at offset 158 MiB: 158 + 174 = 332 MiB against a
+  185 MiB heap. `E_INVALIDARG` is arithmetically correct again, now with a trusted heap size.
+- [What it means] NO_FIT is confirmed a second time, and the model is provably wrong: a 174 MiB
+  buffer at a VA whose section offset leaves 27 MiB cannot be a placed resource. The likely shape is
+  a reserved (tiled) resource backed by the pages the image just mapped.
+- [Next] Test `CreateReservedResource` with the same description behind a flag; if it succeeds, look
+  for the following tile update.
+- [Risks] The section stays alive as long as the heap does; the page pool must not free it. UNKNOWN
+  whether the runtime pins it. Tile mappings into such a heap remove the device (Darner) — do not
+  experiment with tiling blindly.

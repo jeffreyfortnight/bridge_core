@@ -50,7 +50,37 @@ A bridge has to exist first, and it must not hardcode a module name:
 Alternative considered and rejected: moving the page pool into the layer. It would put a second
 allocator in the layer and change the pull-only ABI for one call site.
 
-## Verification plan
+## Result of the first run (MEASURED, 2026-12-03)
+
+The bridge works and the section heap opens:
+
+```
+DEV slot=0x85 (#1) OpenExistingHeapFromFileMapping section=0x16c0 off=0x9e00000 hr=0x0 heap=0x…
+DEV slot=0x85 (#1) heap desc size=193986560 bytes (0xb900000) align=0x10000 flags=0x421
+DEV slot=0x85 (#1) REAL CreatePlacedResource hr=0x80070057 res=0x0 off=0x9e00000
+```
+
+- The heap is the **whole section: 193,986,560 B = 185.0 MiB** — 2960 × 64 KiB. The 64 KiB view is
+  gone from the picture; `GetDesc` says 185 MiB, not 64 KiB.
+- The VA maps to **section offset `0x9e00000` = 158.0 MiB** (page index 2528 of 2960).
+- The resource needs **174.0 MiB**. 158 + 174 = 332 MiB against a 185 MiB heap: it cannot fit, and
+  `E_INVALIDARG` is again the arithmetically correct answer — now with the real heap size instead of
+  a view size.
+
+## What that changes
+
+NO_FIT is confirmed a second time, with a number we trust: the heap is 185 MiB and the request is
+174 MiB at a 158 MiB offset. More importantly, the *model* is now provably wrong: the image asks for
+a 174 MiB buffer at a VA whose section offset leaves only 27 MiB. A placed resource cannot express
+that. The likely shape is a **reserved (tiled) resource** whose tiles are backed by the physical
+pages the image just mapped — which would also explain why it maps 432 pages of that piece before
+the call.
+
+That is a HYPOTHESIS with a cheap test: call `CreateReservedResource` with the same description and
+see whether it succeeds where `CreatePlacedResource` fails; if it does, the next call in the image
+will be a tile update and the mapping side is already in place.
+
+## Verification plan (next)
 
 1. `RTC_SLOT85_HEAP=section` and the same flags as run 21252.
 2. Expect `OpenExistingHeapFromFileMapping hr=0x0` and a heap whose size is the section size, not
