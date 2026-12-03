@@ -1,6 +1,6 @@
 # STATE — bridge_core
 
-Updated: 2026-12-03 11:52. Budget: 120 lines. This file wins over every other status document.
+Updated: 2026-12-03 11:58. Budget: 120 lines. This file wins over every other status document.
 
 ## Current phase
 
@@ -26,6 +26,12 @@ to misread as a new wall.
 | heap ABI on + skip assert | `D3D12Core+0x87fa2` | AV read of a page-boundary pointer (slot 25 forwarded) |
 | + `RTC_SLOT25_ARGS=1` (computed) | `IMG+0xcc2834` | int3: a nested call returned null (slot 0x3f8 `E_NOTIMPL`) |
 | + `RTC_DEV_COMMITTED3=1` | **`IMG+0x247af2d`** | `cmp rax,0x1FFFFF; jbe; int3`, `rax=0x4000000` — the current wall |
+
+The current wall is a **range check**: `[rsp+0x78] - [rsp+0x70] + <global>` must be <= 2 MiB and is
+64 MiB. MEASURED with the VEH frame dump: `[rsp+0x70]=0x0`, `[rsp+0x78]=0x4000000` — a range of
+64 MiB starting at zero, **not** a pair of descriptor handles (ADR-0006 recorded that guess and
+rejected it). Which structure owns the range is UNKNOWN; the next candidates are the descriptor
+heap's size word and a pool allocation recorded as (offset, length).
 
 The first two rows are the console ABI: the image reads the heap handle from `RAX` after
 `call [heap+0x48]`; the PC runtime writes it through a hidden pointer in `RDX`, and the image passes
@@ -71,9 +77,10 @@ The first two rows are the console ABI: the image reads the heap handle from `RA
 
 ## Next
 
-1. Name the 64 MiB span at `IMG+0x247af2d` (`cmp rax,0x1FFFFF`): it is not the slot-25 answer, not
-   the descriptor handle, and not an XMem result. Candidates to check next: the heap size the image
-   computes from its own reservation, and the descriptor heap the wrapper returns.
+1. Find what owns the 64 MiB range at `IMG+0x247af2d`: grep the typed log for a 64 MiB descriptor
+   heap (`0x4000000`) and for `DEV CreateDescriptorHeap` sizes; the VEH now prints the two frame
+   slots on every breakpoint, so the next run answers this without new code.
+2. Only after that: the arena itself, then the first tick.
 2. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
 3. Keep every flag OFF in normal runs; the recipe above is diagnostic. Flipping any flag to default
    needs its own A/B evidence.

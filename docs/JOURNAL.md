@@ -517,3 +517,31 @@
   `size=0x1fb0000`).
 - [Risks] The layout->state mapping is a model (`GENERIC_READ` maps to a mix of states); a wrong
   initial state shows up later as a validation failure or a corrupt frame, not here.
+
+## 2026-12-03 — entry 032: the wall is a 2 MiB window around descriptor handles
+
+- [MEASURED] The guard at `IMG+0x247af2d` follows a loop that stores pointers into two globals and
+  then does `span = [rsp+0x78] - [rsp+0x70] + <global>` and `cmp span,0x1FFFFF; jbe; int3`
+  (`rax=0x4000000` at the break).
+- [HYPOTHESIS] The two locals are the CPU descriptor-handle bases of the heaps the image created; the
+  console keeps all descriptors in one reserved region, the PC runtime gives each heap its own arena,
+  hence 64 MiB instead of <= 2 MiB. ADR-0006 records it with the settling experiment.
+- [Decision] Nothing is patched for this wall yet. One logged run (two locals plus the heap handles)
+  decides between the arena translation (option a) and rejecting the hypothesis.
+- [Note] The earlier skip (`RTC_DESC_HEAP_SKIP_ASSERT`) was defensible because the code after it only
+  added a size to the handle. Nothing here shows that property, so no second skip.
+
+## 2026-12-03 — entry 033: the 64 MiB range is not made of descriptor handles
+
+- [MEASURED] The VEH now prints the two stack slots the span check uses. At `IMG+0x247af2d`:
+  `[rsp+0x70]=0x0`, `[rsp+0x78]=0x4000000`. So the check is `0x4000000 - 0 + <global> <= 0x1FFFFF`,
+  i.e. a range from zero to 64 MiB, not two pointer bases.
+- [MEASURED] The heap handles our wrapper returned in the same run are `0x18d484af400`,
+  `0x18d484af5e0`, `0x18d484af220`, `0x18d484af720` — none of them appears in those slots.
+- [Decision] ADR-0006 (descriptor handles in one arena) is REJECTED by measurement. The arena is not
+  the answer to this wall; reviving it needs a measurement that shows handles in those slots.
+- [What it means] The wall is a size/offset invariant about a 64 MiB range whose owner is UNKNOWN.
+  Candidates: the descriptor heap's size word, or a pool allocation the image records as
+  (offset, length).
+- [Next] grep a fresh run for a 64 MiB descriptor heap (`0x4000000`) and for the
+  `DEV CreateDescriptorHeap` sizes; no new code needed for that answer.

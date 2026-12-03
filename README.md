@@ -107,7 +107,8 @@ MEASURED 2026-12-03: the 174 MiB buffer of device slot `0x85` is created (`hr=0`
 follows the reservation (`RTC_PHYS_MAP_ALIGN=reservation`, ADR-0005), and the next wall is the
 descriptor-heap console ABI — the image reads the heap handle from `RAX`, the PC runtime writes it
 through a hidden pointer in `RDX`. `RTC_DESC_HEAP_ABI` translates that shape, and slot 0xc8 answers with computed console allocation
-rules (P-0023). The current stop is `IMG+0x247af2d` (a 64 MiB span where the image allows 2 MiB), still `UNKNOWN`.
+rules (P-0023). The current stop is `IMG+0x247af2d` (a 64 MiB span where the image allows 2 MiB); it is a range
+from 0 to 64 MiB (`docs/adr/ADR-0006-*.md` records the refuted descriptor-arena guess).
 No frame has been produced yet. Every new control is off by
 default.
 

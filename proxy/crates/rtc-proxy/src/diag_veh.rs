@@ -318,10 +318,15 @@ mod win {
             } else {
                 (0, 0)
             };
+            let stack_at = |base: usize, off: usize| -> u64 {
+                let at = base.wrapping_add(off);
+                if readable_len(at, 8) < 8 { return 0; }
+                unsafe { core::ptr::read_unaligned(at as *const u64) }
+            };
             let rip = r(0xF8) as usize;
             trace_try(&format!(
                 "VEH regs rip={} rsp={rsp:#x} rax={:#x} rcx={:#x} rdx={:#x} r8={:#x} r9={:#x} rbx={:#x} rbp={:#x} \
-                 rsi={:#x} rdi={:#x} eflags={eflags:#x} [rsp]={} [rsp+8]={}",
+                 rsi={:#x} rdi={:#x} eflags={eflags:#x} [rsp]={} [rsp+8]={} [rsp+0x70]={:#x} [rsp+0x78]={:#x}",
                 describe_addr(rip),
                 r(0x78),
                 r(0x80),
@@ -334,6 +339,10 @@ mod win {
                 r(0xB0),
                 if top0 != 0 { describe_addr(top0) } else { "unreadable".into() },
                 if top1 != 0 { describe_addr(top1) } else { "unreadable".into() },
+                // The init routine's span check keeps its two ends here (ADR-0006); printing the
+                // frame slots is cheaper than a breakpoint on the guard itself.
+                stack_at(rsp, 0x70),
+                stack_at(rsp, 0x78),
             ));
         }
         if code == 0xC000_0005 {

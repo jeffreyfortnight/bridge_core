@@ -1,6 +1,6 @@
 # HANDOFF — bridge_core
 
-Updated: 2026-12-03 11:52. Budget: 40 lines. Pointer only; facts live in STATE.
+Updated: 2026-12-03 11:58. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Read in this order
 
@@ -20,8 +20,8 @@ Updated: 2026-12-03 11:52. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Open questions
 
-- `IMG+0x247af2d` is the current stop: `sub rax,end-start; add bias; cmp rax,0x1FFFFF; jbe; int3`
-  with `rax=0x4000000`. Some span is 64 MiB where the image allows 2 MiB — name it before patching.
+- `IMG+0x247af2d` is the current stop: a range `[0, 0x4000000)` where the image allows 2 MiB
+  (MEASURED from the VEH frame dump). The descriptor-handle explanation is refuted (ADR-0006).
 - Does anything downstream assume the console descriptor layout (base equality) rather than plain
   pointer arithmetic? The skip would hide it until it faults.
 
