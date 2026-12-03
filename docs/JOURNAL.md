@@ -688,3 +688,31 @@
   `crates/darner-gpu/src/pipeline.rs`, `create_compute_x`), behind its own opt-in flag.
 - [Risks] The nested desc arrays were not read past the outer 0x40 bytes; unknown whether the console
   compute-PSO desc has a PC-mappable form.
+
+## 2026-12-03 — entry 041: console compute-PSO translation; the wall moves past slot 0x1f0 (P-0029)
+
+- [Done] Read the reference layers before inventing (AGENTS §11): Darner `pipeline.rs::create_compute_x`
+  and `docs/loose-pipelines.md` (the local mirror `.workbuddy-ai/tmp/darner/darner`; the live mirror
+  `git.gtahub.st/github/tyr0nsur--Darner` was fetched but its root page carries no file contents, so the
+  local copy was used). Mapped their console `ComputeHead { root, {code, size} }` idea to our own typed
+  wrapper in `proxy/crates/rtc-proxy/src/devwrap.rs`.
+- [MEASURED] Dumped the slot 0x1f0 call (`RTC_DEV_COMPUTE_PSO_DUMP=1`, run pid 23308): signature
+  `(this, desc, ext_count, ext, iid, out)`; `desc` first 0x18 bytes are `{root, code, size}` (a root
+  signature made at slot 0x10, then a shader container); `iid={765a30f3-…}` is the PC
+  `ID3D12PipelineState`; every call carried `ext_count=0`, `ext=NULL`.
+- [Done] Implemented `create_compute_pso_x` behind `RTC_DEV_COMPUTE_PSO=1` (default OFF): a
+  `ComputeHead` (0x18) and a `D3D12_COMPUTE_PIPELINE_STATE_DESC` (0x38) with compile-time layout
+  assertions, a pure unit-tested `compute_pso_desc`, and a forward to the real device slot 11. A call
+  with an extension blob is refused (`E_NOTIMPL`), not guessed at.
+- [Fixed] `SLOT_COMPUTE_PSO` must be the vtable INDEX 0x3e, not the byte offset 0x1f0 — the offset
+  (>= the 160-slot table) would be silently dropped by `set_override`. The first ON run proved this:
+  the override had no effect and the slot still answered `E_NOTIMPL`.
+- [MEASURED A/B] OFF: slot 0x1f0 -> `E_NOTIMPL`, 0 compute pipelines, `bvh_x` throw payload
+  `E_NOTIMPL`. ON: 49 calls, **48 real PC compute pipelines built** (`hr=0x0`); the 49th — the largest
+  container seen (`size=0x9568`) — faults inside the host runtime before returning, and the run stops
+  there. Evidence: `docs/evidence/P-0029/translation-ab.txt`.
+- [Tests] gfx_x 81/81, alloc_shim 55/55; all 7 modules build; `check` 0 missing.
+- [Next] Read the `0x9568` container and find the PC-valid form (or confirm it does not decode); then
+  close E1k (first tick, `PFIRST`) and start E2.
+- [Risks] The container's `code` bytes were not read: whether a large container is a valid DXIL program
+  for the host is UNKNOWN. `RTC_DEV_COMPUTE_PSO` stays opt-in until the boundary is understood.

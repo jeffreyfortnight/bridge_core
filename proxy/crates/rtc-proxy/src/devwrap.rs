@@ -22,6 +22,7 @@ use core::ffi::c_void;
 use core::ptr::null_mut;
 use crate::objwrap::{self, Kind};
 use crate::stop_ring::StopRing;
+use crate::typed_common::hex;
 use std::sync::{Mutex, Once, OnceLock};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
@@ -249,8 +250,15 @@ extern "system" fn log_call(slot: u32, a0: usize, a1: usize, a2: usize, a3: usiz
     }
 }
 
+/// Pure: whether an environment value arms a flag. Only the exact string "1" arms, so an empty
+/// value or any other spelling leaves the path OFF. Unit-testable, so the opt-in contract is
+/// provable without touching the process environment.
+fn flag_is_on(v: Option<&str>) -> bool {
+    v == Some("1")
+}
+
 fn env_flag(names: &[&str]) -> bool {
-    names.iter().any(|n| std::env::var(n).map(|v| v == "1").unwrap_or(false))
+    names.iter().any(|n| flag_is_on(std::env::var(n).ok().as_deref()))
 }
 
 /// DIAG-ONLY probe from RA-0008. Not a fix: S_OK may leave an out-parameter unwritten.
@@ -315,7 +323,43 @@ extern "system" fn high_slot_hit(slot: u32, regs: *const u64, frame: *const u64)
         i, i * 8, n, r[0], r[1], r[2], r[3], s[0], s[1], s[2], s[3], ret, ring,
         if experiment { "S_OK (DIAG-ONLY EXPERIMENT, not a fix)" } else { "E_NOTIMPL (honest failure)" }
     );
+    if i == 0x3e {
+        compute_pso_probe(n, r[0], r[1], r[2], r[3], s[0], s[1]);
+    }
     result
+}
+
+/// DIAG-ONLY (`RTC_DEV_COMPUTE_PSO_DUMP=1`): dump the first bytes of the arguments to slot `0x1f0`
+/// (`CreateComputePipelineStateX`, REPORTED from Darner/VIctory: `(this, desc, ext_count, ext, iid, out)`).
+/// The PC runtime has no console compute-PSO form, so the slot answers `E_NOTIMPL` and the BVH builder
+/// throws. This reads the caller's own memory only (guard: `readable`), never probes D3D — the same
+/// rule as `RTC_PROXY_FWD_DUMP` (P-0027). It gives the next patch a measured description to translate.
+fn compute_pso_probe(n: usize, this: u64, desc: u64, ext_count: u64, ext: u64, iid: u64, out: u64) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| env_flag(&["RTC_DEV_COMPUTE_PSO_DUMP"])) {
+        return;
+    }
+    const N: usize = 0x40;
+    let desc_hex = if readable(desc as usize, N) {
+        hex(&unsafe { core::slice::from_raw_parts(desc as *const u8, N) })
+    } else {
+        format!("<unreadable({desc:#x})>")
+    };
+    let iid_txt = if readable(iid as usize, 16) {
+        fmt_guid(unsafe { &*(iid as *const Guid) })
+    } else {
+        format!("unreadable({iid:#x})")
+    };
+    let ext_hex = if ext != 0 && readable(ext as usize, N) {
+        hex(&unsafe { core::slice::from_raw_parts(ext as *const u8, N) })
+    } else {
+        format!("{ext:#x}")
+    };
+    dlog!(
+        "DEV slot=0x1f0 CreateComputePipelineStateX (#{n}) this={this:#x} desc={desc:#x} \
+         ext_count={ext_count} ext={ext:#x} iid={iid_txt} out={out:#x} | desc_bytes={desc_hex} \
+         ext_bytes={ext_hex} note=\"console compute PSO; PC form UNKNOWN, translation not implemented\""
+    );
 }
 
 // ---------------------------------------------------------------- naked forwarders
@@ -1161,6 +1205,156 @@ unsafe extern "system" fn create_committed3_x(
     hr
 }
 
+// ---------------------------------------------------------------- console compute PSO (P-0029)
+//
+// Device slot 0x1f0 = `CreateComputePipelineStateX`, called as
+//   (this, desc, extension count, extensions, iid, out)
+// (REPORTED from the Darner/VIctory device tables). MEASURED 2026-12-03 (typed trace, run pid
+// 23308): the first call passes `ext_count=0`, `ext=NULL`, `iid={765a30f3-f624-4c6f-a828-ace948622445}`
+// (the standard ID3D12PipelineState) and a `desc` whose first 0x18 bytes are
+//   d074cdc95f020000 b096fac6f87f0000 10140000_00000000
+// = `root` (a root signature the image made at slot 0x10), then a shader container
+// `{code = XboxBvhBuilder.dll+0xc96b0, size = 0x1410}`. That is Darner's `ComputeHead`
+// `{ root, { code, size } }` exactly (REPORTED, their `crates/darner-gpu/src/pipeline.rs`).
+//
+// The translation (PRECEDENT: Darner/VIctory `pipeline.rs::create_compute_x`): the console
+// "extensions" are console shader settings the PC runtime has no place for, so they are dropped,
+// and the host is given `D3D12_COMPUTE_PIPELINE_STATE_DESC { pRootSignature, CS = the container,
+// NodeMask = 1 }`. The container the image passes is **host-executable code** (Darner runs the same
+// title; its containers translate), so it is forwarded as the compute shader bytecode.
+//
+// Honesty: default OFF, the slot keeps the logging `E_NOTIMPL` stub. ON, the real PC device makes
+// the pipeline and the HRESULT is the host's, never fabricated; a failure leaves `*out` NULL. The
+// PC description has no place for the console extension blob, so a call that actually carries one
+// (`ext_count != 0`) is refused with `E_NOTIMPL` rather than silently dropping it.
+
+// Console `CreateComputePipelineStateX`: the vtable INDEX is 62 (`0x3e`); `0x1f0` is its BYTE
+// offset. MEASURED 2026-12-03: the trace prints `slot=0x3e off=0x1f0`, i.e. `r11d` (the index the
+// naked stub loaded) is 62, and `off = index*8`. The old probe guarded on `i == 0x3e` for the same
+// reason; passing `0x1f0` to `set_override` (>= the 160-slot table) would be silently ignored.
+const SLOT_COMPUTE_PSO: usize = 0x3e;
+
+fn compute_pso_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_COMPUTE_PSO"]))
+}
+
+/// The console compute head: the root signature, then the shader container as (pointer, size).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ComputeHead {
+    root: *mut c_void,
+    code: *const u8,
+    size: usize,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ComputeHead>() == 0x18);
+    assert!(core::mem::offset_of!(ComputeHead, root) == 0x00);
+    assert!(core::mem::offset_of!(ComputeHead, code) == 0x08);
+    assert!(core::mem::offset_of!(ComputeHead, size) == 0x10);
+};
+
+/// `D3D12_COMPUTE_PIPELINE_STATE_DESC`, PC layout (PRECEDENT: public d3d12.h, 0x38 bytes):
+/// the root signature, the compute shader bytecode, one node, the cached PSO blob, flags.
+#[repr(C)]
+struct ComputePsoPc {
+    root: *mut c_void,
+    code: *const u8,
+    code_size: usize,
+    node_mask: u32,
+    cached: *const c_void,
+    cached_size: usize,
+    flags: u32,
+}
+const _: () = {
+    assert!(core::mem::size_of::<ComputePsoPc>() == 0x38);
+    assert!(core::mem::offset_of!(ComputePsoPc, root) == 0x00);
+    assert!(core::mem::offset_of!(ComputePsoPc, code) == 0x08);
+    assert!(core::mem::offset_of!(ComputePsoPc, code_size) == 0x10);
+    assert!(core::mem::offset_of!(ComputePsoPc, node_mask) == 0x18);
+    assert!(core::mem::offset_of!(ComputePsoPc, cached) == 0x20);
+    assert!(core::mem::offset_of!(ComputePsoPc, cached_size) == 0x28);
+    assert!(core::mem::offset_of!(ComputePsoPc, flags) == 0x30);
+};
+
+type CreateComputePsoFn =
+    unsafe extern "system" fn(*mut c_void, *const ComputePsoPc, *const Guid, *mut *mut c_void) -> i32;
+
+/// Pure: map a console compute head to the PC description. Kept separate so the layout mapping is
+/// unit-testable. `None` when the head is unusable (null pointers or a zero size) — the caller then
+/// answers `E_INVALIDARG` without touching the device.
+fn compute_pso_desc(head: ComputeHead) -> Option<ComputePsoPc> {
+    if head.root.is_null() || head.code.is_null() || head.size == 0 {
+        return None;
+    }
+    Some(ComputePsoPc {
+        root: head.root,
+        code: head.code,
+        code_size: head.size,
+        node_mask: 1,
+        cached: core::ptr::null(),
+        cached_size: 0,
+        flags: 0,
+    })
+}
+
+/// Device slot 0x1f0, opt-in (`RTC_DEV_COMPUTE_PSO=1`). `this` is our wrapper (normal order,
+/// MEASURED: `rcx_is_wrapper=true`); the argument shape is MEASURED, the meaning is
+/// HYPOTHESIS/REPORTED. Only console extension-free calls are translated; a call carrying an
+/// extension blob is refused rather than guessed at.
+unsafe extern "system" fn create_compute_pso_x(
+    this: *mut c_void,
+    desc: *const ComputeHead,
+    ext_count: u32,
+    ext: *const u8,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let n = CALLS.fetch_add(1, Relaxed) + 1;
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+
+    if desc.is_null() || !readable(desc as usize, core::mem::size_of::<ComputeHead>()) {
+        dlog!("DEV slot=0x1f0 (#{n}) desc={desc:p} unreadable -> E_INVALIDARG");
+        return E_INVALIDARG;
+    }
+    let head = core::ptr::read_unaligned(desc);
+    dlog!(
+        "DEV slot=0x1f0 CreateComputePipelineStateX (#{n}) this={this:p} desc={desc:p} root={:p} \
+         code={:p} size={:#x} ext_count={ext_count} ext={ext:p} iid={}",
+        head.root,
+        head.code,
+        head.size,
+        unsafe { guid_at(iid as usize) }.as_deref().unwrap_or("<unreadable>")
+    );
+
+    let Some(pc) = compute_pso_desc(head) else {
+        dlog!(
+            "DEV slot=0x1f0 (#{n}) null/short head root={:p} code={:p} size={:#x} -> E_INVALIDARG",
+            head.root, head.code, head.size
+        );
+        return E_INVALIDARG;
+    };
+    if ext_count != 0 {
+        dlog!("DEV slot=0x1f0 (#{n}) ext_count={ext_count} -> E_NOTIMPL (console extension blob has no PC form)");
+        return E_NOTIMPL;
+    }
+
+    let w = &*(this as *const DevWrap);
+    let vt = *(w.real as *const *const usize);
+    let f: CreateComputePsoFn = core::mem::transmute(*vt.add(11));
+    let hr = f(w.real, &pc, iid, out);
+    dlog!(
+        "DEV slot=0x1f0 (#{n}) -> PC CreateComputePipelineState psdesc={{root={:p}, code={:p}, \
+         size={:#x}, node=1}} hr={:#x} out={:p}",
+        pc.root, pc.code, pc.code_size, hr as u32, *out
+    );
+    hr
+}
+
 /// Registers the slots that are ours rather than a forward. Called once per create.
 pub fn install_overrides() {
     set_override(8, create_queue_base_x as usize);
@@ -1187,6 +1381,12 @@ pub fn install_overrides() {
     // PC allocation and the layout mapping is a model.
     if committed3_enabled() {
         set_override(0x7f, create_committed3_x as usize);
+    }
+    // Console `CreateComputePipelineStateX` (slot 0x1f0): opt-in. Off, the slot keeps the logging
+    // E_NOTIMPL stub and the BVH builder throws on it (P-0028). On, the console head is mapped to a
+    // PC `D3D12_COMPUTE_PIPELINE_STATE_DESC` and submitted to the real device (P-0029).
+    if compute_pso_enabled() {
+        set_override(SLOT_COMPUTE_PSO, create_compute_pso_x as usize);
     }
     // RA-0009 DIAG-ONLY: off by default; slots 78/79/80 stay E_NOTIMPL otherwise.
     crate::framepace::install(set_override);
@@ -1659,6 +1859,9 @@ mod slot85_tests {
     #[test]
     fn slot_and_offset_agree() {
         assert_eq!(SLOT_85 * 8, 0x428);
+        // The compute-PSO slot is index 0x3e, byte offset 0x1f0 (MEASURED: trace prints both).
+        assert_eq!(SLOT_COMPUTE_PSO, 0x3e);
+        assert_eq!(SLOT_COMPUTE_PSO * 8, 0x1f0);
         assert_eq!(core::mem::size_of::<MemoryBasicInformation>(), 48);
     }
 
@@ -1676,5 +1879,41 @@ mod slot85_tests {
         // A normal heap does not: 0x10 must be removed or creation fails.
         assert_eq!(translate_resource_flags(0x14, 0), (0x4, 0));
         assert_eq!(translate_resource_flags(0x10, 0x20), (0x10, 0));
+    }
+
+    #[test]
+    fn compute_head_layout_matches_the_measurement() {
+        // MEASURED head bytes: root, code, size at 0x0/0x8/0x10 (P-0029 dump).
+        assert_eq!(core::mem::size_of::<ComputeHead>(), 0x18);
+        assert_eq!(core::mem::offset_of!(ComputeHead, root), 0x00);
+        assert_eq!(core::mem::offset_of!(ComputeHead, code), 0x08);
+        assert_eq!(core::mem::offset_of!(ComputeHead, size), 0x10);
+        assert_eq!(core::mem::size_of::<ComputePsoPc>(), 0x38);
+    }
+
+    #[test]
+    fn compute_desc_maps_the_head_and_rejects_a_short_one() {
+        let code = 0x1234usize as *const u8;
+        let head = ComputeHead { root: 0xABC0 as *mut c_void, code, size: 0x1410 };
+        let pc = compute_pso_desc(head).expect("a complete head maps");
+        assert_eq!(pc.root as usize, 0xABC0);
+        assert_eq!(pc.code, code);
+        assert_eq!(pc.code_size, 0x1410);
+        assert!(pc.cached.is_null());
+        assert_eq!(pc.node_mask, 1);
+        // A null root, a null code, or a zero size is refused, not guessed at.
+        assert!(compute_pso_desc(ComputeHead { root: null_mut(), ..head }).is_none());
+        assert!(compute_pso_desc(ComputeHead { code: core::ptr::null(), ..head }).is_none());
+        assert!(compute_pso_desc(ComputeHead { size: 0, ..head }).is_none());
+    }
+
+    #[test]
+    fn opt_in_flags_accept_only_one() {
+        assert!(flag_is_on(Some("1")));
+        assert!(!flag_is_on(None));
+        assert!(!flag_is_on(Some("")));
+        assert!(!flag_is_on(Some("0")));
+        assert!(!flag_is_on(Some("true")));
+        assert!(!flag_is_on(Some(" 1 ")));
     }
 }

@@ -1,20 +1,21 @@
 # STATE — bridge_core
 
-Updated: 2026-12-03 15:05. Budget: 120 lines. This file wins over every other status document.
+Updated: 2026-12-03 15:20. Budget: 120 lines. This file wins over every other status document.
 
 ## Current phase
 
-E1k — fourteen walls behind us, the root-signature wall among them (P-0028). The image leaves device
-init, serialises a versioned root signature for real, creates the root signature, and now stops at
-device slot `0x1f0` (`CreateComputePipelineStateX`) with an unhandled C++ exception from `bvh_x`.
-Default behaviour is unchanged; every translation is an opt-in flag. No frame yet.
+E1k — fifteen walls behind us (P-0028, the root-signature wall, among them). The image leaves device
+init, serialises a versioned root signature for real, creates the root signature, creates **real PC
+compute pipelines** for the console `CreateComputePipelineStateX` (P-0029), and now stops at one
+outsized compute container (`0x9568` bytes) that faults inside the host runtime. Default behaviour is
+unchanged; every translation is an opt-in flag. No frame yet.
 
-## Reproduction (MEASURED 2026-12-03, `docs/evidence/P-0022/`, `P-0025/`, `P-0028/`)
+## Reproduction (MEASURED 2026-12-03, `docs/evidence/P-0022/`, `P-0025/`, `P-0028/`, `P-0029/`)
 
 - `RTC_FRAMEPACE_X=1 RTC_GFX_DEVICE=real RTC_GFX_VM=precedent RTC_CRED_FACTORY=object \
     RTC_DEV_SLOT85_IMPL=1 RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation \
     [RTC_DESC_HEAP_ABI=1] [RTC_DESC_HEAP_SKIP_ASSERT=1] [RTC_SLOT25_ARGS=1] [RTC_DEV_COMMITTED3=1] \
-    [RTC_SPAN_SKIP_ASSERT=1] [RTC_DIAG_CPP_THROW=1] \
+    [RTC_SPAN_SKIP_ASSERT=1] [RTC_DIAG_CPP_THROW=1] [RTC_DEV_COMPUTE_PSO=1] \
     [RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1]
 
 Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops the image at `IMG+0x1e1cfe9` with
@@ -31,7 +32,8 @@ Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops the image at `IMG
 | + `RTC_DEV_COMMITTED3=1` | `IMG+0x247af2d` | 64 MiB inline span asserted against a 2 MiB limit |
 | + `RTC_SPAN_SKIP_ASSERT=1` | unhandled `0xE06D7363` | `bvh_x` throws on the failing call's HRESULT |
 | + raw `fwd=` forward ON | same throw, payload `E_INVALIDARG` | raw forward rejected by `d3d12.dll` (P-0027) |
-| + masked-flags wrapper ON | **device slot 0x1f0** | serialiser `S_OK`, image advances, `0x1f0` = `E_NOTIMPL` (P-0028) |
+| + masked-flags wrapper ON | device slot `0x1f0` | serialiser `S_OK`, image advances, `0x1f0` = `E_NOTIMPL` (P-0028) |
+| + `RTC_DEV_COMPUTE_PSO=1` | host fault in call #49 | 48 compute PSOs built; the `0x9568` container faults (P-0029) |
 
 The 2 MiB assert is **not** a resource size: `IMG+0x247ad10` writes an `(offset, size, flags)` struct
 inline from two constants (64/82 MiB), the addend is 0, the `int3` is not a branch target and nothing
@@ -47,9 +49,13 @@ innermost image frame `IMG+0x2479455` (P-0026).
 - Payload root reads; `target.exe` PE32+, image base `0x140000000`, one export `hook_export` at
   `0x6844380`, 587 imports from 68 DLLs.
 - `check --exe` OK, 0 missing imports in all 7 modules; `cargo build --release --locked` green in both
-  workspaces; tests `gfx_x` 78/78, `alloc_shim` 55/55, `rtc` 6/6, 0 failed.
+  workspaces; tests `gfx_x` 81/81, `alloc_shim` 55/55, `rtc` 6/6, 0 failed.
 - `D3D12SerializeVersionedRootSignature` desc is PC-layout; console-only bits live in `Flags`
   (`0xff000000`). Masked copy + System32 `d3d12.dll` forward → `S_OK`, real blob (P-0028).
+- Device slot `0x1f0` (`CreateComputePipelineStateX`) is called `(this, desc, ext_count, ext, iid,
+  out)`; `desc` is a `{ root, { code, size } }` head, `iid` is the PC `ID3D12PipelineState`, every call
+  carries `ext_count=0`. The head maps to a PC `D3D12_COMPUTE_PIPELINE_STATE_DESC` (`CS` = the
+  container) and the host builds it for 48/48 ordinary programs (P-0029).
 - Slot 0x85 with `RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation`: `CreatePlacedResource
   hr=0` for the 174.0 MiB buffer at 11.0 MiB in a 185.0 MiB heap.
 - Device slot 0x3f8 (`CreateCommittedResource3`, P-0024): desc truncated to 56 bytes, flags masked to
@@ -80,18 +86,19 @@ innermost image frame `IMG+0x2479455` (P-0026).
 | 12 | `IMG+0x247af2d` | 64 MiB inline span asserted against a 2 MiB limit | P-0025 `RTC_SPAN_SKIP_ASSERT` |
 | 13 | unhandled `0xE06D7363` | `bvh_x` throws on the failing call's HRESULT | named, P-0026 (`RTC_DIAG_CPP_THROW`) |
 | 14 | `d3d12.dll` `E_INVALIDARG` | raw forward of the console root-signature desc | P-0028 masked-flags typed wrapper → `S_OK` |
-| 15 | device slot `0x1f0` | `CreateComputePipelineStateX` answers `E_NOTIMPL` | OPEN — next patch (P-0029) |
+| 15 | device slot `0x1f0` | `CreateComputePipelineStateX` answers `E_NOTIMPL` | P-0029 console compute-PSO → real PC pipelines |
+| 16 | host fault in call #49 | the `0x9568` compute container faults inside the host runtime | OPEN — next patch (P-0030) |
 
 ## Next
 
-1. Implement a console compute-PSO translation for device slot `0x1f0`
-   (`CreateComputePipelineStateX`; REPORTED from Darner/VIctory). It answers `E_NOTIMPL` and `bvh_x`
-   throws on it. Read `crates/darner-gpu/src/pipeline.rs` (`create_compute_x`) in the local copy at
-   `.workbuddy-ai/tmp/darner/darner`, port the shape as our own typed wrapper behind its own opt-in flag.
+1. Read the `0x9568` compute container (`code` at `XboxBvhBuilder.dll+0x...`) and find why the host
+   runtime faults on it: is it a valid DXIL program, or does the PC `CreateComputePipelineState` need
+   a size/shape guard before the container is handed over? Do not fabricate a return; read the bytes.
 2. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
 3. Keep every flag OFF in normal runs; flipping one to default needs its own A/B evidence.
 4. Read the reference layers before inventing: Darner/VIctory (mirror
-   `git.gtahub.st/github/tyr0nsur--Darner`). Their `root.rs` gave the P-0028 flag-mask answer.
+   `git.gtahub.st/github/tyr0nsur--Darner`). Their `root.rs` gave the P-0028 answer,
+   `pipeline.rs::create_compute_x` gave the P-0029 answer.
 
 ## Decisions
 
@@ -116,4 +123,7 @@ innermost image frame `IMG+0x2479455` (P-0026).
   proof. If a resource is placed at the wrong offset later, check these numbers first.
 - The root-signature fix reads only the outer 0x40 bytes; nested parameter/sampler structs may also
   carry console-only bits — UNKNOWN.
+- The compute-PSO translation passes the container's `{code, size}` straight to the host as `CS`. It
+  is accepted for ordinary programs (P-0029), but the `code` bytes were not read: if the host later
+  rejects or mis-decodes a container, the untranslated bytes are the territory — UNKNOWN.
 - Slot 25 is still infallible from the image's point of view: an unknown format answers `u64::MAX`.

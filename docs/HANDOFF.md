@@ -1,28 +1,28 @@
 # HANDOFF — bridge_core
 
-Updated: 2026-12-03 15:05. Budget: 40 lines. Pointer only; facts live in STATE.
+Updated: 2026-12-03 15:20. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Read in this order
 
 1. `AGENTS.md` — operating contract, truth labels, permission gates.
 2. `docs/STATE.md` — phase, wall, reproduction stack, next action, risks.
-3. `docs/JOURNAL.md` — append-only history (entry 040 is this session).
+3. `docs/JOURNAL.md` — append-only history (entry 041 is this session).
 4. `private/target-map.json` — LOCAL ONLY, git-ignored, never pasted anywhere.
 
 ## Last three decisions
 
-1. The root-signature desc is PC-layout; the typed wrapper drops the console flag bits (`& 0xff000000`)
-   and forwards to System32 `d3d12.dll` behind `RTC_PROXY_FWD_GFX_X_…=1` (default OFF). MEASURED
-   `S_OK` with a real blob (P-0028).
-2. The reference layers to read before inventing anything: Darner/VIctory, local copy at
-   `.workbuddy-ai/tmp/darner/darner` (mirror `git.gtahub.st/github/tyr0nsur--Darner`). Their
-   `root.rs` gave the flag-mask answer; `pipeline.rs::create_compute_x` is the next read.
-3. Descriptor-heap console ABI stays behind `RTC_DESC_HEAP_ABI` (P-0022); default path unchanged.
+1. Console compute-PSO translation for device slot 0x1f0 lands behind `RTC_DEV_COMPUTE_PSO` (default
+   OFF): the `{root,{code,size}}` head maps to a PC `D3D12_COMPUTE_PIPELINE_STATE_DESC`. MEASURED:
+   48/48 ordinary programs build; the `0x9568` container faults in the host (P-0029).
+2. `SLOT_COMPUTE_PSO` is the vtable INDEX `0x3e`; `0x1f0` is only its byte offset. A wrong constant is
+   silently dropped by `set_override` (>= the 160-slot table) — the first ON run proved it.
+3. The root-signature desc is PC-layout; the typed wrapper drops the console flag bits (`& 0xff000000`)
+   and forwards behind `RTC_PROXY_FWD_GFX_X_…=1` (default OFF). MEASURED `S_OK` (P-0028).
 
 ## Open questions
 
-- Device slot `0x1f0` (`CreateComputePipelineStateX`, REPORTED) answers `E_NOTIMPL` and `bvh_x` throws;
-  whether the console compute-PSO description has a PC-mappable form is UNKNOWN. Next patch.
+- Why does the host runtime fault on the `0x9568` compute container, and what is the PC-valid form of a
+  large container? The `code` bytes were not read — UNKNOWN. Next patch.
 - The exception's C++ type is UNKNOWN (`pType+0x10` is not a `.?A` string in this build).
 - Do the nested root-signature arrays carry console-only bits too? Only the outer 0x40 bytes were read.
 

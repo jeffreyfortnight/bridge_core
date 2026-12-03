@@ -1,0 +1,30 @@
+# P-0029 raw extracts: console compute-PSO (device slot 0x1f0) translation
+# All runs: full STATE reproduction stack + RTC_DIAG_CPP_THROW=1 + root-signature forward ON.
+# run A = flag OFF (default); run B = RTC_DEV_COMPUTE_PSO=1. Same stack, one flag differs.
+
+## run A - flag OFF (default): slot 0x1f0 answers E_NOTIMPL; the BVH builder throws on it
+DEV slot=0x3e off=0x1f0 (#2) rcx=0x208385455c0 rdx=0x85daeff068 r8=0x0 r9=0x0 stk0=0x7ff8c6faaad8 stk1=0x20833629870 stk2=0xffffffff00000002 stk3=0x208c69e28f0 ret=0x7ff8c6eec4e4 ring=FirstSeen -> E_NOTIMPL (honest failure)
+CPPTHROW object_bytes=01400080fffffffff0289ec608020000b096fac6f87f00001014000000000000
+run A: 0x1f0 stub -> E_NOTIMPL; compute pipelines built: 0; throw payload word0 = E_NOTIMPL
+
+## run B - flag ON: the slot is served; 48 real PC compute pipelines, the 49th stops the run
+calls to 0x1f0:          49
+PC pipelines created ok: 48
+distinct host HRESULTs:  hr=0x0 
+
+first call (desc shape MEASURED):
+DEV slot=0x1f0 CreateComputePipelineStateX (#1) this=0x1a93a388cf0 desc=0x42b35fedf8 root=0x1a9c869c840 code=0x7ff8c6fa96b0 size=0x1410 ext_count=0 ext=0x0 iid={765a30f3-f624-4c6f-a828-ace948622445}
+DEV slot=0x1f0 (#1) -> PC CreateComputePipelineState psdesc={root=0x1a9c869c840, code=0x7ff8c6fa96b0, size=0x1410, node=1} hr=0x0 out=0x1a9c86ccc10
+
+the new stop - the last call whose result was not printed (the host call faulted inside it):
+DEV slot=0x1f0 CreateComputePipelineStateX (#49) this=0x1a93a388cf0 desc=0x42b35ff128 root=0x1a9ea3461a0 code=0x7ff8c6f0c1b0 size=0x9568 ext_count=0 ext=0x0 iid={765a30f3-f624-4c6f-a828-ace948622445}
+run B last lines:
+  DEV slot=0x1f0 CreateComputePipelineStateX (#48) this=0x1a93a388cf0 desc=0x42b35ff128 root=0x1a9ea3461a0 code=0x7ff8c6f15720 size=0x1194 ext_count=0 ext=0x0 iid={765a30f3-f624-4c6f-a828-ace948622445}
+  DEV slot=0x1f0 (#48) -> PC CreateComputePipelineState psdesc={root=0x1a9ea3461a0, code=0x7ff8c6f15720, size=0x1194, node=1} hr=0x0 out=0x1a9c843b8b0
+  DEV slot=0x1f0 CreateComputePipelineStateX (#49) this=0x1a93a388cf0 desc=0x42b35ff128 root=0x1a9ea3461a0 code=0x7ff8c6f0c1b0 size=0x9568 ext_count=0 ext=0x0 iid={765a30f3-f624-4c6f-a828-ace948622445}
+
+## slot 0x1f0 identity (REPORTED from the reference layers)
+Darner/VIctory device table: 0x1f0 = CreateComputePipelineStateX,
+signature (this, desc, extension count, extensions, iid, out); the console extension blob is
+dropped, the host is given D3D12_COMPUTE_PIPELINE_STATE_DESC. desc head = { root, { code, size } }
+(MEASURED above). Boundary: the largest container (0x9568) faults inside the host runtime.
