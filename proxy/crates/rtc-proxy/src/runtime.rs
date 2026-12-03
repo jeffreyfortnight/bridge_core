@@ -1,5 +1,6 @@
 //! Shared runtime of every proxy: counting, argument/caller sampling, return policy, forwarding,
-//! lazy wake-up of rtc_layer.dll. Nothing here allocates on the heap (the typed `alloc` lives under it).
+//! lazy wake-up of rtc_layer.dll. The hot path does not allocate; the only allocation is the trace
+//! directory and file name, built once on the first traced call.
 use crate::abi::{Slot, KIND_FORWARD, RET_ARG0, RET_CONST, SAMPLES};
 use crate::generated::SLOTS;
 use std::ffi::c_void;
@@ -93,22 +94,84 @@ fn push_hex(buf: &mut [u8; 512], n: &mut usize, v: u64) {
     }
 }
 
-fn trace_handle() -> *mut c_void {
-    let h = TRACE_FILE.load(Acquire);
-    if h != 0 {
-        return h as *mut c_void;
+// ---------------------------------------------------------------------------------------------
+// local fail-fast trace
+//
+// The directory is never hardcoded: `RTC_PROXY_TRACE_DIR` wins, `%LOCALAPPDATA%\rtc\logs` is the
+// default. When neither yields a usable directory the trace disables itself instead of guessing a
+// path, and the proxy keeps running. This is the only place that allocates, once, on the first
+// traced call.
+// ---------------------------------------------------------------------------------------------
+
+/// Pure directory decision. `None` means "no directory can be derived" -> trace off.
+pub fn trace_dir(override_dir: Option<&str>, local_appdata: Option<&str>) -> Option<String> {
+    fn clean(s: &str) -> &str {
+        s.trim()
+            .trim_matches('"')
+            .trim_end_matches(|c| c == '\\' || c == '/')
     }
-    if TRACE_STATE.compare_exchange(0, 1, AcqRel, Acquire).is_err() {
-        return TRACE_FILE.load(Acquire) as *mut c_void;
-    }
-    let prefix = b"C:\\Users\\ItcyP\\AppData\\Local\\rtc\\logs\\proxy-";
-    let mut wide = [0u16; 320];
-    let mut n = 0usize;
-    for b in prefix.iter().copied().chain(MODULE.bytes()).chain(b".log".iter().copied()) {
-        if n < wide.len() - 1 {
-            wide[n] = b as u16;
-            n += 1;
+    if let Some(d) = override_dir {
+        let d = clean(d);
+        if !d.is_empty() {
+            return Some(d.to_string());
         }
+    }
+    let base = clean(local_appdata?);
+    if base.is_empty() {
+        return None;
+    }
+    Some(format!("{}\\rtc\\logs", base))
+}
+
+/// Pure: one file per module inside the trace directory.
+pub fn trace_path(dir: &str, module: &str) -> String {
+    format!(
+        "{}\\proxy-{}.log",
+        dir.trim_end_matches(|c| c == '\\' || c == '/'),
+        module
+    )
+}
+
+/// Pure: UTF-16 encoding into a fixed buffer, always NUL-terminated.
+/// Returns 0 when the path does not fit; the caller then disables the trace.
+fn to_wide(s: &str, buf: &mut [u16]) -> usize {
+    let mut n = 0usize;
+    for u in s.encode_utf16() {
+        if n + 1 >= buf.len() {
+            return 0;
+        }
+        buf[n] = u;
+        n += 1;
+    }
+    buf[n] = 0;
+    n
+}
+
+fn env_str(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn open_trace() -> *mut c_void {
+    let dir = match trace_dir(
+        env_str("RTC_PROXY_TRACE_DIR").as_deref(),
+        env_str("LOCALAPPDATA").as_deref(),
+    ) {
+        Some(d) => d,
+        None => {
+            TRACE_STATE.store(2, Release);
+            return null_mut();
+        }
+    };
+    // A missing or unwritable directory must not kill the process: no trace, proxy still works.
+    if std::fs::create_dir_all(&dir).is_err() {
+        TRACE_STATE.store(2, Release);
+        return null_mut();
+    }
+    let path = trace_path(&dir, MODULE);
+    let mut wide = [0u16; 512];
+    if to_wide(&path, &mut wide) == 0 {
+        TRACE_STATE.store(2, Release);
+        return null_mut();
     }
     let file = unsafe {
         CreateFileW(wide.as_ptr(), 0x4000_0000, 3, std::ptr::null(), 2, 0x80, std::ptr::null_mut())
@@ -119,6 +182,17 @@ fn trace_handle() -> *mut c_void {
     }
     TRACE_FILE.store(file as usize, Release);
     file
+}
+
+fn trace_handle() -> *mut c_void {
+    let h = TRACE_FILE.load(Acquire);
+    if h != 0 {
+        return h as *mut c_void;
+    }
+    if TRACE_STATE.compare_exchange(0, 1, AcqRel, Acquire).is_err() {
+        return TRACE_FILE.load(Acquire) as *mut c_void;
+    }
+    open_trace()
 }
 
 fn emit_trace(slot: &Slot, args: [u64; 4], ret: u64) {
@@ -400,5 +474,62 @@ fn poke_layer() {
             let f: extern "C" fn() = std::mem::transmute(p);
             f();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn override_directory_wins_and_trailing_separators_are_trimmed() {
+        assert_eq!(
+            trace_dir(Some("D:\\traces\\"), Some("C:\\Users\\x\\AppData\\Local")).as_deref(),
+            Some("D:\\traces")
+        );
+    }
+
+    #[test]
+    fn quoted_override_is_unquoted() {
+        assert_eq!(
+            trace_dir(Some("\"D:\\a b\\\""), None).as_deref(),
+            Some("D:\\a b")
+        );
+    }
+
+    #[test]
+    fn blank_override_falls_back_to_local_appdata() {
+        assert_eq!(
+            trace_dir(Some("   "), Some("C:\\Users\\x\\AppData\\Local")).as_deref(),
+            Some("C:\\Users\\x\\AppData\\Local\\rtc\\logs")
+        );
+    }
+
+    #[test]
+    fn no_directory_can_be_derived_means_trace_off() {
+        assert_eq!(trace_dir(None, None), None);
+        assert_eq!(trace_dir(Some(""), Some("")), None);
+        assert_eq!(trace_dir(None, Some("  ")), None);
+    }
+
+    #[test]
+    fn trace_path_is_one_file_per_module() {
+        assert_eq!(trace_path("D:\\traces\\", "gfx_x"), "D:\\traces\\proxy-gfx_x.log");
+        assert_eq!(trace_path("D:\\traces", "alloc_shim"), "D:\\traces\\proxy-alloc_shim.log");
+    }
+
+    #[test]
+    fn wide_encoding_is_nul_terminated() {
+        let mut buf = [0u16; 16];
+        assert_eq!(to_wide("abc", &mut buf), 3);
+        assert_eq!(buf[3], 0);
+    }
+
+    #[test]
+    fn wide_encoding_reports_overflow_instead_of_truncating() {
+        let mut buf = [0u16; 4];
+        assert_eq!(to_wide("abcd", &mut buf), 0);
+        let mut exact = [0u16; 4];
+        assert_eq!(to_wide("abc", &mut exact), 3);
     }
 }
