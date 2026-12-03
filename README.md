@@ -70,6 +70,7 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_FRAMEPACE_X` | frame-pacing translation, DIAG only |
 | `RTC_DEV_SLOT85_IMPL` | device slot 0x85 translation; returns the real HRESULT |
 | `RTC_SLOT85_DIAG` | slot 0x85 extra diagnostics (heap desc, size fit) |
+| `RTC_D3D12_DEBUG` | enable the PC D3D12 debug layer before device creation; log info-queue messages on a failed placement |
 | `RTC_HWBP_TRACE` | hardware-breakpoint tracer, DIAG only |
 | `RTC_PHYS_MAP_RUNS` | one mapped view per contiguous page run instead of per 64 KiB page (ADR-0003) |
 | `RTC_LAYER_UEF` | `0` disables the layer's exception report (`EXC`/`VEH` lines) |
@@ -80,10 +81,11 @@ hooks and skips the image identity check — a silent no-op, not a success.
 
 REPORTED from `docs/STATE.md`: offline builds are green; the proxy pack loads and the layer runs in
 observe mode. The image stops before its first tick at an `int3` guarded by a boolean, reached from
-`IMG+0x19f4f58`. Device slot `0x85` is translated honestly and the real runtime rejects the call
-with `E_INVALIDARG`; the requested resource is ~166 MiB while the mapped region is 64 KiB
-(MEASURED), so the call cannot succeed as passed (HYPOTHESIS for the runtime's reason). All new
-controls stay off by default.
+`IMG+0x19f4f58`. Device slot `0x85` is translated honestly; the PC runtime names its refusals
+(MEASURED with the debug layer): the console-only flag bit `0x20000` is dropped and
+`ALLOW_CROSS_ADAPTER` follows the heap. The remaining refusal is the heap model: the code places a
+174 MiB buffer at the section page offset (158 MiB) of a 185 MiB heap. All new controls stay off by
+default.
 
 ## Non-goals
 

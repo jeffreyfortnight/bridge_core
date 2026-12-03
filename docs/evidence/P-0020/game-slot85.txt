@@ -1,0 +1,17 @@
+﻿debug layer enabled; info queue messages are logged on a failed placement
+REAL D3D12CreateDevice level=0xc000 dev=0x21d2ad3c930 -> 0x0
+DEV slot=0x85 CreatePlacedResourceX? (#1) this=0x21db19c4200 va=0x21dc6da0000 desc=0x7ea0fff400 state=0xffffffff clear=0x0 riid={696442be-a72e-4059-bc79-5b5c98040fad} out=0x7ea0fff448
+DEV slot=0x85 (#1) desc words=[1, 0, 0, 0, ae00000, 0, 1, 10001, 0, 1, 0, 1, 20004, 0]
+DEV slot=0x85 (#1) region alloc_base=0x21dc6da0000 region_size=0x10000 type=0x40000 protect=0x4 -> heap offset=0x0
+DEV slot=0x85 (#1) OpenExistingHeapFromFileMapping section=0x16ac off=0x9e00000 hr=0x0 heap=0x21dc343ca40
+DEV slot=0x85 (#1) heap desc size=193986560 bytes (0xb900000) align=0x10000 flags=0x421
+DEV slot=0x85 (#1) state 0xffffffff -> 0x0 (HYPOTHESIS: sentinel means unspecified)
+DEV slot=0x85 (#1) desc flags 0x20004 -> 0x14 (heap flags 0x421, dropped 0x20000)
+DEV slot=0x85 (#1) REAL CreatePlacedResource hr=0x80070057 res=0x0 off=0x9e00000
+DEV slot=0x85 (#1) info queue: 1 message(s)
+DEV slot=0x85 (#1) d3d12[0] ID3D12Device::CreatePlacedResource: The resource doesn't fit onto the heap at the HeapOffset. The resource size is 182452224. The heap size is 193986560. The HeapOffset is 165675008.
+VEH regs rip=IMG+0x19f4f58 rsp=0x7ea0fff7c0 rax=0x0 rcx=0x7ff647f10360 rdx=0x7ff647f10340 r8=0x9 r9=0x2f8 rbx=0x0 rbp=0x0 rsi=0x7ff64930dbe8 rdi=0x0 eflags=0x246 [rsp]=0x7ea0fff808(no-module) [rsp+8]=0x210040d1d10(no-module)
+VEH summary: distinct=2 dropped=0 [0xe0000001/0x6c28fe19@0x7ff96f1b569a=x3 0x80000003/0x9f80a6d5@0x7ff643724f58=x1]
+VEH bt[12]: PROXY+0x2ad13 <- NTDLL+0xc6df6 <- NTDLL+0xc6595 <- NTDLL+0x16a47e <- IMG+0x19f4f58 <- IMG+0x580437e <- IMG+0x43a4911 <- IMG+0x224070b <- IMG+0x23cf00a <- IMG+0x2215eca <- KERNEL32+0x2dda7 <- NTDLL+0xc9c5c
+VEH regs rip=IMG+0x19f4f58 rsp=0x7ea0fff7c0 rax=0x0 rcx=0x7ff647f10360 rdx=0x7ff647f10340 r8=0x9 r9=0x2f8 rbx=0x0 rbp=0x0 rsi=0x7ff64930dbe8 rdi=0x0 eflags=0x246 [rsp]=0x7ea0fff808(no-module) [rsp+8]=0x210040d1d10(no-module)
+VEH summary: distinct=2 dropped=0 [0xe0000001/0x6a3a2829@0x7ff96f1b569a=x3 0x80000003/0x9d91d0e5@0x7ff643724f58=x1]

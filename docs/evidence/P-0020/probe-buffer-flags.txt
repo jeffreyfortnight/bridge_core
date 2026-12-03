@@ -1,0 +1,63 @@
+﻿=== rtc-probe (game description: 174 MiB buffer, flags 0x20004, layout ROW_MAJOR, section heap)
+debug layer enabled hr=0x00000000
+D3D12CreateDevice hr=0x00000000 device=0x216d96b7920
+CreateFileMappingW 185 MiB section=0x56c
+CreateFileMappingW 185 MiB section=0x570
+QueryInterface(ID3D12Device3) hr=0x00000000
+OpenExistingHeapFromFileMapping hr=0x00000000 heap=0x216d9a95f50
+heap desc size=193986560 align=0x10000 flags=0x421
+GetNodeCount=1 desc bytes=[00000001, 00000000, 00000000, 00000000, 0ae00000, 00000000, 00000001, 00010001, 00000000, 00000001, 00000000, 00000001, 00020004, 00000000]
+CreatePlacedResource offset=0x0 width=182452224 layout=1 flags=0x20004 -> hr=0x80070057 res=0x0
+info queue: 1 message(s)
+  [0] ID3D12Device::CreatePlacedResource: D3D12_RESOURCE_DESC::Flags has unrecognized bits. The value is 0x20004, and the unrecognized bits are 0x20000.
+
+=== rtc-probe (4 KiB buffer, flags 0x4, section heap: missing ALLOW_CROSS_ADAPTER)
+debug layer enabled hr=0x00000000
+D3D12CreateDevice hr=0x00000000 device=0x239f524dc30
+CreateFileMappingW 185 MiB section=0x56c
+CreateFileMappingW 185 MiB section=0x570
+QueryInterface(ID3D12Device3) hr=0x00000000
+OpenExistingHeapFromFileMapping hr=0x00000000 heap=0x239f2df6830
+heap desc size=193986560 align=0x10000 flags=0x421
+GetNodeCount=1 desc bytes=[00000001, 00000000, 00000000, 00000000, 00001000, 00000000, 00000001, 00010001, 00000000, 00000001, 00000000, 00000001, 00000004, 00000000]
+CreatePlacedResource offset=0x0 width=4096 layout=1 flags=0x4 -> hr=0x80070057 res=0x0
+info queue: 1 message(s)
+  [0] ID3D12Device::CreatePlacedResource: D3D12_RESOURCE_DESC::Flags is invalid.  The value is 4.  D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER must be specified if and only if D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER is set.
+
+=== rtc-probe (game description with PC flags: 174 MiB, flags 0x14, offset 0)
+debug layer enabled hr=0x00000000
+D3D12CreateDevice hr=0x00000000 device=0x14b8956e400
+CreateFileMappingW 185 MiB section=0x564
+CreateFileMappingW 185 MiB section=0x568
+QueryInterface(ID3D12Device3) hr=0x00000000
+OpenExistingHeapFromFileMapping hr=0x00000000 heap=0x14b898aa4b0
+heap desc size=193986560 align=0x10000 flags=0x421
+GetNodeCount=1 desc bytes=[00000001, 00000000, 00000000, 00000000, 0ae00000, 00000000, 00000001, 00010001, 00000000, 00000001, 00000000, 00000001, 00000014, 00000000]
+CreatePlacedResource offset=0x0 width=182452224 layout=1 flags=0x14 -> hr=0x00000000 res=0x14c0fcd9b40
+info queue: 0 message(s)
+
+=== rtc-probe (same at the measured in-game offset 0x9e00000)
+debug layer enabled hr=0x00000000
+D3D12CreateDevice hr=0x00000000 device=0x2f2f3d0e170
+CreateFileMappingW 185 MiB section=0x564
+CreateFileMappingW 185 MiB section=0x568
+QueryInterface(ID3D12Device3) hr=0x00000000
+OpenExistingHeapFromFileMapping hr=0x00000000 heap=0x2f2f19268b0
+heap desc size=193986560 align=0x10000 flags=0x421
+GetNodeCount=1 desc bytes=[00000001, 00000000, 00000000, 00000000, 0ae00000, 00000000, 00000001, 00010001, 00000000, 00000001, 00000000, 00000001, 00000014, 00000000]
+CreatePlacedResource offset=0x9e00000 width=182452224 layout=1 flags=0x14 -> hr=0x80070057 res=0x0
+info queue: 1 message(s)
+  [0] ID3D12Device::CreatePlacedResource: The resource doesn't fit onto the heap at the HeapOffset. The resource size is 182452224. The heap size is 193986560. The HeapOffset is 165675008.
+
+=== rtc-probe (control: 4 KiB buffer, flags 0x4, device heap without SHARED_CROSS_ADAPTER)
+debug layer enabled hr=0x00000000
+D3D12CreateDevice hr=0x00000000 device=0x2544183ecd0
+CreateFileMappingW 185 MiB section=0x564
+CreateHeap(185 MiB) hr=0x00000000 heap=0x254c8043040
+heap desc size=193986560 align=0x10000 flags=0x0
+GetNodeCount=1 desc bytes=[00000001, 00000000, 00000000, 00000000, 00001000, 00000000, 00000001, 00010001, 00000000, 00000001, 00000000, 00000001, 00000004, 00000000]
+CreateCommandQueue (sanity) -> hr=0x00000000 queue=0x254c804c110
+CreatePlacedResource offset=0x0 width=4096 layout=1 flags=0x4 -> hr=0x00000000 res=0x254c804a5d0
+CreateCommittedResource (sanity) -> hr=0x00000000 res=0x254c8049940
+info queue: 0 message(s)
+

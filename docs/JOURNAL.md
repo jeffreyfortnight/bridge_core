@@ -374,3 +374,26 @@
   the exact validation message, or compare against a machine where buffers do create.
 - [Risks] the probe creates real D3D12 resources and a 185 MiB section; it is a diagnostic binary, not
   part of the runtime path, and must never ship with the proxies.
+## 2026-12-03 — entry 027: the buffer refusal is a console flag, the next wall is the heap offset
+
+- [Done] installed nothing: the D3D12 debug layer was already present and signed. The earlier
+  "unavailable" verdict was a wrong `IID_ID3D12InfoQueue` in `rtc-probe`; the local SDK header gives
+  `0742a90b-c387-483f-b946-30a7e4e61458`. With it, `D3D12GetDebugInterface` returns `S_OK`.
+- [MEASURED] the runtime names the rule: `Flags has unrecognized bits … 0x20000` for the game's
+  `0x20004`; `ALLOW_CROSS_ADAPTER must be specified if and only if SHARED_CROSS_ADAPTER` for `0x4`.
+  The section heap reports flags `0x421`, so the PC flags are `0x14`, and a 174 MiB buffer then
+  places with `hr=0`. Textures worked because their flags word was 0.
+- [Done] slot 0x85 now translates the flags on a copy of the description: PC mask `0x1FF`,
+  `ALLOW_CROSS_ADAPTER` follows the heap. New `RTC_D3D12_DEBUG=1` enables the layer before device
+  creation and logs the info queue on failure. Both flags stay OFF by default.
+- [MEASURED] game run pid 19268: `desc flags 0x20004 -> 0x14`; the next message is
+  `The resource doesn't fit … resource 182452224, heap 193986560, HeapOffset 165675008`.
+- [MEASURED] the VA is at offset `0xb00000` in a `0xb900000` reservation (alloc_shim region line),
+  and `0xb00000 + 0xae00000 = 0xb900000`; the probe places 174 MiB at `0xb00000` with `hr=0`. The
+  code used the section page offset `0x9e00000` (158 MiB) instead.
+- [What it means] the description wall is gone. The next wall is the heap model: section page offset
+  is not reservation offset, and a 158 MiB section offset cannot hold a 174 MiB buffer.
+- [Next] decide the heap model (ADR): keep byte identity between the game's VA and the placed
+  resource, or accept the section's physical layout. A counterexample run is in P-0020.
+- [Risks] placing at 11 MiB succeeds but would alias section bytes that are not the VA's bytes until
+  the section is 1:1 with the reservation. Do not enable the path in a normal run.

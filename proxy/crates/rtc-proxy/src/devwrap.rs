@@ -546,6 +546,91 @@ type CreateFn = unsafe extern "system" fn(*mut c_void, u32, *const Guid, *mut *m
 
 static REAL_CREATE: AtomicUsize = AtomicUsize::new(0);
 
+// {344488b7-6846-474b-b989-f027448245e0} ID3D12Debug, {0742a90b-c387-483f-b946-30a7e4e61458}
+// ID3D12InfoQueue (PRECEDENT: public d3d12sdklayers.h 10.0.22621).
+const IID_PC_DEBUG: Guid = Guid {
+    d1: 0x3444_88b7,
+    d2: 0x6846,
+    d3: 0x474b,
+    d4: [0xb9, 0x89, 0xf0, 0x27, 0x44, 0x82, 0x45, 0xe0],
+};
+const IID_PC_INFOQUEUE: Guid = Guid {
+    d1: 0x0742_a90b,
+    d2: 0xc387,
+    d3: 0x483f,
+    d4: [0xb9, 0x46, 0x30, 0xa7, 0xe4, 0xe6, 0x14, 0x58],
+};
+
+fn debug_layer_enabled() -> bool {
+    matches!(std::env::var("RTC_D3D12_DEBUG").ok().as_deref(), Some("1"))
+}
+
+/// `RTC_D3D12_DEBUG=1`: turn on the PC debug layer before the device exists, so the runtime can
+/// name the exact rule a translated description breaks. Default OFF; a diagnostic, not a fix.
+unsafe fn enable_debug_layer() {
+    let name: Vec<u16> = "d3d12.dll\0".encode_utf16().collect();
+    let h = LoadLibraryExW(name.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if h.is_null() {
+        dlog!("debug layer: LoadLibraryExW(d3d12.dll) failed");
+        return;
+    }
+    let p = GetProcAddress(h, b"D3D12GetDebugInterface\0".as_ptr());
+    if p.is_null() {
+        dlog!("debug layer: D3D12GetDebugInterface not found");
+        return;
+    }
+    let get: unsafe extern "system" fn(*const Guid, *mut *mut c_void) -> i32 =
+        core::mem::transmute(p);
+    let mut dbg: *mut c_void = null_mut();
+    let hr = get(&IID_PC_DEBUG, &mut dbg);
+    if hr < 0 || dbg.is_null() {
+        dlog!("debug layer: D3D12GetDebugInterface hr={:#x} -> unavailable", hr as u32);
+        return;
+    }
+    let vt = *(dbg as *const *const usize);
+    let enable: unsafe extern "system" fn(*mut c_void) = core::mem::transmute(*vt.add(3));
+    enable(dbg);
+    release_com(dbg);
+    dlog!("debug layer enabled; info queue messages are logged on a failed placement");
+}
+
+/// Last few messages the debug layer stored for this device. Only called with the layer on.
+unsafe fn log_info_queue(device: *mut c_void, n: u32) {
+    let vt = *(device as *const *const usize);
+    let qi: QiFn = core::mem::transmute(*vt);
+    let mut q: *mut c_void = null_mut();
+    let hr = qi(device, &IID_PC_INFOQUEUE, &mut q);
+    if hr < 0 || q.is_null() {
+        dlog!("DEV slot=0x85 (#{}) info queue unavailable hr={:#x}", n, hr as u32);
+        return;
+    }
+    let qvt = *(q as *const *const usize);
+    let count: unsafe extern "system" fn(*mut c_void) -> u64 = core::mem::transmute(*qvt.add(8));
+    let get: unsafe extern "system" fn(*mut c_void, u64, *mut u8, *mut usize) -> i32 =
+        core::mem::transmute(*qvt.add(5));
+    let total = count(q);
+    dlog!("DEV slot=0x85 (#{}) info queue: {} message(s)", n, total);
+    let mut i = total.saturating_sub(4);
+    while i < total {
+        let mut size = 0usize;
+        get(q, i, null_mut(), &mut size);
+        if size > 0 {
+            let mut buf = vec![0u8; size];
+            if get(q, i, buf.as_mut_ptr(), &mut size) >= 0 {
+                // D3D12_MESSAGE: Category u32, Severity u32, ID u32, pad, pDescription, len
+                let p_desc = *(buf.as_ptr().add(16) as *const *const u8);
+                let len = *(buf.as_ptr().add(24) as *const usize);
+                if !p_desc.is_null() && len > 1 {
+                    let text = core::slice::from_raw_parts(p_desc, len - 1);
+                    dlog!("DEV slot=0x85 (#{}) d3d12[{}] {}", n, i, String::from_utf8_lossy(text));
+                }
+            }
+        }
+        i += 1;
+    }
+    release_com(q);
+}
+
 unsafe fn real_create() -> Option<CreateFn> {
     let c = REAL_CREATE.load(Relaxed);
     if c != 0 {
@@ -596,6 +681,10 @@ pub unsafe extern "system" fn d3d12_xbox_create_device(
     }
 
     let Some(create) = real_create() else { return E_FAIL };
+    // Must precede device creation: the layer only wraps devices created after it is enabled.
+    if debug_layer_enabled() {
+        enable_debug_layer();
+    }
 
     // `adapter` is an Xbox-side value, so we always ask the PC runtime for its default adapter.
     let mut real: *mut c_void = null_mut();
@@ -918,8 +1007,9 @@ pub fn install_overrides_more() {
 // Known limits (UNKNOWN until run):
 //   * a region created via MapViewOfFileEx (see phys_map.rs) is MEM_MAPPED, not MEM_PRIVATE; whether
 //     OpenExistingHeapFromAddress accepts it is UNKNOWN. If it refuses, the honest answer stays a failure.
-//   * the description may carry console-only layout/flag values; they are forwarded unchanged and the PC
-//     runtime decides (E_INVALIDARG is the expected honest outcome for such a description).
+//   * the description is forwarded byte-for-byte except `Flags`: console-only bits are dropped and
+//     ALLOW_CROSS_ADAPTER follows the heap (MEASURED 2026-12-03, rtc-probe). `Layout` is not touched:
+//     the measured buffer description already carries ROW_MAJOR.
 //   * the returned resource is a raw PC object (no resource wrapper exists in objwrap.rs).
 //   * the heap reference is intentionally leaked: whether a placed resource keeps its heap alive is UNKNOWN.
 
@@ -949,6 +1039,11 @@ const PC_CREATE_RESERVED_RESOURCE: usize = 30; // ID3D12Device, right after Crea
 const D3D12_RESOURCE_STATE_COMMON: u32 = 0;
 const STATE_SENTINEL: u32 = 0xFFFF_FFFF; // MEASURED as r9 at the call site; meaning HYPOTHESIS
 const RESOURCE_DESC_PC_BYTES: usize = 56; // sizeof(D3D12_RESOURCE_DESC) on PC (PRECEDENT)
+/// Every flag the PC header defines (NONE..RAYTRACING_ACCELERATION_STRUCTURE). Bit 0x20000 is
+/// console-only: the PC runtime rejects it as "unrecognized" (MEASURED 2026-12-03, rtc-probe).
+const PC_RESOURCE_FLAGS_MASK: u32 = 0x1FF;
+const RESOURCE_FLAG_ALLOW_CROSS_ADAPTER: u32 = 0x10;
+const HEAP_FLAG_SHARED_CROSS_ADAPTER: u32 = 0x20;
 
 static SLOT85_CALLS: AtomicU32 = AtomicU32::new(0);
 
@@ -975,6 +1070,21 @@ fn translate_initial_state(state: u32) -> u32 {
 /// Pure offset computation, kept separate so it can be unit-tested.
 fn heap_offset(va: usize, allocation_base: usize) -> Option<u64> {
     va.checked_sub(allocation_base).map(|d| d as u64)
+}
+
+/// PC translation of the console resource flags, kept separate so it can be unit-tested.
+/// MEASURED 2026-12-03 (rtc-probe): the PC runtime rejects bit 0x20000 as unrecognized and
+/// requires ALLOW_CROSS_ADAPTER iff the heap is SHARED_CROSS_ADAPTER. Returns
+/// `(pc_flags, dropped_console_bits)`.
+fn translate_resource_flags(flags: u32, heap_flags: u32) -> (u32, u32) {
+    let mut pc = flags & PC_RESOURCE_FLAGS_MASK;
+    let dropped = flags & !PC_RESOURCE_FLAGS_MASK;
+    if heap_flags & HEAP_FLAG_SHARED_CROSS_ADAPTER != 0 {
+        pc |= RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+    } else {
+        pc &= !RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+    }
+    (pc, dropped)
 }
 
 unsafe fn release_com(p: *mut c_void) {
@@ -1173,31 +1283,50 @@ unsafe extern "system" fn create_placed_resource_x(
 
     // ADR-0002 step: measure the heap instead of guessing its size. `ID3D12Heap::GetDesc` is
     // vtable slot 8 (QI/AddRef/Release/3x private data/SetName/GetDevice precede it, PRECEDENT).
-    if matches!(std::env::var("RTC_SLOT85_DIAG").ok().as_deref(), Some("1")) && !heap.is_null() {
-        let hvt = *(heap as *const *const usize);
-        let get_desc: unsafe extern "system" fn(*mut c_void, *mut u8) =
-            core::mem::transmute(*hvt.add(8));
-        let mut words = [0u64; 6];
-        get_desc(heap, words.as_mut_ptr() as *mut u8);
+    // The flags decide ALLOW_CROSS_ADAPTER on the resource (MEASURED 2026-12-03, rtc-probe).
+    let hvt = *(heap as *const *const usize);
+    let get_desc: unsafe extern "system" fn(*mut c_void, *mut u8) =
+        core::mem::transmute(*hvt.add(8));
+    let mut heap_words = [0u64; 6];
+    get_desc(heap, heap_words.as_mut_ptr() as *mut u8);
+    let heap_flags = heap_words[5] as u32;
+    if matches!(std::env::var("RTC_SLOT85_DIAG").ok().as_deref(), Some("1")) {
         dlog!(
             "DEV slot=0x85 (#{}) heap desc size={} bytes ({:#x}) align={:#x} flags={:#x}",
-            n, words[0], words[0], words[4], words[5] as u32
+            n, heap_words[0], heap_words[0], heap_words[4], heap_flags
         );
     }
 
-    // 4. Placed resource. riid and clear value are forwarded unchanged.
+    // 4. Placed resource on a translated copy of the description: game memory is never patched.
     let st = translate_initial_state(state);
     if st != state {
         dlog!("DEV slot=0x85 (#{}) state {:#x} -> {:#x} (HYPOTHESIS: sentinel means unspecified)", n, state, st);
     }
+    let old_flags = unsafe { *(desc as *const u32).add(12) };
+    let (pc_flags, dropped) = translate_resource_flags(old_flags, heap_flags);
+    let mut desc_copy = [0u64; RESOURCE_DESC_PC_BYTES / 8];
+    unsafe {
+        core::ptr::copy_nonoverlapping(desc as *const u8, desc_copy.as_mut_ptr() as *mut u8, RESOURCE_DESC_PC_BYTES);
+    }
+    // D3D12_RESOURCE_DESC::Flags is dword 12 (offset 48); it shares its qword with tail padding.
+    desc_copy[6] = (desc_copy[6] & !0xffff_ffff) | pc_flags as u64;
+    if pc_flags != old_flags {
+        dlog!(
+            "DEV slot=0x85 (#{}) desc flags {:#x} -> {:#x} (heap flags {:#x}, dropped {:#x})",
+            n, old_flags, pc_flags, heap_flags, dropped
+        );
+    }
     let place: PlacedFn = core::mem::transmute(*rvt.add(PC_CREATE_PLACED_RESOURCE));
     let mut res: *mut c_void = null_mut();
-    let hr = place(real, heap, heap_offset, desc, st, clear, iid, &mut res);
+    let hr = place(real, heap, heap_offset, desc_copy.as_ptr() as *const c_void, st, clear, iid, &mut res);
     dlog!("DEV slot=0x85 (#{}) REAL CreatePlacedResource hr={:#x} res={:p} off={:#x}", n, hr as u32, res, heap_offset);
 
     if hr < 0 || res.is_null() {
         // Fail closed: do not hand back a heap, do not claim success. (The heap reference is dropped here
         // because no resource depends on it.)
+        if debug_layer_enabled() {
+            log_info_queue(real, n);
+        }
         release_com(heap);
         return if hr < 0 { hr } else { E_FAIL };
     }
@@ -1229,5 +1358,21 @@ mod slot85_tests {
     fn slot_and_offset_agree() {
         assert_eq!(SLOT_85 * 8, 0x428);
         assert_eq!(core::mem::size_of::<MemoryBasicInformation>(), 48);
+    }
+
+    #[test]
+    fn console_flag_bits_are_dropped() {
+        // The measured in-game description: UOA + console-only 0x20000.
+        assert_eq!(translate_resource_flags(0x2_0004, 0), (0x4, 0x2_0000));
+        assert_eq!(translate_resource_flags(0x1_0004, 0x421), (0x14, 0x1_0000));
+    }
+
+    #[test]
+    fn cross_adapter_follows_the_heap() {
+        // Section heap reports SHARED | SHARED_CROSS_ADAPTER (0x421): the PC rule needs 0x10.
+        assert_eq!(translate_resource_flags(0x2_0004, 0x421), (0x14, 0x2_0000));
+        // A normal heap does not: 0x10 must be removed or creation fails.
+        assert_eq!(translate_resource_flags(0x14, 0), (0x4, 0));
+        assert_eq!(translate_resource_flags(0x10, 0x20), (0x10, 0));
     }
 }

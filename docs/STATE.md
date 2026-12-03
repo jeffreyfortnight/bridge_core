@@ -1,16 +1,16 @@
 # STATE — bridge_core
 
-Updated: 2026-12-03 08:20. Budget: 120 lines. This file wins over every other status document.
+Updated: 2026-12-03 09:55. Budget: 120 lines. This file wins over every other status document.
 
 ## Current phase
 
 E1k — the image reaches the guarded boolean at `IMG+0x19f4f58` and stops there. Device slot `0x85`
-is translated honestly (`RTC_DEV_SLOT85_IMPL=1`) and the real PC runtime rejects the call with
-`E_INVALIDARG`. The wall has not moved.
+is translated honestly (`RTC_DEV_SLOT85_IMPL=1`). Its `E_INVALIDARG` now has a MEASURED cause
+(description flags) and the next refusal has a MEASURED message (heap offset). The wall has not moved.
 
-## Current wall (MEASURED, run 21252)
+## Current wall (MEASURED, run 19268)
 
-`IMG+0x19f4f58`, `rax=0`, unchanged after the P-0019 translation.
+`IMG+0x19f4f58`, `rax=0`, unchanged after the P-0020 translation.
 
 Re-measured 2026-12-03 (runs 11740, 9484, 31080, 1880, 32560, 29732): the wall is still
 `IMG+0x19f4f58`, `int3`, `rax=0`, `eflags=0x246`. What is new is the surrounding picture:
@@ -22,29 +22,22 @@ Re-measured 2026-12-03 (runs 11740, 9484, 31080, 1880, 32560, 29732): the wall i
 - The image's own crash log is reachable: it wants a writable `T:`. Mapped to
   `%LOCALAPPDATA%\rtc\tmp`, the image writes `…crash.log` (`Game State: System Init`, `Frame: 0`)
   and a 26 MB minidump. The log records game state only, never the fault address.
-- A first-chance VEH in the layer now reports faults with module names. With
-  `RTC_DEV_SLOT85_IMPL=1` the image raises `0xE06D7363` (C++), chain
-  `D3D12Core.dll -> d3d12_xs.dll -> IMG+0x1e86853` — the slot-0x85 call site. Without the flag
-  that exception does not occur. So the opt-in translation does not move the wall and adds a
-  crash of its own: keep it off.
+- The D3D12 debug layer is available and signed (MEASURED 2026-12-03). The earlier "unavailable"
+  verdict was a wrong `IID_ID3D12InfoQueue` in `rtc-probe`; it now names every refusal.
+- Slot 0x85 (`va=0x21dc6da0000`, `riid=ID3D12Resource`, `state=0xffffffff`, 174.0 MiB buffer): the
+  original description is rejected for console-only flag `0x20000` and a missing
+  `ALLOW_CROSS_ADAPTER` (the section heap reports `SHARED_CROSS_ADAPTER`, flags `0x421`). With
+  flags `0x14` a 174 MiB buffer places at offset 0 **and at `0xb00000`** with `hr=0`.
+- The VA is at offset `0xb00000` in a `0xb900000` reservation; `0xb00000 + 0xae00000 = 0xb900000`.
+  The code opens the whole section as a 185.0 MiB heap but places at the **section page offset**
+  `0x9e00000` (158.0 MiB): `The resource doesn't fit … HeapOffset 165675008`. The section layout is
+  not 1:1 with the reservation (158 vs 11 MiB), so placing at 11 MiB would alias other bytes.
+  Whether the image needs VA/resource byte identity is UNKNOWN.
+- With `RTC_DEV_SLOT85_IMPL=1` the image raises `0xE06D7363` (C++) inside `D3D12SDKLayers` after the
+  refusal; without the flag that exception does not occur. Keep the flag off outside diagnostics.
 
-
-Evidence: `docs/evidence/P-0019/rtc-21252.log`, `docs/evidence/P-0019/slot85-run.typed.log`
-(redacted, reproducible with `tools/redact.py`).
-
-- `va=0x2746a2b0000`, `riid` = `ID3D12Resource`, `state=0xffffffff`, `clear=0`, `out` writable.
-- `OpenExistingHeapFromAddress hr=0x0`, real `CreatePlacedResource hr=0x80070057 (E_INVALIDARG)`.
-- The description word 4 is `0xAE00000` = **182,452,224 bytes = 174.0 MiB** (MEASURED: the raw word in
-  `docs/outbox/RQ-0014.md`; the decimal 174,483,456 that earlier docs quoted was a bad conversion in
-  an external answer and is withdrawn).
-- The VA is not a 64 KiB heap. It is one piece of a 185.0 MiB placeholder reservation at
-  `0x274697b0000` (`0xb900000`), split into 10 + 1 + 27 + 47 + 100 MiB. Slot `0x85` receives the
-  27.0 MiB piece. `VirtualQuery` reports `0x10000` because our own `MapViewOfFileEx` creates one
-  64 KiB view per page: the view size is our mapping granularity, not the heap size.
-- So the honest relation is 174.0 MiB requested against a 27.0 MiB piece (6.4×), and against a
-  64 KiB view (2784×). Either way it cannot fit, but the model "place one resource into this piece"
-  is itself doubtful: a 174 MiB resource cannot be placed in any single piece of that 185 MiB
-  reservation. What slot `0x85` really is stays UNKNOWN.
+Evidence: `docs/evidence/P-0019/`, `docs/evidence/P-0020/` (redacted, reproducible with
+`tools/redact.py`).
 
 Of the four `call rel32` candidates in the 96 bytes before the `int3`, only the last is directly
 guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; int3` (`RQ-0011`).
@@ -60,7 +53,7 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
 - File trace works: `FILE <api> path=… ret=… gle=…` lines in the layer log.
 - Placeholder reserve/split/replace via `VirtualAlloc2`; physical pages via `MapViewOfFileEx`;
   all map/unmap calls returned `1` with `gle=0`.
-- Unit tests (MEASURED 2026-12-03): `gfx_x` 60/60, `alloc_shim` 37/37, `rtc_layer` 4/4, 0 failed.
+- Unit tests (MEASURED 2026-12-03): `gfx_x` 62/62, `alloc_shim` 46/46, `rtc_layer` 4/4, 0 failed.
   `rtc_launcher` still has none.
 
 ## Closed walls
@@ -76,16 +69,11 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
 
 ## Next
 
-1. ADR-0004 measured: the section heap opens at **185.0 MiB** (`GetDesc` = `0xb900000`), the VA maps
-   to section offset **158.0 MiB**, the resource needs **174.0 MiB** — 332 > 185.
-2. External harness `rtc-probe` reproduces the refusal outside the game and narrows it: **textures
-   create fine, buffers fail at every size, offset, layout and flag combination**. The refusal is
-   buffer-specific on this runtime, not heap- or size-specific.
-3. The debug layer is unavailable here (`D3D12GetDebugInterface` → no info queue). Getting the exact
-   validation message needs the Windows "Graphics Tools" optional feature — a system change, ask the
-   owner first.
-4. Keep `RTC_SLOT85_HEAP` and `RTC_DEV_SLOT85_IMPL` off: the section path works, the buffer does not.
-5. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
+1. Decide the heap model (new ADR): (a) lay the page pool out 1:1 with each reservation, (b) place
+   at the reservation offset and accept the section bytes, (c) give slot 0x85 a device heap with no
+   VA identity. The description is no longer the blocker; the backing layout is.
+2. `RTC_DEV_SLOT85_IMPL` and `RTC_SLOT85_HEAP` stay off; `RTC_D3D12_DEBUG` is a diagnostic only.
+3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
    Routine builds, unit tests and diagnostic launches are pre-authorized.
 
 ## Decisions
@@ -103,7 +91,8 @@ guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, `test al,al; jne +1; i
 ## Risks
 
 - The device may need a real translating object, not forwarding — the largest subsystem so far.
-- The resource object behind slot `0x85` is missing; the honest translation returns `E_INVALIDARG`.
+- A placement at the reservation offset (11 MiB) would succeed but alias section bytes that are not
+  the VA's bytes until the pool is 1:1 with the reservation. Do not enable it as a fix.
 - `OpenExistingHeapFromAddress` accepts a `MEM_MAPPED` region here (MEASURED); whether such a heap
   can back placed resources is a separate, still UNKNOWN question.
 - Factory and file objects are real over Win32, but the queue/status-array side is still

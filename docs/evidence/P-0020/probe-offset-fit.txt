@@ -1,0 +1,12 @@
+﻿=== rtc-probe (game description at the VA's reservation offset: 174 MiB, flags 0x14, offset 0xb00000)
+
+debug layer enabled hr=0x00000000
+D3D12CreateDevice hr=0x00000000 device=0x24deabe07c0
+CreateFileMappingW 185 MiB section=0x578
+CreateFileMappingW 185 MiB section=0x57c
+QueryInterface(ID3D12Device3) hr=0x00000000
+OpenExistingHeapFromFileMapping hr=0x00000000 heap=0x24e312c0420
+heap desc size=193986560 align=0x10000 flags=0x421
+GetNodeCount=1 desc bytes=[00000001, 00000000, 00000000, 00000000, 0ae00000, 00000000, 00000001, 00010001, 00000000, 00000001, 00000000, 00000001, 00000014, 00000000]
+CreatePlacedResource offset=0xb00000 width=182452224 layout=1 flags=0x14 -> hr=0x00000000 res=0x24e3137b9a0
+info queue: 0 message(s)
