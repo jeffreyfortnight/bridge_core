@@ -553,3 +553,14 @@
   `IMG+0x247af2d` is not a descriptor heap.
 - [Next] Check the committed-resource path and the XMem pool records instead. The range's low end is
   zero, which points at an (offset, length) record rather than at a pointer pair.
+
+## 2026-12-03 — entry 035: the range is an (offset, size) pair filled by a callee
+
+- [MEASURED] In the init routine: `mov dword [rsp+0x70],eax` and `mov dword [rsp+0x78],0` at
+  `IMG+0x247a147`, then `lea rdi,[rsp+0x70]` at `IMG+0x247ad2c` passed to a callee that fills the pair,
+  and only then the `sub/add/cmp 0x1FFFFF` check. So the two slots are an offset and a length.
+- [MEASURED] At the break: offset `0`, length `0x4000000`. `RTC_D3D12_DEBUG=1` produces no info-queue
+  message before the break, so this is the image's own invariant, not a PC validation failure.
+- [Note] 64 MiB is exactly `4096*4096*4`; a 4096-square RGBA texture is the first candidate, a 64 MiB
+  buffer the second.
+- [Next] Name the callee at `IMG+0x247ad34` (it receives the description and returns offset+size).
