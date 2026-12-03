@@ -222,3 +222,23 @@
   decide ADR-0001 and ADR-0002, then P3 (slot-85 module) or the boolean trace.
 - [Risks] Local `main` and `origin/main` are two different trees (`0a1f176` vs `81f46dc`); publishing
   from the local tree would push real names and paths. The publication model must be decided.
+## 2026-12-03 — entry 020: decisions, license, published mirror
+
+- [Done] Owner answered four questions. Recorded: license MIT; ADR-0002 accepted (NO_FIT);
+  GitHub must always contain every file an external reviewer needs; sandbox restriction lifted for
+  builds/tests.
+- [Done] `LICENSE` (MIT) added, ADR-0001 and ADR-0002 marked ACCEPTED.
+- [Done] `tools/publish.py`: builds `.public/` from `git ls-files`, applies `tools/redact.py` rules,
+  refuses to finish when a declared local string survives, `--push` force-pushes the mirror to
+  `origin main`. Local `main` is never pushed.
+- [MEASURED] `python tools/publish.py` -> 121 files written, 0 blocked.
+- [MEASURED] `.public/rtc` and `.public/proxy` build standalone (`cargo build --release --locked`),
+  so the mirror is self-sufficient for a reviewer.
+- [MEASURED] pushed `81f46dc -> 4e4db91` to `origin main`; `git ls-tree -r FETCH_HEAD` = 121 files,
+  including LICENSE, AGENTS.md, docs/adr, docs/evidence, tools/publish.py.
+- [What it means] The public repo is now generated from the working tree, so it cannot silently lag
+  behind, and the local tree keeps real names.
+- [Next] Trace the producer of the guarded boolean at `IMG+0x2478440`; measure the heap with
+  `ID3D12Heap::GetDesc` before touching slot 0x85 again.
+- [Risks] Force-push replaced the previous public history (single commit). The old tree is kept at
+  `.workbuddy-ai/tmp/external-review-clone` if it is ever needed.
