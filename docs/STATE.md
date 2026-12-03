@@ -4,8 +4,10 @@ Updated: 2026-12-03 11:58. Budget: 120 lines. This file wins over every other st
 
 ## Current phase
 
-E1k — the memory wall is closed under an opt-in model (ADR-0005 accepted); the image now dies inside
-the descriptor-heap path. Default behaviour is unchanged.
+E1k — five walls behind us in one session: the heap model (ADR-0005), the descriptor-heap handle ABI,
+the console allocation answer, the committed-resource call and the descriptor-handle base assert. The
+image now runs its device-init routine into a 2 MiB range check. Default behaviour is unchanged; every
+translation is an opt-in flag. No frame yet.
 
 ## Reproduction (MEASURED 2026-12-03, `docs/evidence/P-0022/`)
 
