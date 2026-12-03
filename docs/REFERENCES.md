@@ -9,6 +9,34 @@
 |---|---|---|
 | Local reference project (read-only) | REPORTED, проверено чтением docs | Идея observe-first; entry-spin до CRT; IAT как единая точка перехвата; экспорт-хук аллокатора как отпечаток образа; классы памяти StaticGpu/AccelStruct/Stream/HotBig/Readback; иерархия гейтов и честные метки |
 | Local SDK headers from the GDKX archive | MEASURED, read-only | Сигнатуры `alloc_shim`, `gfx_x`, `apu_x`; размер и offsets `VmConfig` (32 байта, align 8); frame-pacing `SetFrameIntervalX`, `ScheduleFrameEventX`, `WaitFrameEventX`, типы событий 0 = ORIGIN, 1 = DISPLAY_VBLANK, 2 = DISPLAY_FLIP |
+
+## GDKX — источник истины по консольным контрактам (обязательно к использованию)
+
+Архив: `C:/unreal_project/GDKX/Xbox-DEV-2026-10-Microsoft-GDKX-10.0.26100.9661.zip` (~21.9 ГБ).
+Это **внешний контейнер** с восемью внутренними ZIP; читать без распаковки: `zipfile` внутри `zipfile`.
+Два полезных вложенных архива:
+
+- `Files/2026.10-GDKX-MarkdownDocsOnly.ZIP` — 9041 файл справочника консольного API (`gc/reference/...`,
+  `features/graphics/d3d12x/...`). Здесь лежат точные контракты.
+- `Files/2026.10-GDKX-SamplesOnly.ZIP` — 9101 файл с примерами и заголовками (`ID3D12XboxCounterSet.h`,
+  DirectXTex/DirectXMesh), где бывают нужны layout'ы.
+
+Уже использовано (`d3d12x-differences-from-pc.md`, `id3d12device_createcomputepipelinestatex.md`,
+`d3d12xbox_extended_compute_pipeline_state_desc.md`, `d3d12xbox_serialize_compute_pipeline_state.md`,
+`d3d12xbox_deserialize_shader.md`), все MEASURED-чтением:
+
+- **`CreateComputePipelineStateX(pBaseDesc, NumExtendedDescs, pExtendedDescs, riid, ppPipelineState)`**, где
+  `pBaseDesc` — обычный `D3D12_COMPUTE_PIPELINE_STATE_DESC*`. Наш маппинг головы в PC-дескриптор (P-0029)
+  **совпал с официальным контрактом**: голова `{root,{code,size}}` = `pBaseDesc`, а `ext_count` = `NumExtendedDescs`.
+- Расширения (`D3D12XBOX_EXTENDED_COMPUTE_PIPELINE_STATE_DESC` → `D3D12XBOX_COMPUTE_SHADER_LIMITS_DESC`) —
+  это консольные лимиты шейдера; наш образ передаёт `NumExtendedDescs=0`, транслировать нечего.
+- Консольный возврат `S_RUNTIME_COMPILATION` (Xbox-only): успех, но драйвер перекомпилировал шейдеры.
+- Сериализованный PSO: `D3D12XBOX_SERIALIZE_COMPUTE_PIPELINE_STATE { pPacket, pMetaData, CS }`, а
+  `D3D12XBOX_DESERIALIZE_SHADER { pGpuInstructions, GpuInstructionsSize, pMetaData, MetaDataSize }` —
+  это контракт метода `0x218` (наш RA-0007). **`CS` — это сырые GPU-инструкции консоли (RDNA2), которые GPU
+  исполняет на месте, выровненные на 256**; на PC-хосте такой байткод не JIT-ится. Это подтверждает ADR-0007.
+
+Правило: консольный контракт по любому API/структуре/флагу — сначала искать здесь, а не гадать.
 | External browser agent, RA-0001 | UNTRUSTED → частично принято | Две artifact-архитектуры, suspended injection, observe-трамплины, E0–E9 |
 | External browser agent, RA-0002 | UNTRUSTED → принято после E0 | Отложенная инициализация вне loader lock, `naked_asm!` таблица, split manifests |
 | External browser agent, RA-0003 | UNTRUSTED → принято после проверки | Mode B proxy pack, дочерний PATH, pull-bridge через `rtc_proxy_info`, preflight/check |

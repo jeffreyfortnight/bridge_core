@@ -98,6 +98,18 @@ but the image still stops — a needed pipeline cannot be dropped.
 | 15 | device slot `0x1f0` | `CreateComputePipelineStateX` answers `E_NOTIMPL` | P-0029 console compute-PSO → real PC pipelines |
 | 16 | host fault in call #49 | the raw BVH-builder container faults the host | OPEN — console→DXIL translation needed, ADR-0007 |
 
+## Sources of record (read before inventing)
+
+- **GDKX** `C:/unreal_project/GDKX/Xbox-DEV-2026-10-Microsoft-GDKX-10.0.26100.9661.zip` — the Xbox API
+  reference and headers. Outer container of 8 inner ZIPs; read without extracting. Use it FIRST for any
+  console signature/struct/flag. It confirmed the P-0029 mapping
+  (`CreateComputePipelineStateX(pBaseDesc, NumExtendedDescs, pExtendedDescs, riid, out)`) and the
+  serialized-PSO contract (ADR-0007). See `docs/REFERENCES.md`.
+- **Darner/VIctory** (mirror `git.gtahub.st/github/tyr0nsur--Darner`; local copy
+  `.workbuddy-ai/tmp/darner/darner`, long-term the `Darner-main.zip` next to the repo root) — the
+  console-shader/D3D12 layer. Gave P-0028 (`root.rs`), P-0029 (`pipeline.rs::create_compute_x`),
+  P-0030/ADR-0007 (`pipeline/host.rs`, `spill.rs`, `docs/fork-ray-tracing.md`). Ideas only, never code.
+
 ## Next
 
 1. Prove or refute cheaply that our 48 "ok" compute pipelines are actually executed by the host, not

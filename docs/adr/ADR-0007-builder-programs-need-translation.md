@@ -28,6 +28,17 @@ memory shortage — yet the host `CreateComputePipeline` call **faults inside** 
   `memory.rs`), on top of the translator itself (`darner-shader`, ~4 MB source, plus a shader test
   harness). Hardware OC instruction emulation lives there too.
 
+## What the GDKX reference confirms (MEASURED, read-only)
+
+`id3d12device_createcomputepipelinestatex.md` gives the console signature
+`CreateComputePipelineStateX(const D3D12_COMPUTE_PIPELINE_STATE_DESC* pBaseDesc, UINT NumExtendedDescs,
+const D3D12XBOX_EXTENDED_COMPUTE_PIPELINE_STATE_DESC* pExtendedDescs, REFIID, void**)`. So our P-0029
+mapping is right: the head is an ordinary **PC** `D3D12_COMPUTE_PIPELINE_STATE_DESC`, and the only
+console extra is the shader-limits extension list (our image passes none). The description says nothing
+about translating the bytecode: the console takes console GPU instructions. The serializer contract
+(`D3D12XBOX_DESERIALIZE_SHADER`: `pGpuInstructions`, raw and 256-aligned, executed in place) confirms
+the `CS` of a console PSO is **console GPU code**, not PC DXIL — which is why the host faults on it.
+
 ## Decision
 
 Do **not** forward the BVH-builder compute programs raw to the host (the current path: it faults the

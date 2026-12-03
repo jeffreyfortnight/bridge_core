@@ -763,3 +763,24 @@
 - [Risks] The likely reading (HYPOTHESIS) is that the host accepts our console bytecode but cannot JIT
   it, so the 48 "ok" pipelines and the E1k path may both need the translation before anything runs;
   unverified without the dispatch experiment.
+
+## 2026-12-03 — entry 044: GDKX as the contract source; the G:/T: drive view explained
+
+- [Done] Confirmed the GDKX archive is usable as the contract source of record
+  (`C:/unreal_project/GDKX/Xbox-DEV-2026-10-Microsoft-GDKX-10.0.26100.9661.zip`): it is an outer
+  container of 8 inner ZIPs; the Xbox API reference is `Files/2026.10-GDKX-MarkdownDocsOnly.ZIP`
+  (9041 files under `gc/reference/...`, `features/graphics/d3d12x/...`), samples/headers are
+  `Files/2026.10-GDKX-SamplesOnly.ZIP`. Readable without extracting (zip inside zip).
+- [MEASURED, GDKX] `id3d12device_createcomputepipelinestatex.md`:
+  `CreateComputePipelineStateX(const D3D12_COMPUTE_PIPELINE_STATE_DESC* pBaseDesc, UINT NumExtendedDescs,
+  const D3D12XBOX_EXTENDED_COMPUTE_PIPELINE_STATE_DESC* pExtendedDescs, REFIID, void**)`. Our P-0029
+  head mapping is **exactly** the official `pBaseDesc`; the only console extra is the shader-limits
+  extension list (our image passes none). `D3D12XBOX_DESERIALIZE_SHADER` (`pGpuInstructions`, raw,
+  256-aligned, executed in place) confirms a console PSO's `CS` is console GPU code, not PC DXIL —
+  the reason the host faults on it (ADR-0007). Recorded in `docs/REFERENCES.md`.
+- [Done] Wrote `docs/DRIVE-VIEW.md`: `G:`/`T:` are the console drive view the layer creates with
+  `DefineDosDeviceW` (`rtc-layer/dosdev.rs`); both are **plain mirrors of `C:` folders** (MEASURED:
+  a file written to `G:/` lands under the image folder on `C:`, `T:/x.dmp` = `%LOCALAPPDATA%\rtc\tmp\x.dmp`).
+  Nothing lives on them; a logoff/reboot clears the session-local mapping. Points at the non-elevated
+  removal limitation and the `map_drive = ""` rollback.
+- [Next] Unchanged from entry 043: dispatch experiment, then ADR-0007 path A or B.

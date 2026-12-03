@@ -31,6 +31,13 @@ Updated: 2026-12-03 15:40. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Do not forget
 
+- Sources of record: **GDKX** (`C:/unreal_project/GDKX/Xbox-DEV-2026-10-Microsoft-GDKX-10.0.26100.9661.zip`,
+  outer container of 8 inner ZIPs; the API reference is `Files/2026.10-GDKX-MarkdownDocsOnly.ZIP`; read
+  without extracting) — check it FIRST for any console signature/struct/flag. **Darner/VIctory** mirror
+  `git.gtahub.st/github/tyr0nsur--Darner` (local `.workbuddy-ai/tmp/darner/darner`, long-term the
+  `Darner-main.zip` next to the repo root) — ideas only. Details in `docs/REFERENCES.md`.
+- `G:` and `T:` are the layer's session-local console drive view (`docs/DRIVE-VIEW.md`); both are plain
+  mirrors of `C:` folders. A logoff/reboot clears them; `[target] map_drive=""` stops recreating them.
 - Observe-only: no game settings (resolution, FPS cap, DLSS, FG, RT, quality), payload root
   read-only, no copies.
 - Never paste `private/target-map.json`, `rtc/config/layer.toml`, `proxy/modules.toml`.
