@@ -1,7 +1,13 @@
-# apu_x: 1 import, signature UNKNOWN. Name below is the neutral alias from layer.toml.
-# Default 0: correct "failure" if the function returns BOOL/pointer/handle, "S_OK without output"
-# if HRESULT. Which one it is: read the instructions after the call at caller_rva (README, section 2.3).
-default ret=zero
+# apu_x: imports below, signatures UNKNOWN. Names are neutral aliases from layer.toml.
+# Fill locally: cargo run --release -p rtc-proxy-build -- gen --exe <path-to-image>
+#
+# Return policy: hr_notimpl, not zero.
+# For an HRESULT caller, 0 is S_OK with no out-parameter written - the fake success P-0007 removed
+# for cred_x. For a BOOL caller, 0x80004001 reads as TRUE, which is the opposite mistake. Neither
+# value is safe without a measured signature; we pick the one that cannot pass for success in an
+# HRESULT caller, and the first call is always traced (RTC_PROXY_TRACE_DIR).
+# Override without rebuilding: RTC_PROXY_RET_APU_X_<SYMBOL>=zero|true|arg0|0x<hex>
+default ret=hr_notimpl
 
 AcpHalAllocateShapeContexts
 AcpHalCreate

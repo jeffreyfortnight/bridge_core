@@ -1,6 +1,11 @@
-# chad_x: 5 imports, names and signatures UNKNOWN in this session.
+# chad_x: imports below, names and signatures UNKNOWN in this session.
 # Fill locally:  cargo run --release -p rtc-proxy-build -- gen --exe <path-to-image>
-default ret=zero
+#
+# Return policy: hr_notimpl, not zero - 0 would be S_OK without an out-parameter for an HRESULT
+# caller. A BOOL caller would read 0x80004001 as TRUE; that is the opposite mistake, accepted here
+# because a fake S_OK propagates silently while a wrong BOOL shows up on the first traced call.
+# Override without rebuilding: RTC_PROXY_RET_CHAD_X_<SYMBOL>=zero|true|arg0|0x<hex>
+default ret=hr_notimpl
 XDspActivate
 XDspConnectWithMaximumStreamLimit
 XDspDeactivate

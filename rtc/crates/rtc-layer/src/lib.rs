@@ -218,3 +218,54 @@ fn initialize_outside_loader_lock() -> Result<(), String> {
 
     Ok(())
 }
+#[cfg(test)]
+mod example_config_tests {
+    //! The shipped example must be usable: it has to carry every key the code reads, and it has to
+    //! reach the identity check and patch at least one slot. A "starter" that silently no-ops is a
+    //! trap, so the property is asserted instead of documented.
+    use crate::config::Config;
+
+    const EXAMPLE: &str = include_str!("../../../config/layer.example.toml");
+
+    fn example() -> Config {
+        Config::parse(EXAMPLE)
+    }
+
+    #[test]
+    fn example_parses() {
+        assert!(example().get("target", "exe").is_some());
+    }
+
+    #[test]
+    fn example_feeds_the_identity_check() {
+        let cfg = example();
+        assert!(cfg.get("target", "export_name").is_some(), "target.export_name");
+        assert!(cfg.get_u64("target", "expect_export_rva").is_some(), "target.expect_export_rva");
+    }
+
+    #[test]
+    fn example_has_the_layer_keys_the_code_reads() {
+        let cfg = example();
+        for key in ["dll", "log_dir", "proxy_dir", "scan_only", "modules"] {
+            assert!(cfg.get("layer", key).is_some(), "layer.{key}");
+        }
+        assert!(cfg.get_u64("layer", "tick_ms").is_some(), "layer.tick_ms");
+    }
+
+    #[test]
+    fn example_enables_at_least_one_module_with_one_slot() {
+        let cfg = example();
+        let modules = cfg.get("layer", "modules").expect("layer.modules");
+        let mut patched = 0usize;
+        for module in modules.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if !cfg.get_bool(module, "enabled") {
+                continue;
+            }
+            let section = format!("{module}.fn");
+            let slots = cfg.section(&section).count();
+            assert!(slots > 0, "module {module} is enabled but has no [<module>.fn] entries");
+            patched += slots;
+        }
+        assert!(patched > 0, "the example patches nothing: it would run as a silent no-op");
+    }
+}

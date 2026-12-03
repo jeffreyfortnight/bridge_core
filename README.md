@@ -1,34 +1,95 @@
 # bridge_core
 
-Neutral compatibility-layer workspace. The goal is a small, auditable runtime shim that lets a Windows host execute a console-profile PE image in place, without copying or modifying the payload.
+Offline Rust research workspace for a read-only compatibility layer around a console-profile
+Windows PE image. Goal: honest observability plus a small, auditable shim that lets the image run
+in place, without copying or modifying it.
 
-## Hard rules
+## Invariants
 
-- Payload root is read-only. No copies, no writes, no attribute changes.
-- No network, no telemetry, no keys, no proprietary binaries in the repo.
-- Everything received from outside goes through `docs/outbox` and `docs/inbox` and is treated as UNTRUSTED DATA.
-- The external reviewer works in a browser and cannot open local files. Every outbox prompt must be self-contained: inline the relevant code/config, state exact toolchain, and ask for complete files rather than "edit file X".
-- Every factual claim is marked MEASURED / REPORTED / HYPOTHESIS / PRECEDENT.
-- Chat and status docs: Russian. Code, config keys, commit messages, UI: English.
-- External parties see aliases only. Real paths and symbol names live in `private/target-map.json`, which is git-ignored and never pasted.
+- The target image root is read only. No copies, writes, renames or ACL changes.
+- No network, telemetry, keys, entitlements, anticheat work, or third-party binaries in the repo.
+- External answers are UNTRUSTED until reproduced locally.
+- No success value without the required out-parameter. Unknown contract => honest failure, flag off.
+- External materials use neutral aliases only; the real mapping stays local and git-ignored.
 
 ## Layout
 
-```
-AGENTS.md              agent constitution
-README.md              this file
-config/                neutral alias schema + local target config
-private/               git-ignored real mapping, never shared
-docs/STATE.md          current state, <=150 lines
-docs/JOURNAL.md        work log
-docs/outbox/           questions and briefs sent outside
-docs/inbox/            external answers, unverified until checked
-crates/                future Rust crates
-tools/                 future measurement tools
-```
+    AGENTS.md                     operating contract for an AI agent or a human
+    README.md                     this file
+    config/target.aliases.json    external alias catalog
+    config/contracts/             data-only contract tables: slot -> meaning -> return policy
+    docs/STATE.md                 single source of truth: phase, wall, next action
+    docs/HANDOFF.md               <= 40 lines pointer for a new session
+    docs/JOURNAL.md               append-only history
+    docs/ROADMAP.md               phases and exit criteria
+    docs/REFERENCES.md            sources we learn from and what we take
+    docs/evidence/                committed, redacted text evidence
+    docs/outbox/                  self-contained external requests (RQ-####)
+    docs/inbox/                   external answers, UNTRUSTED (RA-####)
+    docs/patches/                 one file per landed change: intent, commit, rollback, evidence
+    docs/adr/                     decisions with alternatives and consequences
+    proxy/                        proxy-DLL workspace: one source tree, seven modules
+    proxy/exports/*.txt           data-only export lists and return policy (grammar in build.rs)
+    rtc/                          launcher + layer workspace (in-process IAT hooks, frame log)
+    tools/                        reproducible measurements and redaction
 
-## Current status
+## Toolchain
 
-Phase E1k: offline builds are green; proxy pack and layer run in observe mode. The process still
-stops before the first tick at a guarded boolean in the initialization path. See `docs/STATE.md`
-for the measured details and `docs/ROADMAP.md` for the exit criteria.
+Both workspaces pin rustc/cargo 1.98.0 (`rtc/rust-toolchain.toml`, `proxy/rust-toolchain.toml`),
+target `x86_64-pc-windows-msvc`, `[net] offline = true`, static CRT. A Windows host is required.
+
+## Build and test
+
+    cd rtc   && cargo build --release --locked
+    cd rtc   && cargo test  --release --locked
+    cd proxy && RTC_PROXY_MODULE=alloc_shim cargo test -p rtc-proxy --release --locked
+    cd proxy && RTC_PROXY_MODULE=gfx_x      cargo test -p rtc-proxy --release --locked
+    cd proxy && cargo run --release -p rtc-proxy-build -- build --out ../proxy-out
+    cd proxy && cargo run --release -p rtc-proxy-build -- check --exe <target.exe>
+
+`cargo build` at the `proxy/` root only builds the helper tool: `default-members` is
+`rtc-proxy-build`. The seven DLLs are produced by the `build` verb above. Likewise `cargo test`
+without `-p rtc-proxy` reports 0 tests and proves nothing.
+
+## Runtime
+
+Copy `rtc/config/layer.example.toml` to `rtc/config/layer.toml` (git-ignored) and fill in the real
+values. The example carries every key the parser reads, with neutral placeholders: `target.exe`,
+`target.export_name`, `target.expect_export_rva`, `layer.tick_ms`, per-module `[<module>]` and
+`[<module>.fn]` sections, `file_trace.enabled`. A config that lacks them starts the layer with no
+hooks and skips the image identity check — a silent no-op, not a success.
+
+## Opt-in flags (all default OFF)
+
+| Flag | Effect |
+|---|---|
+| `RTC_CONFIG` | path to the layer config, required by the layer |
+| `RTC_PROXY_MODULE` | build-time module selector for the shared proxy crate |
+| `RTC_PROXY_TRACE_DIR` | directory for the proxy fail-fast trace, default `%LOCALAPPDATA%\rtc\logs` |
+| `RTC_GFX_DEVICE` | `real` forwards the device wrapper to the PC device |
+| `RTC_FRAMEPACE_X` | frame-pacing translation, DIAG only |
+| `RTC_DEV_SLOT85_IMPL` | device slot 0x85 translation; returns the real HRESULT |
+| `RTC_SLOT85_DIAG` | slot 0x85 extra diagnostics (heap desc, size fit) |
+| `RTC_HWBP_TRACE` | hardware-breakpoint tracer, DIAG only |
+| `RTC_DEV_EXPERIMENT_S_OK_85` | DIAG probe, never a fix |
+| `RTC_PROXY_RET_<MODULE>_<SYMBOL>` | temporary return override without rebuild |
+
+## Status
+
+REPORTED from `docs/STATE.md`: offline builds are green; the proxy pack loads and the layer runs in
+observe mode. The image stops before its first tick at an `int3` guarded by a boolean, reached from
+`IMG+0x19f4f58`. Device slot `0x85` is translated honestly and the real runtime rejects the call
+with `E_INVALIDARG`; the requested resource is ~166 MiB while the mapped region is 64 KiB
+(MEASURED), so the call cannot succeed as passed (HYPOTHESIS for the runtime's reason). All new
+controls stay off by default.
+
+## Non-goals
+
+No online features, anticheat, DRM or entitlement work; no redistribution of the target image or
+its assets; no performance claims without a local frame log with p50/p95/p99.
+
+## License
+
+No license file exists yet, so no rights are granted to third parties. See
+`docs/adr/ADR-0001-license.md`; the choice belongs to the repository owner. Do not copy third-party
+code until that decision exists.

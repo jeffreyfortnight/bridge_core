@@ -1,0 +1,82 @@
+# layer.example.toml — neutral starter for rtc/config/layer.toml
+#
+# Copy to rtc/config/layer.toml (git-ignored) and replace every placeholder with the real value
+# from private/target-map.json. Every key below is read by the code; a key that is missing changes
+# behaviour silently, so keep the whole set:
+#   - without target.export_name / target.expect_export_rva the launcher refuses to start,
+#   - without [<module>] enabled = "true" the layer patches nothing,
+#   - without [<module>.fn] entries the module is loaded but no slot is intercepted.
+#
+# MEASURED: expect_sha256 is parsed and then ignored with a warning ("ignored in v0"). It is listed
+# here so the gap is visible, not so it looks verified. expect_image_base is not read by any code
+# path in this snapshot and is kept only as a comment.
+
+[target]
+exe = "C:/path/to/target.exe"
+cwd = "C:/path/to"
+args = ""
+map_drive = "G:"
+expect_size = 0
+expect_sha256 = ""
+# expect_image_base = "0x140000000"   # not read by v0 code
+export_name = "hook_export"
+expect_export_rva = "0x0"
+
+[layer]
+dll = "C:/path/to/bridge_core/rtc/target/x86_64-pc-windows-msvc/release/rtc_layer.dll"
+log_dir = "%LOCALAPPDATA%/rtc/logs"
+inject_timeout_ms = 15000
+modules = "alloc_shim,gfx_x"
+scan_only = "false"
+tick_ms = 250
+proxy_dir = "C:/path/to/bridge_core/proxy-out"
+
+# alias -> file name of the proxy DLL that replaces the missing module
+[proxy]
+modules = "alloc_shim,gfx_x,apu_x,audio_x,chad_x,gfx_extra,cred_x"
+alloc_shim = "alloc_shim.dll"
+gfx_x = "gfx_x.dll"
+apu_x = "apu_x.dll"
+audio_x = "audio_x.dll"
+chad_x = "chad_x.dll"
+gfx_extra = "gfx_extra.dll"
+cred_x = "cred_x.dll"
+
+# One section per module. "observe" logs the call and applies the module's return policy;
+# any other value is treated as observe unless the code documents it.
+[alloc_shim]
+enabled = "true"
+dll_name = "alloc_shim.dll"
+
+[alloc_shim.fn]
+XMemAlloc = "observe"
+XMemAllocDefault = "observe"
+XMemAllocatePhysicalPages = "observe"
+XMemFree = "observe"
+XMemFreeDefault = "observe"
+XMemFreePhysicalPages = "observe"
+XMemGetWorkingSetStatistics = "observe"
+XMemIsToolsMemAvailable = "observe"
+XMemMapPhysicalPages = "observe"
+XMemMapPhysicalPagesScatter = "observe"
+XMemTransferMemory = "observe"
+XMemVirtualAlloc = "observe"
+
+[gfx_x]
+enabled = "true"
+dll_name = "gfx_x.dll"
+
+[gfx_x.fn]
+D3D12ConfigureVirtualMemoryX = "observe"
+D3D12SerializeVersionedRootSignature = "observe"
+D3D12XboxCreateDevice = "observe"
+
+[apu_x]
+enabled = "true"
+dll_name = "apu_x.dll"
+
+[apu_x.fn]
+ApuCreateHeap = "observe"
+
+[file_trace]
+enabled = "true"
