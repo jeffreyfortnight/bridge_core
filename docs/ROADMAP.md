@@ -43,10 +43,11 @@
 - Закрыты семь стен: storage factory, drive view, archive open, physical pages, real device, struct-return ABI, child objects (`P-0008`…`P-0014`).
 - Критерий выхода остаётся прежним: образ живёт дольше первого тика, лог содержит `IDENT`, `PATCH`, `PFIRST`. `IDENT`/`PATCH` подтверждены в логе run 28720, `PFIRST` — нет.
 - Текущий факт (REPORTED): device, queues, fences, allocators и command lists создаются с `hr=0x0`; консольные слоты list `0x418`/`0x420` отвечают `S_OK`. `RA-0008`/`RA-0009` зафиксированы как UNTRUSTED, `RA-0010` — как безопасный архив с проверяемыми утверждениями; встроены локально переписанные диагностика и контракты (P-0015…P-0017).
-- MEASURED (run 22484): placeholder reserve/split/replace через `VirtualAlloc2` и physical-page map/unmap через `MapViewOfFileEx`/`UnmapViewOfFile` теперь возвращают успех (`gle=0`), включая 752/1600/160/16/432 страницы. Unit-тесты 29+35 зелёные, `check --exe` OK.
+- MEASURED (run 21252): placeholder reserve/split/replace через `VirtualAlloc2` и physical-page map/unmap через `MapViewOfFileEx`/`UnmapViewOfFile` возвращают успех (`gle=0`). Unit-тесты 29/29 alloc_shim + 52/52 gfx_x зелёные, `check --exe` OK.
 - Stop (MEASURED): `IMG+0x19f4f58`, `rax=0`. Из четырёх `call rel32` перед `int3` напрямую проверяется только последний — `IMG+0x2478440` (return address `IMG+0x19f4f54`), `test al,al; jne +1; int3`.
+- RA-0013/P-0019 (MEASURED): честный opt-in перевод слота `0x85` (`RTC_DEV_SLOT85_IMPL=1`) получает `riid=ID3D12Resource`, `MEM_MAPPED`, `OpenExistingHeapFromAddress hr=0x0`, но реальный `CreatePlacedResource` отвечает `E_INVALIDARG (0x80070057)`. Стоп не сдвинулся. Авторитетная сигнатура и причина отказа — UNKNOWN.
 - GDKX подтвердил сигнатуры frame pacing и event types; `SetFrameIntervalX` может вернуть `S_FALSE`, но мы оставили `S_OK` ради DIAG-ONLY преемственности — это возможный источник ошибки.
-- Следующий шаг: ждать `RA-0011` на `IMG+0x2478440` и ожидаемый HRESULT. `RTC_FRAMEPACE_X` остаётся off по умолчанию. Списки внешних репозиториев и что мы берём — `docs/REPOSITORY_REVIEW.md`.
+- Следующий шаг: отправить `docs/outbox/RQ-0014.md` — спросить контракт слота `0x85` и причину `E_INVALIDARG`. `RTC_FRAMEPACE_X`, `RTC_DEV_SLOT85_IMPL`, `RTC_HWBP_TRACE` и `RTC_DEV_EXPERIMENT_S_OK_85` остаются off по умолчанию. Списки внешних репозиториев — `docs/REPOSITORY_REVIEW.md`.
 
 ## E2 — первый честный кадр
 

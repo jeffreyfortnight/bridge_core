@@ -9,6 +9,11 @@
 //!   * IMG calls struct-returning slots as   rcx = &ret, rdx = this, r8.., r9..   (MEASURED at slot 26)
 //!   * MOD (PC d3d12.dll) expects            rcx = this, rdx = &ret, r8.., r9..   (REPORTED)
 //!   * every other slot: this in rcx (HYPOTHESIS; the log prints raw rcx/rdx so it can be checked)
+//!
+//! RQ-0013 / slot 0x85 (vtable offset 0x428) - see the `slot 0x85` section near the end of this file.
+//!   * default: unchanged. Slot 0x85 is still the logging `E_NOTIMPL` stub.
+//!   * `RTC_DEV_SLOT85_IMPL=1`: slot 0x85 is served by a real translation to PC D3D12 (opt-in).
+//!   * `RTC_DEV_EXPERIMENT_S_OK_85=1`: DIAG-ONLY fake `S_OK` (no out-parameter written). Not a fix.
 
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 #![allow(unsafe_op_in_unsafe_fn)]
@@ -24,6 +29,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 const S_OK: i32 = 0;
 const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
+const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
 const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
 const E_POINTER: i32 = 0x8000_4003u32 as i32;
 const E_FAIL: i32 = 0x8000_4005u32 as i32;
@@ -113,7 +119,26 @@ unsafe extern "system" {
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     fn OutputDebugStringA(s: *const u8);
     fn IsBadReadPtr(p: *const c_void, n: usize) -> i32;
+    fn IsBadWritePtr(p: *mut c_void, n: usize) -> i32;
+    fn VirtualQuery(addr: *const c_void, info: *mut MemoryBasicInformation, len: usize) -> usize;
 }
+
+/// MEMORY_BASIC_INFORMATION, x64 layout (48 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct MemoryBasicInformation {
+    base_address: usize,
+    allocation_base: usize,
+    allocation_protect: u32,
+    partition_id: u16,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    ty: u32,
+}
+const _: () = assert!(core::mem::size_of::<MemoryBasicInformation>() == 48);
+const MEM_COMMIT: u32 = 0x1000;
+const MEM_IMAGE: u32 = 0x0100_0000;
 
 // ---------------------------------------------------------------- logging
 
@@ -211,11 +236,17 @@ fn experiment_s_ok_78_79() -> bool {
     })
 }
 
-/// DIAG-ONLY probe for the guarded-boolean investigation. Not a fix: an out-parameter may be
-/// required. Default off; S_OK here only tests whether slot 0x85 decides the caller's AL.
+/// DIAG-ONLY probe from RQ-0013. Not a fix: S_OK from slot 0x85 without an out-parameter
+/// leaves `*out` unwritten (MEASURED: the process then faults with ACCESS_VIOLATION).
 fn experiment_s_ok_85() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
     *FLAG.get_or_init(|| env_flag(&["RTC_DEV_EXPERIMENT_S_OK_85", "BRIDGE_EXPERIMENT_S_OK_85"]))
+}
+
+/// Opt-in real implementation of slot 0x85 (default OFF so default behaviour is unchanged).
+fn slot85_impl_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_SLOT85_IMPL", "BRIDGE_SLOT85_IMPL"]))
 }
 
 /// DIAG-ONLY probe from RA-0008. Not a fix: an unknown IID may need a real foreign object.
@@ -744,6 +775,10 @@ pub fn install_overrides() {
     set_override(36, create_fence_x as usize);
     set_override(48, create_queue_x as usize);
     set_override(73, create_list_x as usize);
+    // RQ-0013: opt-in only. With the flag unset slot 0x85 keeps the logging E_NOTIMPL stub.
+    if slot85_impl_enabled() {
+        set_override(SLOT_85, create_placed_resource_x as usize);
+    }
     // RA-0009 DIAG-ONLY: off by default; slots 78/79/80 stay E_NOTIMPL otherwise.
     crate::framepace::install(set_override);
 }
@@ -826,4 +861,235 @@ unsafe extern "system" fn create_list_x(
 
 pub fn install_overrides_more() {
     set_override(73, create_list_x as usize);
+}
+
+// ---------------------------------------------------------------- slot 0x85 (RQ-0013)
+//
+// Slot 0x85 = vtable offset 0x428 = index 133.
+//
+// Argument shape, from the call-site bytes in the brief (MEASURED bytes, MSVC x64 decode = PRECEDENT):
+//   41 b9 ff ff ff ff        mov  r9d, -1                 4th arg  = 0xFFFFFFFF
+//   48 89 44 24 20           mov  [rsp+0x20], rax         5th arg  (logged stk0 = 0)
+//   48 89 54 24 30           mov  [rsp+0x30], rdx         7th arg
+//   48 89 fa                 mov  rdx, rdi                2nd arg
+//   4c 89 5c 24 28           mov  [rsp+0x28], r11         6th arg
+//   c5 f8 77                 vzeroupper
+//   41 ff 92 28 04 00 00     call [r10+0x428]
+//   48 83 c4 40              add  rsp, 0x40               (0x20 shadow + 4 stack words reserved)
+// => seven arguments including `this`; three stack words (stk0..stk2) are written in the shown bytes.
+//    stk3 (= [rsp+0x38]) is NOT written by the shown bytes, so it is HYPOTHESIS that it is not an argument.
+//
+// Meaning of the seven arguments (HYPOTHESIS, matches the arity above; names are REPORTED by public
+// third-party notes, NOT from GDKX, which this author could not read):
+//   this   rcx   wrapper
+//   va     rdx   virtual address of already mapped memory (the brief calls it the "mapped VA")
+//   desc   r8    pointer to a resource description (PC-shaped? UNKNOWN)
+//   state  r9    initial resource state, observed 0xFFFFFFFF (sentinel; meaning UNKNOWN)
+//   clear  stk0  optional clear value pointer, observed NULL
+//   riid   stk1  interface id of the requested resource
+//   out    stk2  `void**` receiving the new resource      <-- the out-parameter that must be written
+//
+// Honest PC translation (HYPOTHESIS that it is semantically right; every step fails closed):
+//   1. VirtualQuery(va) -> allocation base of the committed region that contains `va`.
+//   2. ID3D12Device3::OpenExistingHeapFromAddress(allocation_base) -> real ID3D12Heap.
+//      (REPORTED by Microsoft docs: the heap "wraps the entire VirtualAlloc region", so the placed offset is
+//      `va - allocation_base`.)
+//   3. ID3D12Device::CreatePlacedResource(heap, offset, desc, state', clear, riid, out).
+//   If any step fails the real HRESULT is returned and `*out` stays NULL. S_OK is never invented.
+//
+// Known limits (UNKNOWN until run):
+//   * a region created via MapViewOfFileEx (see phys_map.rs) is MEM_MAPPED, not MEM_PRIVATE; whether
+//     OpenExistingHeapFromAddress accepts it is UNKNOWN. If it refuses, the honest answer stays a failure.
+//   * the description may carry console-only layout/flag values; they are forwarded unchanged and the PC
+//     runtime decides (E_INVALIDARG is the expected honest outcome for such a description).
+//   * the returned resource is a raw PC object (no resource wrapper exists in objwrap.rs).
+//   * the heap reference is intentionally leaked: whether a placed resource keeps its heap alive is UNKNOWN.
+
+const SLOT_85: usize = 0x85;
+
+// {81dadc15-2bad-4392-93c5-101345c4aa98}  ID3D12Device3 (PRECEDENT: public d3d12.h)
+const IID_PC_DEVICE3: Guid = Guid {
+    d1: 0x81da_dc15,
+    d2: 0x2bad,
+    d3: 0x4392,
+    d4: [0x93, 0xc5, 0x10, 0x13, 0x45, 0xc4, 0xaa, 0x98],
+};
+// {6b3b2502-6e51-45b3-90ee-9884265e8df3}  ID3D12Heap (PRECEDENT: public d3d12.h)
+const IID_PC_HEAP: Guid = Guid {
+    d1: 0x6b3b_2502,
+    d2: 0x6e51,
+    d3: 0x45b3,
+    d4: [0x90, 0xee, 0x98, 0x84, 0x26, 0x5e, 0x8d, 0xf3],
+};
+
+/// vtable indices on the PC interfaces (PRECEDENT: public d3d12.h order).
+const PC_CREATE_PLACED_RESOURCE: usize = 29; // ID3D12Device
+const PC_OPEN_EXISTING_HEAP_FROM_ADDRESS: usize = 48; // ID3D12Device3 (Device1: 44..46, Device2: 47)
+
+const D3D12_RESOURCE_STATE_COMMON: u32 = 0;
+const STATE_SENTINEL: u32 = 0xFFFF_FFFF; // MEASURED as r9 at the call site; meaning HYPOTHESIS
+const RESOURCE_DESC_PC_BYTES: usize = 56; // sizeof(D3D12_RESOURCE_DESC) on PC (PRECEDENT)
+
+static SLOT85_CALLS: AtomicU32 = AtomicU32::new(0);
+
+type OpenHeapFn = unsafe extern "system" fn(*mut c_void, *const c_void, *const Guid, *mut *mut c_void) -> i32;
+type PlacedFn = unsafe extern "system" fn(
+    *mut c_void,   // real device
+    *mut c_void,   // heap
+    u64,           // heap offset
+    *const c_void, // D3D12_RESOURCE_DESC
+    u32,           // initial state
+    *const c_void, // optional clear value
+    *const Guid,   // riid
+    *mut *mut c_void,
+) -> i32;
+type QiFn = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32;
+type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+
+/// Pure state translation, kept separate so it can be unit-tested.
+/// HYPOTHESIS: the all-ones value means "unspecified"; COMMON is the only state that is legal for any
+/// resource in a custom (non-UPLOAD / non-READBACK) heap. Every other value is forwarded untouched.
+fn translate_initial_state(state: u32) -> u32 {
+    if state == STATE_SENTINEL { D3D12_RESOURCE_STATE_COMMON } else { state }
+}
+
+/// Pure offset computation, kept separate so it can be unit-tested.
+fn heap_offset(va: usize, allocation_base: usize) -> Option<u64> {
+    va.checked_sub(allocation_base).map(|d| d as u64)
+}
+
+unsafe fn release_com(p: *mut c_void) {
+    if !p.is_null() {
+        let vt = *(p as *const *const usize);
+        let rel: ReleaseFn = core::mem::transmute(*vt.add(2));
+        rel(p);
+    }
+}
+
+/// Device slot 0x85, opt-in (`RTC_DEV_SLOT85_IMPL=1`).
+/// `(this, va, desc, state, clear, riid, out)` - this = wrapper in rcx (normal order; the shape is
+/// MEASURED from the call-site bytes, the meaning of each argument is HYPOTHESIS).
+unsafe extern "system" fn create_placed_resource_x(
+    this: *mut c_void,
+    va: usize,
+    desc: *const c_void,
+    state: u32,
+    clear: *const c_void,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    let n = SLOT85_CALLS.fetch_add(1, Relaxed) + 1;
+
+    // 1. Out-parameter discipline: validate, then null it, before anything can fail.
+    if out.is_null() || IsBadWritePtr(out as *mut c_void, core::mem::size_of::<*mut c_void>()) != 0 {
+        dlog!("DEV slot=0x85 (#{}) out={:p} unusable -> E_POINTER", n, out);
+        return E_POINTER;
+    }
+    *out = null_mut();
+
+    let asked = unsafe { guid_at(iid as usize) };
+    dlog!(
+        "DEV slot=0x85 CreatePlacedResourceX? (#{}) this={:p} va={:#x} desc={:p} state={:#x} clear={:p} riid={} out={:p}",
+        n, this, va, desc, state, clear, asked.as_deref().unwrap_or("<unreadable>"), out
+    );
+
+    if this.is_null() || desc.is_null() || iid.is_null() || asked.is_none() {
+        dlog!("DEV slot=0x85 (#{}) null/unreadable pointer argument -> E_POINTER", n);
+        return E_POINTER;
+    }
+    if va == 0 {
+        dlog!("DEV slot=0x85 (#{}) va is NULL -> E_INVALIDARG", n);
+        return E_INVALIDARG;
+    }
+    if IsBadReadPtr(desc, RESOURCE_DESC_PC_BYTES) != 0 {
+        dlog!("DEV slot=0x85 (#{}) desc not readable for {} bytes -> E_POINTER", n, RESOURCE_DESC_PC_BYTES);
+        return E_POINTER;
+    }
+    {
+        // Raw view only (PC layout offsets; a console layout is UNKNOWN so nothing is interpreted).
+        let w = core::slice::from_raw_parts(desc as *const u32, RESOURCE_DESC_PC_BYTES / 4);
+        dlog!("DEV slot=0x85 (#{}) desc words={:x?}", n, w);
+    }
+
+    // 2. Which committed region holds `va`?
+    let mut mbi = MemoryBasicInformation::default();
+    let got = VirtualQuery(va as *const c_void, &mut mbi, core::mem::size_of::<MemoryBasicInformation>());
+    if got == 0 || mbi.state != MEM_COMMIT || mbi.allocation_base == 0 || mbi.ty == MEM_IMAGE {
+        dlog!(
+            "DEV slot=0x85 (#{}) VirtualQuery got={} state={:#x} type={:#x} alloc_base={:#x} -> E_INVALIDARG",
+            n, got, mbi.state, mbi.ty, mbi.allocation_base
+        );
+        return E_INVALIDARG;
+    }
+    let Some(offset) = heap_offset(va, mbi.allocation_base) else { return E_INVALIDARG };
+    dlog!(
+        "DEV slot=0x85 (#{}) region alloc_base={:#x} region_size={:#x} type={:#x} protect={:#x} -> heap offset={:#x}",
+        n, mbi.allocation_base, mbi.region_size, mbi.ty, mbi.protect, offset
+    );
+
+    // 3. Real heap over that region (ID3D12Device3 from the real PC device).
+    let w = &*(this as *const DevWrap);
+    let real = w.real;
+    let rvt = *(real as *const *const usize);
+    let qi: QiFn = core::mem::transmute(*rvt);
+    let mut dev3: *mut c_void = null_mut();
+    let hr = qi(real, &IID_PC_DEVICE3, &mut dev3);
+    if hr < 0 || dev3.is_null() {
+        dlog!("DEV slot=0x85 (#{}) QueryInterface(ID3D12Device3) hr={:#x} -> returned unchanged", n, hr as u32);
+        return if hr < 0 { hr } else { E_NOINTERFACE };
+    }
+    let d3vt = *(dev3 as *const *const usize);
+    let open: OpenHeapFn = core::mem::transmute(*d3vt.add(PC_OPEN_EXISTING_HEAP_FROM_ADDRESS));
+    let mut heap: *mut c_void = null_mut();
+    let hr = open(dev3, mbi.allocation_base as *const c_void, &IID_PC_HEAP, &mut heap);
+    release_com(dev3);
+    dlog!("DEV slot=0x85 (#{}) OpenExistingHeapFromAddress hr={:#x} heap={:p}", n, hr as u32, heap);
+    if hr < 0 || heap.is_null() {
+        return if hr < 0 { hr } else { E_FAIL };
+    }
+
+    // 4. Placed resource. riid and clear value are forwarded unchanged.
+    let st = translate_initial_state(state);
+    if st != state {
+        dlog!("DEV slot=0x85 (#{}) state {:#x} -> {:#x} (HYPOTHESIS: sentinel means unspecified)", n, state, st);
+    }
+    let place: PlacedFn = core::mem::transmute(*rvt.add(PC_CREATE_PLACED_RESOURCE));
+    let mut res: *mut c_void = null_mut();
+    let hr = place(real, heap, offset, desc, st, clear, iid, &mut res);
+    dlog!("DEV slot=0x85 (#{}) REAL CreatePlacedResource hr={:#x} res={:p}", n, hr as u32, res);
+    if hr < 0 || res.is_null() {
+        // Fail closed: do not hand back a heap, do not claim success. (The heap reference is dropped here
+        // because no resource depends on it.)
+        release_com(heap);
+        return if hr < 0 { hr } else { E_FAIL };
+    }
+    // The heap reference is kept on purpose (UNKNOWN whether the placed resource pins its heap).
+    *out = res;
+    S_OK
+}
+
+#[cfg(test)]
+mod slot85_tests {
+    use super::*;
+
+    #[test]
+    fn sentinel_state_becomes_common_only_for_all_ones() {
+        assert_eq!(translate_initial_state(0xFFFF_FFFF), 0);
+        assert_eq!(translate_initial_state(0), 0);
+        assert_eq!(translate_initial_state(0x4), 0x4);
+        assert_eq!(translate_initial_state(0xFFFF_FFFE), 0xFFFF_FFFE);
+    }
+
+    #[test]
+    fn offset_is_distance_from_allocation_base() {
+        assert_eq!(heap_offset(0x1_0001_0000, 0x1_0000_0000), Some(0x1_0000));
+        assert_eq!(heap_offset(0x1_0000_0000, 0x1_0000_0000), Some(0));
+        assert_eq!(heap_offset(0xFFFF, 0x1_0000), None);
+    }
+
+    #[test]
+    fn slot_and_offset_agree() {
+        assert_eq!(SLOT_85 * 8, 0x428);
+        assert_eq!(core::mem::size_of::<MemoryBasicInformation>(), 48);
+    }
 }

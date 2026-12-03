@@ -1,16 +1,18 @@
 # STATE — bridge_core
 
-Updated: 2026-12-03 05:20
+Updated: 2026-12-03 06:55
 
 ## Current phase
 
-Phase E1k: `RA-0012` supplied an opt-in hardware-breakpoint tracer, filed as UNTRUSTED and
-integrated with local fixes as P-0018. Tests are green: 49/49 gfx_x and 29/29 alloc_shim;
-`rtc-proxy-build build` + `check --exe` OK. The tracer installs and arms threads but produced
-**no breakpoint hits** on this host, so the cause of that is UNKNOWN. Diagnostic A/B narrowed the
-guarded `AL=0` to device slot `0x85` (`vtable+0x428`): honest `E_NOTIMPL` gives the known `int3`,
-while a DIAG-ONLY `S_OK` without an out-parameter moves the fault to an AV. Frame pacing must be
-`RTC_FRAMEPACE_X=1` to reach this wall; otherwise the older slots `0x4e`/`0x4f` stop first.
+Phase E1k: `RA-0013` supplied a complete opt-in device-slot-0x85 translation. It was filed as
+UNTRUSTED, locally verified and integrated as P-0019 (271 added lines, 4 comment/format lines
+changed; 52/52 gfx_x + 29/29 alloc_shim tests green; proxy build + `check --exe` OK). A diagnostic
+run with `RTC_FRAMEPACE_X=1 RTC_DEV_SLOT85_IMPL=1` captured the real arguments: `riid` is
+`ID3D12Resource`, the region is `MEM_MAPPED`, `OpenExistingHeapFromAddress` succeeds, but the real
+PC `CreatePlacedResource` returns `E_INVALIDARG (0x80070057)`. The process still stops at the same
+`int3`. The authoritative console contract for slot `0x85` and the reason for `E_INVALIDARG` are
+UNKNOWN; `docs/outbox/RQ-0014.md` is prepared as the next external brief. All new controls stay
+default off. `RA-0012`'s hardware-breakpoint tracer remains opt-in and still produced no hits.
 
 ## What is true locally (MEASURED)
 
@@ -33,23 +35,27 @@ while a DIAG-ONLY `S_OK` without an out-parameter moves the fault to an AV. Fram
 | 5 | `IMG+0x19f4f58` | `D3D12XboxCreateDevice` returned `E_NOTIMPL`; image asserts | P-0012/RA-0007 real device + 160-slot wrapper |
 | 6 | `d3d12.dll+0x2430e` | our stub swapped the wrong register: `rcx`/`rdx` carry return-slot/`this` in the opposite order on the PC side | P-0013 |
 
-## Current stop (E1k, MEASURED, run 22484)
+## Current stop (E1k, MEASURED, run 21252)
 
-`IMG+0x19f4f58`, `rax=0`. All `XMemVirtualAlloc` placeholder reserve/split/replace calls and all
-`XMemMapPhysicalPages` map/unmap calls now return success with `gle=0` (752, 1600, 160, 16 and
-432 pages mapped in run 22484). The stop is therefore not a memory-contract failure.
+`IMG+0x19f4f58`, `rax=0`, unchanged after the honest P-0019 translation. All memory calls still
+return success with `gle=0`; the stop is not a memory-contract failure.
 
 Of the four `call rel32` candidates in the 96 bytes before `int3`, only the last one is directly
 guarded: `IMG+0x2478440`, return address `IMG+0x19f4f54`, followed by
-`test al,al; jne +1; int3`. Earlier wording that said "last three" was imprecise; corrected by
-the local `code_scan` module and filed in `RQ-0011`.
+`test al,al; jne +1; int3` (see `RQ-0011`).
 
-MEASURED root-cause link (run 34368 + A/B 31012): the last decisive call inside that path is
-`DEV slot=0x85 off=0x428 -> E_NOTIMPL`. The call site at `IMG+0x1e86853` is `call [r10+0x428]`;
-after it the code does `test edi,edi; setns r15b; js`, so a negative HRESULT makes the helper
-return false. With a DIAG-ONLY `S_OK` (no out-parameter written) the fault moves to
-`MOD@0x7ff8d0290000+0x5c0c7`, `0xC0000005`. Therefore slot 0x85 needs an honest implementation,
-not a forced success. The DIAG-only probe stays default off.
+MEASURED slot-0x85 call in run 21252 (`RTC_DEV_SLOT85_IMPL=1`, `RTC_FRAMEPACE_X=1`):
+`va=0x2746a2b0000`, `desc=0xf9675ff1f0`, `state=0xffffffff`, `clear=0x0`,
+`riid={696442be-a72e-4059-bc79-5b5c98040fad}` = **ID3D12Resource** (identified locally in d3d12.h),
+`out=0xf9675ff238`. `VirtualQuery` reports `alloc_base=0x2746a2b0000`, `region_size=0x10000`,
+`type=0x40000` (`MEM_MAPPED`), heap offset `0x0`.
+
+`OpenExistingHeapFromAddress` returned `hr=0x0` (so the RQ-0013 prediction that MEM_MAPPED would be
+refused was wrong), but the real PC `CreatePlacedResource` returned
+`hr=0x80070057 (E_INVALIDARG)`, `res=0x0`. P-0019 returns that HRESULT honestly; no `S_OK` is
+invented. The DIAG-only `RTC_DEV_EXPERIMENT_S_OK_85` probe stays default off. The reason for
+`E_INVALIDARG` and the authoritative console signature of slot `0x85` are UNKNOWN — see `RQ-0014`.
+Evidence: `docs/inbox/RA-0013/slot85-run.typed.log` and `docs/inbox/RA-0013/rtc-21252.log`.
 
 Frame pacing remains DIAG-ONLY: `SetFrameIntervalX(0,33333,3,0) -> S_OK` and
 `ScheduleFrameEventX(type=0 ORIGIN and type=2 DISPLAY_FLIP,0,NULL,0) -> S_OK`. GDKX says
@@ -62,10 +68,12 @@ local SDK header count: list 81, queue 19, fence 11, allocator 9.
 
 ## Next
 
-1. Publish `docs/outbox/RQ-0013.md`: identify device slot `0x85` (`vtable+0x428`), its signature,
-   required out-parameters, and an honest implementation. Do not accept a fake `S_OK`.
+1. Send `docs/outbox/RQ-0014.md`: ask for the authoritative slot-0x85 contract and why the real
+   `CreatePlacedResource` rejected the measured heap/desc/state with `E_INVALIDARG`. Keep the honest
+   failure; do not accept a fake `S_OK`. The copy-paste message is at the end of the file.
 2. Keep all new controls off by default: `RTC_FRAMEPACE_X`, `RTC_HWBP_TRACE`,
-   `RTC_DEV_EXPERIMENT_S_OK_85`. Use `RTC_FRAMEPACE_X=1` only to reproduce the current wall.
+   `RTC_DEV_EXPERIMENT_S_OK_85`, `RTC_DEV_SLOT85_IMPL`. Use `RTC_FRAMEPACE_X=1` only to reproduce
+   the current wall.
 3. Only when the process survives the first tick: E2 (present hook, `F` line, p50/p95/p99).
    Routine builds/tests and diagnostic launches are authorized by the user; no further ask is needed.
 
@@ -82,7 +90,10 @@ local SDK header count: list 81, queue 19, fence 11, allocator 9.
 ## Risks
 
 - The device may need a real translating object, not forwarding — the largest subsystem so far.
-- Physical-page mapping is unimplemented; pages can be allocated but not yet mapped.
+- Physical-page mapping now works (MEASURED, run 21252), but the resource object behind slot `0x85`
+  is still missing: the honest PC translation returns `E_INVALIDARG`. Cause UNKNOWN.
+- `OpenExistingHeapFromAddress` accepts a `MEM_MAPPED` region here (MEASURED); this contradicts the
+  RQ-0013 prediction and may mean the heap properties do not match what placed resources require.
 - The factory and file objects are real over real Win32 calls, but the queue/status-array side
   is still `E_NOTIMPL` — a later wall.
 - Roadmap targets are REPORTED from a closed project, not our measurements.
