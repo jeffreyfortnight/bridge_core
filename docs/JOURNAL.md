@@ -716,3 +716,24 @@
   close E1k (first tick, `PFIRST`) and start E2.
 - [Risks] The container's `code` bytes were not read: whether a large container is a valid DXIL program
   for the host is UNKNOWN. `RTC_DEV_COMPUTE_PSO` stays opt-in until the boundary is understood.
+
+## 2026-12-03 — entry 042: the P-0029 boundary is one BVH program, not size or memory (P-0030)
+
+- [Done] Characterized the P-0029 stop with diagnostics (default OFF): `RTC_DEV_COMPUTE_PSO_DUMP` (write
+  each container), `RTC_DEV_COMPUTE_PSO_MEM` (commit around the compile), `RTC_DEV_COMPUTE_PSO_SKIP`
+  (answer `E_NOTIMPL` for a listed size). Pure, unit-tested `parse_skip_sizes`.
+- [MEASURED] The fatal crash is **inside** the host `CreateComputePipeline` call: call #49 never returns;
+  no crash dump, no game `crash.log`; the launcher sees the child gone (exit 127).
+- [MEASURED] It is **not** size, shape or memory: the failing container is byte-identical every run
+  (`md5 f71c9b64…`), well-formed DXIL (`SFI0=0x8000`), larger containers (0x1230c, 0xb1e4) build, and
+  10.3 GB of system commit is free at the call. `E_OUTOFMEMORY` seen once in P-0029 was the same fault.
+- [MEASURED] The container is the BVH builder's `LeafRehydration` program (`bvh_x`), embedded `.pdb`
+  names it. With `RTC_DEV_COMPUTE_PSO_SKIP=0x9568` the fatal crash becomes the image's own catchable
+  `E_NOTIMPL` throw, but the image still stops — the pipeline is needed, not droppable.
+- [MEASURED] Our diagnostics are not the cause: `RTC_DIAG_CPP_THROW=0`, `RTC_LAYER_UEF=0`, and both off
+  each still die at #49. Evidence: `docs/evidence/P-0030/wall-characterization.txt`.
+- [Tests] gfx_x 82/82, alloc_shim 55/55; all 7 modules build; `check` 0 missing.
+- [Next] Read the host compile path / the reference's translated form for this BVH program; decide
+  whether the container needs a reshaped form or the host genuinely refuses it.
+- [Risks] `RTC_DEV_COMPUTE_PSO_SKIP` is diagnostic only and must not become a default; the failing
+  program's DXIL was dumped but not decoded.

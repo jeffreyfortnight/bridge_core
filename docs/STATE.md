@@ -1,14 +1,15 @@
 # STATE — bridge_core
 
-Updated: 2026-12-03 15:20. Budget: 120 lines. This file wins over every other status document.
+Updated: 2026-12-03 15:30. Budget: 120 lines. This file wins over every other status document.
 
 ## Current phase
 
-E1k — fifteen walls behind us (P-0028, the root-signature wall, among them). The image leaves device
-init, serialises a versioned root signature for real, creates the root signature, creates **real PC
-compute pipelines** for the console `CreateComputePipelineStateX` (P-0029), and now stops at one
-outsized compute container (`0x9568` bytes) that faults inside the host runtime. Default behaviour is
-unchanged; every translation is an opt-in flag. No frame yet.
+E1k — sixteen walls behind us. The image leaves device init, serialises a versioned root signature for
+real, creates the root signature, creates **real PC compute pipelines** for the console
+`CreateComputePipelineStateX` (48/48 ordinary programs, P-0029), and now stops at **one specific**
+compute program: the BVH builder's `LeafRehydration`, whose container faults the host runtime inside
+`CreateComputePipeline` (P-0030). Default behaviour is unchanged; every translation is an opt-in flag.
+No frame yet.
 
 ## Reproduction (MEASURED 2026-12-03, `docs/evidence/P-0022/`, `P-0025/`, `P-0028/`, `P-0029/`)
 
@@ -33,7 +34,7 @@ Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops the image at `IMG
 | + `RTC_SPAN_SKIP_ASSERT=1` | unhandled `0xE06D7363` | `bvh_x` throws on the failing call's HRESULT |
 | + raw `fwd=` forward ON | same throw, payload `E_INVALIDARG` | raw forward rejected by `d3d12.dll` (P-0027) |
 | + masked-flags wrapper ON | device slot `0x1f0` | serialiser `S_OK`, image advances, `0x1f0` = `E_NOTIMPL` (P-0028) |
-| + `RTC_DEV_COMPUTE_PSO=1` | host fault in call #49 | 48 compute PSOs built; the `0x9568` container faults (P-0029) |
+| + `RTC_DEV_COMPUTE_PSO=1` | host fault in call #49 | 48 compute PSOs built; one program (`LeafRehydration`) faults the host (P-0029/P-0030) |
 
 The 2 MiB assert is **not** a resource size: `IMG+0x247ad10` writes an `(offset, size, flags)` struct
 inline from two constants (64/82 MiB), the addend is 0, the `int3` is not a branch target and nothing
@@ -43,6 +44,12 @@ it: descriptor handles/heaps, XMem allocations, D3D validation, any callee compu
 The thrown payload is the HRESULT of the **last failing call**, not a fixed one (P-0028): it followed
 the serialiser from `E_NOTIMPL` to `S_OK`, then to slot `0x1f0`'s `E_NOTIMPL`. Throw owner `bvh_x`,
 innermost image frame `IMG+0x2479455` (P-0026).
+
+The P-0029 boundary is **not** size, shape or memory (P-0030): the failing container is byte-identical
+every run (`md5 f71c9b64…`), well-formed DXIL (`SFI0=0x8000`), and larger containers build; 10.3 GB of
+commit is free at the call; the host call simply never returns and the process dies with no dump. With
+`RTC_DEV_COMPUTE_PSO_SKIP=0x9568` the fatal crash becomes the image's own catchable `E_NOTIMPL` throw,
+but the image still stops — a needed pipeline cannot be dropped.
 
 ## What is true locally (MEASURED)
 
@@ -87,18 +94,20 @@ innermost image frame `IMG+0x2479455` (P-0026).
 | 13 | unhandled `0xE06D7363` | `bvh_x` throws on the failing call's HRESULT | named, P-0026 (`RTC_DIAG_CPP_THROW`) |
 | 14 | `d3d12.dll` `E_INVALIDARG` | raw forward of the console root-signature desc | P-0028 masked-flags typed wrapper → `S_OK` |
 | 15 | device slot `0x1f0` | `CreateComputePipelineStateX` answers `E_NOTIMPL` | P-0029 console compute-PSO → real PC pipelines |
-| 16 | host fault in call #49 | the `0x9568` compute container faults inside the host runtime | OPEN — next patch (P-0030) |
+| 16 | host fault in call #49 | the BVH `LeafRehydration` container faults the host runtime | OPEN — next patch (P-0031) |
 
 ## Next
 
-1. Read the `0x9568` compute container (`code` at `XboxBvhBuilder.dll+0x...`) and find why the host
-   runtime faults on it: is it a valid DXIL program, or does the PC `CreateComputePipelineState` need
-   a size/shape guard before the container is handed over? Do not fabricate a return; read the bytes.
+1. Read the host's compile path or the reference's translated form for the BVH `LeafRehydration`
+   program: why does this one DXIL container fault `d3d12.dll`'s compute-PSO compile when 48 others
+   (and larger ones) build? Decide whether the container needs a reshaped form for the host or the host
+   genuinely refuses it. Do not fabricate a return; `RTC_DEV_COMPUTE_PSO_SKIP` is diagnostic only.
 2. Then close E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
 3. Keep every flag OFF in normal runs; flipping one to default needs its own A/B evidence.
 4. Read the reference layers before inventing: Darner/VIctory (mirror
    `git.gtahub.st/github/tyr0nsur--Darner`). Their `root.rs` gave the P-0028 answer,
-   `pipeline.rs::create_compute_x` gave the P-0029 answer.
+   `pipeline.rs::create_compute_x` gave the P-0029 answer, `pipeline/refused.rs` + `memguard.rs` the
+   P-0030 framing (a refused host pipeline is logged, never fatal).
 
 ## Decisions
 
@@ -124,6 +133,8 @@ innermost image frame `IMG+0x2479455` (P-0026).
 - The root-signature fix reads only the outer 0x40 bytes; nested parameter/sampler structs may also
   carry console-only bits — UNKNOWN.
 - The compute-PSO translation passes the container's `{code, size}` straight to the host as `CS`. It
-  is accepted for ordinary programs (P-0029), but the `code` bytes were not read: if the host later
-  rejects or mis-decodes a container, the untranslated bytes are the territory — UNKNOWN.
+  is accepted for 48/48 ordinary programs (P-0029), but one program (`LeafRehydration`) faults the
+  host (P-0030) — the bytes were dumped but not decoded; UNKNOWN why.
+- `RTC_DEV_COMPUTE_PSO_SKIP` is diagnostic: it trades a fatal host crash for the image's catchable
+  throw, and the image still stops. It must not become a default.
 - Slot 25 is still infallible from the image's point of view: an unknown format answers `u64::MAX`.

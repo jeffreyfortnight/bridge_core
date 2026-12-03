@@ -1239,6 +1239,40 @@ fn compute_pso_enabled() -> bool {
     *FLAG.get_or_init(|| env_flag(&["RTC_DEV_COMPUTE_PSO"]))
 }
 
+/// `RTC_DEV_COMPUTE_PSO_DUMP=1`: write each compute container to the trace directory as
+/// `compute-<n>-<size>.bin`, and log its first 0x20 bytes. It reads only the image's own memory
+/// (guard: `readable`), never probes D3D. It gives the failing container a measured shape.
+fn compute_pso_dump_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_COMPUTE_PSO_DUMP"]))
+}
+
+fn dump_compute_container(n: u32, head: ComputeHead) {
+    if !compute_pso_dump_enabled() {
+        return;
+    }
+    let len = head.size;
+    // Cap the write: a container this build saw is <= 0x9568, but never trust the image's number.
+    if head.code.is_null() || len == 0 || len > 0x10_0000 || !readable(head.code as usize, len) {
+        dlog!("DEV slot=0x1f0 (#{n}) container unreadable code={:p} size={len:#x}", head.code);
+        return;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(head.code, len) };
+    let head_hex = hex(&bytes[..bytes.len().min(0x20)]);
+    let dir = std::env::var("RTC_PROXY_TRACE_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .or_else(|| std::env::var("LOCALAPPDATA").ok().map(|d| format!("{d}\\rtc\\logs")));
+    if let Some(dir) = dir {
+        let _ = std::fs::create_dir_all(&dir);
+        let path = format!("{dir}\\compute-{n}-{len:#x}.bin");
+        let _ = std::fs::write(&path, bytes);
+        dlog!("DEV slot=0x1f0 (#{n}) container dumped size={len:#x} to {path} head={head_hex}");
+    } else {
+        dlog!("DEV slot=0x1f0 (#{n}) container size={len:#x} head={head_hex} (no trace dir)");
+    }
+}
+
 /// The console compute head: the root signature, then the shader container as (pointer, size).
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1298,6 +1332,33 @@ fn compute_pso_desc(head: ComputeHead) -> Option<ComputePsoPc> {
     })
 }
 
+/// Pure: parse `RTC_DEV_COMPUTE_PSO_SKIP` — a comma-separated list of container sizes to answer
+/// `E_NOTIMPL` for instead of forwarding. Hex (`0x9568`) or decimal. Kept separate so the parser is
+/// unit-testable.
+fn parse_skip_sizes(value: &str) -> Vec<usize> {
+    value
+        .split(',')
+        .filter_map(|t| {
+            let t = t.trim();
+            if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                usize::from_str_radix(hex, 16).ok()
+            } else {
+                t.parse::<usize>().ok()
+            }
+        })
+        .collect()
+}
+
+fn compute_pso_skip_sizes() -> &'static [usize] {
+    static SIZES: OnceLock<Vec<usize>> = OnceLock::new();
+    SIZES.get_or_init(|| {
+        std::env::var("RTC_DEV_COMPUTE_PSO_SKIP")
+            .ok()
+            .map(|v| parse_skip_sizes(&v))
+            .unwrap_or_default()
+    })
+}
+
 /// Device slot 0x1f0, opt-in (`RTC_DEV_COMPUTE_PSO=1`). `this` is our wrapper (normal order,
 /// MEASURED: `rcx_is_wrapper=true`); the argument shape is MEASURED, the meaning is
 /// HYPOTHESIS/REPORTED. Only console extension-free calls are translated; a call carrying an
@@ -1343,16 +1404,106 @@ unsafe extern "system" fn create_compute_pso_x(
         return E_NOTIMPL;
     }
 
+    dump_compute_container(n, head);
+
+    // DIAG-ONLY experiment (`RTC_DEV_COMPUTE_PSO_SKIP=0x9568,…`): answer E_NOTIMPL for a container so
+    // the image is asked to carry on without it. Tests whether the reference's "drop a refused
+    // pipeline and continue" is enough here, without fabricating an object. Not a fix unless the
+    // image is measured to tolerate the missing pipeline.
+    if compute_pso_skip_sizes().contains(&head.size) {
+        dlog!(
+            "DEV slot=0x1f0 (#{n}) size={:#x} is in RTC_DEV_COMPUTE_PSO_SKIP -> E_NOTIMPL (DIAG-ONLY ignore)",
+            head.size
+        );
+        return E_NOTIMPL;
+    }
+
+    // `RTC_DEV_COMPUTE_PSO_MEM=1`: report host memory before and after the driver's shader compile.
+    // The failing container returns `E_OUTOFMEMORY` on one run and faults on others; a large compile
+    // that runs out of commit is the hypothesis this tests.
+    let mem_on = env_flag(&["RTC_DEV_COMPUTE_PSO_MEM"]);
+    if mem_on {
+        dlog!("DEV slot=0x1f0 (#{n}) BEFORE compile size={:#x} {}", head.size, memory_line());
+    }
+
     let w = &*(this as *const DevWrap);
     let vt = *(w.real as *const *const usize);
     let f: CreateComputePsoFn = core::mem::transmute(*vt.add(11));
     let hr = f(w.real, &pc, iid, out);
+    if mem_on {
+        dlog!("DEV slot=0x1f0 (#{n}) AFTER compile hr={:#x} {}", hr as u32, memory_line());
+    }
     dlog!(
         "DEV slot=0x1f0 (#{n}) -> PC CreateComputePipelineState psdesc={{root={:p}, code={:p}, \
          size={:#x}, node=1}} hr={:#x} out={:p}",
         pc.root, pc.code, pc.code_size, hr as u32, *out
     );
     hr
+}
+
+/// A one-line host-memory report for a diagnostic trace: process commit (MB) and system commit
+/// (used/limit/free, MB), via kernel32. Read-only.
+fn memory_line() -> String {
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct PerformanceInformation {
+        cb: u32,
+        commit_total: usize,
+        commit_limit: usize,
+        commit_peak: usize,
+        physical_total: usize,
+        physical_available: usize,
+        system_cache: usize,
+        kernel_total: usize,
+        kernel_paged: usize,
+        kernel_nonpaged: usize,
+        page_size: usize,
+        handle_count: u32,
+        process_count: u32,
+        thread_count: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+    }
+    #[link(name = "psapi")]
+    unsafe extern "system" {
+        fn GetProcessMemoryInfo(p: *mut c_void, c: *mut ProcessMemoryCounters, cb: u32) -> i32;
+    }
+    #[link(name = "psapi")]
+    unsafe extern "system" {
+        fn GetPerformanceInfo(i: *mut PerformanceInformation, cb: u32) -> i32;
+    }
+    unsafe {
+        let mut pmc = ProcessMemoryCounters { cb: core::mem::size_of::<ProcessMemoryCounters>() as u32, ..Default::default() };
+        GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb);
+        let mut pi = PerformanceInformation { cb: core::mem::size_of::<PerformanceInformation>() as u32, ..Default::default() };
+        let ok = GetPerformanceInfo(&mut pi, pi.cb) != 0;
+        let page = if ok && pi.page_size != 0 { pi.page_size } else { 4096 };
+        let used = (pi.commit_total as u64).saturating_mul(page as u64) >> 20;
+        let limit = (pi.commit_limit as u64).saturating_mul(page as u64) >> 20;
+        format!(
+            "proc_commit={}MB sys_commit={}/{}MB free={}MB",
+            pmc.pagefile_usage >> 20,
+            used,
+            limit,
+            limit.saturating_sub(used)
+        )
+    }
 }
 
 /// Registers the slots that are ours rather than a forward. Called once per create.
@@ -1915,5 +2066,17 @@ mod slot85_tests {
         assert!(!flag_is_on(Some("0")));
         assert!(!flag_is_on(Some("true")));
         assert!(!flag_is_on(Some(" 1 ")));
+    }
+
+    #[test]
+    fn skip_sizes_parse_hex_and_decimal() {
+        assert_eq!(parse_skip_sizes("0x9568"), vec![0x9568]);
+        assert_eq!(parse_skip_sizes("0x9568, 0x1194"), vec![0x9568, 0x1194]);
+        assert_eq!(parse_skip_sizes("38248"), vec![38248]);
+        assert_eq!(parse_skip_sizes(" 0x10 , 32 "), vec![16, 32]);
+        assert!(parse_skip_sizes("").is_empty());
+        assert!(parse_skip_sizes("nonsense").is_empty());
+        // A malformed token is dropped, not guessed at.
+        assert_eq!(parse_skip_sizes("0x1194,zzz,0x9568"), vec![0x1194, 0x9568]);
     }
 }

@@ -1,0 +1,29 @@
+# P-0030 raw extracts: the host host crashes compiling one BVH compute container
+# Repro stack: full STATE stack + RTC_DIAG_CPP_THROW=1 + root-sig forward + RTC_DEV_COMPUTE_PSO=1.
+# The container the image passes at call #49 is the BVH 'LeafRehydration' program (bvh_x).
+
+## 1. Without a skip: the process dies inside the host CreateComputePipeline call
+49 calls; first 48 -> hr=0x0; the 49th:
+DEV slot=0x1f0 CreateComputePipelineStateX (#49) this=0x18ab8725950 desc=0x364d2fefd8 root=0x18b4735d510 code=0x7ff8ced9c1b0 size=0x9568 ext_count=0 ext=0x0 iid={765a30f3-f624-4c6f-a828-ace948622445}
+no '#49 -> ...' result line follows (the host call did not return)
+process: no crash dump, no game crash.log written; launcher reports the child gone (exit 127)
+
+## 2. Memory at the failing call (RTC_DEV_COMPUTE_PSO_MEM=1): not commit exhaustion
+DEV slot=0x1f0 (#48) AFTER compile hr=0x0 proc_commit=5099MB sys_commit=54812/65140MB free=10328MB
+DEV slot=0x1f0 (#49) BEFORE compile size=0x9568 proc_commit=5099MB sys_commit=54812/65140MB free=10328MB
+
+## 3. Container identity: byte-identical every run, well-formed DXIL
+md5 of compute-49-0x9568.bin across three runs: f71c9b647703cee7274d36175fcfc7d6
+DXBC parts: SFI0 ISG1 OSG1 PSV0 RTS0 STAT ILDN HASH DXIL; SFI0 flags=0x8000 (same class as containers that build)
+embedded .pdb path names the program: bvh_x/LeafRehydration
+larger containers that DO build: #32 size=0x1230c, #36 size=0xb1e4
+
+## 4. With RTC_DEV_COMPUTE_PSO_SKIP=0x9568: E_NOTIMPL -> a catchable throw, no advance
+DEV slot=0x1f0 (#49) size=0x9568 is in RTC_DEV_COMPUTE_PSO_SKIP -> E_NOTIMPL (DIAG-ONLY ignore)
+CPPTHROW object_bytes=014000800000000080c10e0060020000... (payload word0 = E_NOTIMPL)
+throw_module=bvh_x.dll  innermost image frame IMG+0x2479455 (unchanged from P-0026)
+
+## 5. Diagnostics ruled out (each a full run turning one thing off, no change)
+- RTC_DIAG_CPP_THROW=0: still dies at #49
+- RTC_LAYER_UEF=0: still dies at #49
+- both handlers off: still dies at #49
