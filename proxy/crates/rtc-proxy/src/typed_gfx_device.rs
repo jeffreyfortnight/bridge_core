@@ -192,8 +192,8 @@ pub unsafe extern "system" fn rtc_typed_d3d12_xbox_create_device(
     // runtime expects `rcx = this, rdx = &ret`; devwrap swaps them per slot.
     if rp.gfx_device == DeviceMode::Real {
         let hr = if out_ok {
-            crate::devwrap::set_logger(crate::hwbp_trace::logger());
-            crate::objwrap::set_logger(crate::hwbp_trace::logger());
+            crate::devwrap::set_logger(crate::typed_common::trace);
+            crate::objwrap::set_logger(crate::typed_common::trace);
             unsafe {
                 crate::devwrap::d3d12_xbox_create_device(
                     adapter,

@@ -77,12 +77,9 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_DEV_SLOT85_IMPL` | device slot 0x85 translation; returns the real HRESULT |
 | `RTC_SLOT85_DIAG` | slot 0x85 extra diagnostics (heap desc, size fit) |
 | `RTC_D3D12_DEBUG` | enable the PC D3D12 debug layer before device creation; log info-queue messages on a failed placement |
-| `RTC_HWBP_TRACE` | hardware-breakpoint tracer, DIAG only |
 | `RTC_PHYS_MAP_RUNS` | one mapped view per contiguous page run instead of per 64 KiB page (ADR-0003) |
 | `RTC_PHYS_MAP_ALIGN` | `reservation`: lay each section out 1:1 with the VA reservation (ADR-0005), default allocation order |
 | `RTC_LAYER_UEF` | `0` disables the layer's exception report (`EXC`/`VEH` lines) |
-| `RTC_DEV_EXPERIMENT_S_OK_85` | DIAG probe, never a fix |
-| `RTC_GFX_DEVICE` | `real` forwards the device wrapper to the PC device; without it the device create is `E_NOTIMPL` |
 | `RTC_GFX_VM` | `fail` (default) / `precedent` / `alloc_range` answer to `D3D12ConfigureVirtualMemoryX` |
 | `RTC_CRED_FACTORY` | `object` serves `DStorageGetFactory` from a logging object; default `off` |
 | `RTC_SLOT85_HEAP` | `section` opens the heap from the mapped section instead of the VA region |
@@ -112,6 +109,15 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_PROXY_RET_<MODULE>_<SYMBOL>` | temporary return override without rebuild |
 | `RTC_PROXY_FWD_<MODULE>_<SYMBOL>` | `1` enables forwarding for that export — both a declared `fwd=` slot and the typed root-signature wrapper (default OFF) |
 | `RTC_PROXY_FWD_DUMP` | `1` logs the first 0x40 bytes of `args[0]` before each forward (why a forward was rejected); DIAG only |
+| `RTC_XMEM_64K` | `strip` (default) drops the console `MEM_64K_PAGES` hint and logs it; `reject` refuses the call (alloc_shim) |
+| `RTC_XMEM_FLAGS` | `log` (default) strips console-only allocation flags and logs them; `precedent` keeps the third-party spelling (alloc_shim) |
+| `RTC_XMEM_PHYS` | `off` restores observe-only `XMemAllocatePhysicalPages` (always FALSE); default allocates real backing (alloc_shim) |
+| `RTC_TYPED_TRACE` | path of the typed call trace, default `%TEMP%\rtc-typed-<pid>.log` |
+| `RTC_PROXY_ALIAS` | build-time only: the neutral module alias baked into a proxy DLL (`RTC_PROXY_ALIAS=gfx_x cargo build`) |
+| `RTC_PROXY_DIR` | set by the launcher: where the child process finds the proxy DLLs |
+| `RTC_DIAG_VEH` | `0` disables the vectored exception trace (`VEH` lines) |
+| `RTC_DIAG_VEH_BYTES` | `1` prints the 128 code bytes around the faulting address |
+| `RTC_DIAG_UEF` | `1` reports the unhandled-exception filter (`UEF reached` lines) |
 
 ### Reaching the descriptor-heap path
 

@@ -765,8 +765,6 @@ mod win {
 
         let h = unsafe { AddVectoredExceptionHandler(1, handler) };
         trace(&format!("VEH installed ok={} owner={PROXY_ALIAS}", !h.is_null()));
-        #[cfg(rtc_module = "gfx_x")]
-        crate::hwbp_trace::install_if_enabled();
 
         if rq5_policy().veh_uef {
             let prev = unsafe { SetUnhandledExceptionFilter(Some(uef)) };

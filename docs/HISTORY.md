@@ -1,0 +1,33 @@
+# HISTORY — one line per wall
+
+The code history is `git log`; each line below names a commit subject prefix, so `git log --grep P-0021`
+finds the change and its evidence. Newest first. Only walls that moved the image are listed;
+diagnostics that found nothing are not.
+
+| # | Wall (what stopped the image) | Cause and fix |
+|---|---|---|
+| P-0035 | `XMemAllocatePhysicalPages(99776)` -> 0, assert `IMG+0x19f5291` | A `SEC_COMMIT` section charges 6.1 GiB at creation; the host does not have it. The pool now reserves page numbers and creates its section on first use. |
+| P-0034 | device slot `0x250` -> `E_NOTIMPL` | `RegisterPagePoolX`/`UnregisterPagePoolX` translated (record + handle); console heap type 4 = `SAMPLER_UNBOUNDED` -> PC `SAMPLER`. Next wall: the device is removed right after the pool. |
+| P-0033 | `CreateCommandSignature` with argument type 105 | `DISPATCH_L2` -> `DISPATCH` (12-byte payload unchanged); the BVH builder is passed with a placeholder PSO (DIAG, RT-only). |
+| P-0032 | NVIDIA driver fail-fast on the 49th compute PSO | All 49 containers are DXIL; one program kills the compiler with `FAST_FAIL_INVALID_ARG`. Not a contract: no translation exists. |
+| P-0031 | doubt about what the host compiles | `rtc-pso-probe` compiles a dumped container outside the image; the host really compiles the forwarded bytecode. |
+| P-0030 | one BVH program faults the host | The boundary is exactly one program; 48 of 49 compile. |
+| P-0029 | device slot `0x1f0` -> `E_NOTIMPL` | `CreateComputePipelineStateX` mapped to the PC `D3D12_COMPUTE_PIPELINE_STATE_DESC`. |
+| P-0028 | `D3D12SerializeVersionedRootSignature` rejected | Console flag bits dropped from a copy of the blob; forward returns `S_OK`. |
+| P-0027 | unhandled C++ throw from the serialiser path | The throw wraps an HRESULT; a raw forward is rejected, so the forward is opt-in. |
+| P-0026 | `0xE06D7363` escaping through a Rust frame | The BVH builder throws on an `E_NOTIMPL` answer; the throw trace names the module. |
+| P-0025 | assert on a 64 MiB span at `IMG+0x247af2d` | The check compares an inline `(offset, size, flags)` built from constants; skipping reproduces the passing path (`RTC_SPAN_SKIP_ASSERT`). |
+| P-0024 | device slot `0x3f8` -> `E_NOTIMPL` | Console `CreateCommittedResource3` translated to the PC call. |
+| P-0023 | `GetResourceAllocationInfo` mismatch | The console answer is computed from the description instead of asked from the PC runtime. |
+| P-0022 | descriptor-heap console ABI | Console handle layout translated; the flag recipe is recorded. |
+| P-0021 | slot `0x85` refused the buffer | The section follows the reservation offset (`RTC_PHYS_MAP_ALIGN`), and slot `0x85` creates the resource. |
+| P-0020 | slot `0x85` `E_INVALIDARG` on a buffer | The refusal was the description, not the heap; the next wall was the heap offset. |
+| P-0019 | slot `0x85` answered `E_NOTIMPL` | Honest translation of `CreatePlacedResourceX` through a section heap (cross-proxy symbol). |
+| P-0014 | the image walked child-object vtables | Child objects are wrapped with SDK-header slot bounds (`objwrap`). |
+| P-0013 | the device could not talk to the image | The `rcx`/`rdx` swap for struct-returning slots, integrated from RA-0007. |
+| P-0012 | no real device behind the Xbox interface | A real `ID3D12Device` from the host GPU, behind the wrapper (diagnostic first). |
+| P-0011 | `XMemAllocatePhysicalPages` had no backing | Real pagefile-backed sections with 16-frame page numbers. |
+| P-0010 | `OpenFile` had no real file object | A real file object behind the factory. |
+| P-0009 | the image could not find its archives | Console drive view (`G:`/`T:`) mapped inside the image process; file-access trace. |
+| P-0008 | `DStorageGetFactory` returned `S_OK` with nothing written | An opt-in real factory object; a fake `S_OK` is never acceptable. |
+| P-0007 | `DStorageGetFactory` answered `S_OK` | It now returns an honest failure HRESULT. |

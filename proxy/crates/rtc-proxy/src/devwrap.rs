@@ -13,7 +13,6 @@
 //! RQ-0013 / slot 0x85 (vtable offset 0x428) - see the `slot 0x85` section near the end of this file.
 //!   * default: unchanged. Slot 0x85 is still the logging `E_NOTIMPL` stub.
 //!   * `RTC_DEV_SLOT85_IMPL=1`: slot 0x85 is served by a real translation to PC D3D12 (opt-in).
-//!   * `RTC_DEV_EXPERIMENT_S_OK_85=1`: DIAG-ONLY fake `S_OK` (no out-parameter written). Not a fix.
 
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 #![allow(unsafe_op_in_unsafe_fn)]
@@ -262,21 +261,6 @@ fn env_flag(names: &[&str]) -> bool {
     names.iter().any(|n| flag_is_on(std::env::var(n).ok().as_deref()))
 }
 
-/// DIAG-ONLY probe from RA-0008. Not a fix: S_OK may leave an out-parameter unwritten.
-fn experiment_s_ok_78_79() -> bool {
-    static FLAG: OnceLock<bool> = OnceLock::new();
-    *FLAG.get_or_init(|| {
-        env_flag(&["RTC_DEV_EXPERIMENT_S_OK_78_79", "BRIDGE_EXPERIMENT_S_OK_78_79"])
-    })
-}
-
-/// DIAG-ONLY probe from RQ-0013. Not a fix: S_OK from slot 0x85 without an out-parameter
-/// leaves `*out` unwritten (MEASURED: the process then faults with ACCESS_VIOLATION).
-fn experiment_s_ok_85() -> bool {
-    static FLAG: OnceLock<bool> = OnceLock::new();
-    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_EXPERIMENT_S_OK_85", "BRIDGE_EXPERIMENT_S_OK_85"]))
-}
-
 /// Opt-in real implementation of slot 0x85 (default OFF so default behaviour is unchanged).
 fn slot85_impl_enabled() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
@@ -294,14 +278,6 @@ fn desc_heap_abi() -> bool {
     *FLAG.get_or_init(|| env_flag(&["RTC_DESC_HEAP_ABI", "BRIDGE_DESC_HEAP_ABI"]))
 }
 
-/// DIAG-ONLY probe from RA-0008. Not a fix: an unknown IID may need a real foreign object.
-fn experiment_qi_wrapper() -> bool {
-    static FLAG: OnceLock<bool> = OnceLock::new();
-    *FLAG.get_or_init(|| {
-        env_flag(&["RTC_DEV_EXPERIMENT_QI_WRAPPER", "BRIDGE_EXPERIMENT_QI_WRAPPER"])
-    })
-}
-
 /// High slot handler. `regs` points at the saved original rcx/rdx/r8/r9.
 /// `frame` is the caller's entry_rsp, so stack arg 5 begins at frame + 0x28.
 extern "system" fn high_slot_hit(slot: u32, regs: *const u64, frame: *const u64) -> i32 {
@@ -310,24 +286,20 @@ extern "system" fn high_slot_hit(slot: u32, regs: *const u64, frame: *const u64)
     let r = unsafe { core::slice::from_raw_parts(regs, 4) };
     let s = unsafe { core::slice::from_raw_parts(frame.add(5), 4) };
     let ret = unsafe { *frame };
-    let experiment = ((i == 78 || i == 79) && experiment_s_ok_78_79())
-        || (i == 0x85 && experiment_s_ok_85());
-    let result = if experiment { S_OK } else { E_NOTIMPL };
     let ring = {
         let m = SLOT_RING.get_or_init(|| Mutex::new(StopRing::new()));
         let mut guard = m.lock().unwrap_or_else(|e| e.into_inner());
-        guard.note(i as u16, result)
+        guard.note(i as u16, E_NOTIMPL)
     };
     dlog!(
         "DEV slot={:#x} off={:#x} (#{}) rcx={:#x} rdx={:#x} r8={:#x} r9={:#x} \
-         stk0={:#x} stk1={:#x} stk2={:#x} stk3={:#x} ret={:#x} ring={:?} -> {}",
-        i, i * 8, n, r[0], r[1], r[2], r[3], s[0], s[1], s[2], s[3], ret, ring,
-        if experiment { "S_OK (DIAG-ONLY EXPERIMENT, not a fix)" } else { "E_NOTIMPL (honest failure)" }
+         stk0={:#x} stk1={:#x} stk2={:#x} stk3={:#x} ret={:#x} ring={:?} -> E_NOTIMPL (honest failure)",
+        i, i * 8, n, r[0], r[1], r[2], r[3], s[0], s[1], s[2], s[3], ret, ring
     );
     if i == 0x3e {
         compute_pso_probe(n, r[0], r[1], r[2], r[3], s[0], s[1]);
     }
-    result
+    E_NOTIMPL
 }
 
 /// DIAG-ONLY (`RTC_DEV_COMPUTE_PSO_DUMP=1`): dump the first bytes of the arguments to slot `0x1f0`
@@ -568,12 +540,6 @@ unsafe extern "system" fn w_query_interface(
             fmt_guid(&g), hr as u32, unsafe { *out }
         );
         hr
-    } else if experiment_qi_wrapper() {
-        // DIAG-ONLY probe from RA-0008, not a fix.
-        dlog!("DEV QueryInterface iid={} -> wrapper (DIAG-ONLY EXPERIMENT, not a fix)", fmt_guid(&g));
-        w_add_ref(this);
-        *out = this;
-        S_OK
     } else {
         // Do not hand out the raw PC interface: it would bypass the wrapper.
         dlog!("DEV QueryInterface iid={} -> E_NOINTERFACE", fmt_guid(&g));
@@ -920,7 +886,7 @@ unsafe extern "system" fn create_descriptor_heap_x(
     // PC limit for a shader-visible CBV/SRV/UAV heap is 1,000,000 descriptors; the console
     // accepts more. The image asks for 0x130000 (1,245,184) and later dereferences the failed
     // heap, so clamp the capacity and keep the description on the stack for the real call.
-    let mut pc = [0u32; 8];
+    let mut pc;
     let mut use_desc = desc;
     if let Some(d) = words {
         pc = d;
