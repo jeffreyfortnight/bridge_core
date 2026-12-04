@@ -23,8 +23,8 @@ Updated: 2026-12-04 05:05. Budget: 40 lines. Pointer only; facts live in STATE.
 
 ## Open questions
 
-- Which call removes the device after the page pool is UNKNOWN; it is not a submission, not a console
-  high slot, and not a resource/heap call we trace. Next: trace the remaining device slots.
+- Which call removes the device after the page pool is UNKNOWN (not a submission, not a console high
+  slot, not a resource/heap call we trace). Next: trace the remaining device slots.
 - Which construct the driver rejects is UNKNOWN; no opcode separates the failing program from the 48.
 
 ## Do not forget
