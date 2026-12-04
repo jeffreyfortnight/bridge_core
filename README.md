@@ -98,6 +98,10 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_DEV_COMPUTE_PSO_SUBSTITUTE` | DIAG only, never a fix: answer the listed container sizes with a real PSO built from the last container that compiled against the same root signature; a dispatch of that pipeline computes garbage (P-0033) |
 | `RTC_DEV_CMDSIG_DUMP` | DIAG only: write each command-signature desc and its argument array to `cmdsig-<n>.bin` in the trace dir (P-0033) |
 | `RTC_DEV_CMDSIG_XLAT` | translate console indirect-argument types in a command signature: `DISPATCH_L2` (105) with flags 0 becomes `DISPATCH`; anything else is refused (P-0033) |
+| `RTC_DEV_PAGE_POOL` | translate `RegisterPagePoolX` (device `0x250`) / `UnregisterPagePoolX` (`0x258`): validate, record the range, hand out a handle (P-0034) |
+| `RTC_DEV_SAMPLER_UNBOUNDED` | map the console-only descriptor heap type 4 (`SAMPLER_UNBOUNDED`) to a PC `SAMPLER` heap and its increment (P-0034) |
+| `RTC_DEV_LIST_TRACE` | DIAG only: write every forwarded command-list call to the file trace (P-0034) |
+| `RTC_D3D12_GBV` | DIAG only: enable GPU-based validation (very slow; patches shaders) (P-0034) |
 | `RTC_DEV_COMPUTE_PSO_SKIP` | DIAG only: comma-separated container sizes (hex/dec) answered `E_NOTIMPL` instead of forwarded (P-0030) |
 | `RTC_DEV_COMPUTE_PSO_CORRUPT` | DIAG only: zero the `DXBC` magic of the listed call's container before forwarding (proves the host compiles it, P-0031) |
 | `RTC_DEV_COMPUTE_PSO_CORRUPT_TAIL` | DIAG only: zero the last 4 bytes of the listed call's container before forwarding (P-0031) |

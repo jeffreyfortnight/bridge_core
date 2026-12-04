@@ -4,12 +4,10 @@ Updated: 2026-12-04 04:30. Budget: 120 lines. This file wins over every other st
 
 ## Current phase
 
-E1k — eighteen walls behind us. The image leaves device init, creates seven root signatures, 48 real
-PC compute pipelines, and (with the P-0033 placeholder) gets past the BVH builder's 49th program and
-through five command signatures. The builder's `LeafRehydration` is still a **driver fatal error**
-(`nvwgf2umx`, `__fastfail(FAST_FAIL_INVALID_ARG)`, P-0032); the placeholder that bypasses it is DIAG
-only and costs nothing outside ray tracing (P-0033). Current stop: device slot `0x250`
-(`RegisterPagePoolX`) answers `E_NOTIMPL` (P-0033). No frame yet.
+E1k — twenty walls named, none of them the last. With the P-0033 placeholder (DIAG, RT-only) the image
+passes the BVH builder, creates five command signatures, registers its 6.1 GiB console page pool
+(P-0034) and then the **device is removed** (`0x887A0005`) right after that registration; the image
+asserts at `IMG+0x2474606`. No tick, no `PFIRST` — E1k is **not** closed.
 
 ## Reproduction (MEASURED 2026-12-04, `docs/evidence/P-0032/`)
 
@@ -19,6 +17,7 @@ only and costs nothing outside ray tracing (P-0033). Current stop: device slot `
     RTC_SPAN_SKIP_ASSERT=1 RTC_DIAG_CPP_THROW=1 RTC_DEV_COMPUTE_PSO=1 \
     [RTC_DEV_COMPUTE_PSO_DUMP=1] [RTC_ROOT_SIG_DUMP=1] \
     [RTC_DEV_COMPUTE_PSO_SUBSTITUTE=0x9568] [RTC_DEV_CMDSIG_XLAT=1] \
+    [RTC_DEV_PAGE_POOL=1] [RTC_DEV_SAMPLER_UNBOUNDED=1] \
     [RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1]`
 
 Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops the image at `IMG+0x1e1cfe9` with
@@ -33,6 +32,7 @@ Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops the image at `IMG
 | + `RTC_DEV_COMPUTE_PSO=1` | `nvwgf2umx` fail-fast | 48 PSOs built; `LeafRehydration` (0x9568) kills the driver (P-0032) |
 | + `RTC_DEV_COMPUTE_PSO_SUBSTITUTE=0x9568` | `CreateCommandSignature` throw | builder bypassed; type 105 `DISPATCH_L2` rejected (P-0033) |
 | + `RTC_DEV_CMDSIG_XLAT=1` | `IMG+0x1e6c2c5`, `rax=E_NOTIMPL` | slot `0x250` (`RegisterPagePoolX`) not implemented (P-0033) |
+| + `RTC_DEV_PAGE_POOL=1` | `IMG+0x2474606`, `rsi=0x887A0005` | device removed right after the page pool; no call of ours in between (P-0034) |
 
 The 2 MiB assert is **not** a resource size: `IMG+0x247ad10` writes an `(offset, size, flags)` struct
 inline from two constants (64/82 MiB), the addend is 0, the `int3` is not a branch target and nothing
@@ -61,8 +61,8 @@ separates the failing program from the 48 that compile.
 - All 49 dumped compute containers are `XboxBvhBuilder` DXIL programs (`dxcxbox 2504.2509.11601.10011`,
   `cs_6_5`, DXIL 1.5, validator 1.8); 48 declare wave ops, the failing one does not.
 - `rtc-pso-probe <container> [--root <blob>] [--node N]` compiles one container outside the image in
-  about a second; neighbour `S_OK`, failing container kills the probe (one run: `E_OUTOFMEMORY`).
-  `RTC_ROOT_SIG_DUMP=1` dumps the seven serialised root signatures (`rs-<n>-<size>.bin`).
+  ~1 s; `RTC_ROOT_SIG_DUMP=1` dumps the root signatures. The image's 49th program still kills the
+  NVIDIA compiler (P-0032); the placeholder is the only way past it.
 - Device slot `0x1f0` (`CreateComputePipelineStateX`) is called `(this, desc, ext_count, ext, iid,
   out)`; `desc` is a `{ root, { code, size } }` head, `iid` is the PC `ID3D12PipelineState`, every call
   carries `ext_count=0`. The head maps to a PC `D3D12_COMPUTE_PIPELINE_STATE_DESC` (`CS` = container).
@@ -73,11 +73,10 @@ separates the failing program from the 48 that compile.
 
 ## Closed walls
 
-Sixteen stops are closed (P-0008..P-0026): storage factory, console drive view, real file object,
-physical pages, real device, the `rcx`/`rdx` swap, the aligned page model, the heap ABI and its two
-console asserts, the computed allocation, `CreateCommittedResource3`, the span skip, the throw trace,
-the masked root-signature flags and the compute-PSO mapping. Cause and fix for each live in its patch
-file; the order is in JOURNAL. Number 16 is the open one (P-0032).
+Sixteen stops are closed (P-0008..P-0026): storage factory, drive view, file object, physical pages,
+real device, the `rcx`/`rdx` swap, the aligned page model, the heap ABI and its two console asserts,
+the computed allocation, `CreateCommittedResource3`, the span skip, the throw trace, the masked
+root-signature flags and the compute-PSO mapping. Fixes live in the patch files; the open one is #16.
 
 ## Sources of record (read before inventing)
 
@@ -90,10 +89,11 @@ file; the order is in JOURNAL. Number 16 is the open one (P-0032).
 
 ## Next
 
-1. Implement device slot `0x250` (`RegisterPagePoolX`) honestly: read the reference's `resource.rs`
-   page-pool contract and the GDKX docs, then decide whether a real handle can be produced.
-2. Then continue E1k: first tick, `PFIRST` in the log, then E2 (present hook, `F` line, p50/p95/p99).
-3. Keep every flag OFF in normal runs; the placeholder must be gone before E5 (ray tracing).
+1. Name the call that removes the device: trace the remaining device slots (or break on the first
+   `DXGI_ERROR_DEVICE_REMOVED` return). It happens after `RegisterPagePoolX`, with no submission logged.
+2. Decide whether the page pool needs real GPU backing (the reference's page mapper) instead of
+   bookkeeping, and whether the 1755-list pool is legitimate.
+3. Then E1k: first tick, `PFIRST`; then E2 (present hook, `F` line, p50/p95/p99). Placeholder gone before E5.
 
 ## Decisions
 

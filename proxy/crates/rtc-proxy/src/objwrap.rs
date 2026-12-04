@@ -219,6 +219,12 @@ fn fmt_guid(g: &Guid) -> String {
     )
 }
 
+/// `RTC_DEV_LIST_TRACE=1`: DIAG only, write every forwarded command-list call to the file trace.
+fn list_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RTC_DEV_LIST_TRACE").map(|v| v.trim() == "1").unwrap_or(false))
+}
+
 // Called from naked forwarders. Win64: slot=rcx, a0=rdx, a1=r8, a2=r9,
 // a3=[rsp+0x20], kind=[rsp+0x28]. a0..a3 are the ORIGINAL rcx/rdx/r8/r9.
 extern "system" fn log_call(slot: u32, a0: usize, a1: usize, a2: usize, a3: usize, kind: u32) {
@@ -227,6 +233,15 @@ extern "system" fn log_call(slot: u32, a0: usize, a1: usize, a2: usize, a3: usiz
             "OBJ {} slot={:#x} off={:#x} rcx={:#x} rdx={:#x} r8={:#x} r9={:#x}",
             k.name(), slot, slot as usize * 8, a0, a1, a2, a3
         );
+        // The two calls that turn preparation into GPU work, written to the file trace because the
+        // shared log is lost when the image exits through its own handler (P-0034).
+        if k == Kind::List && list_trace() {
+            crate::devwrap::diag_line(&format!(
+                "list slot={:#x} off={:#x} rcx={a0:#x} rdx={a1:#x} r8={a2:#x} r9={a3:#x}",
+                slot,
+                slot as usize * 8
+            ));
+        }
     }
 }
 
@@ -239,6 +254,12 @@ extern "system" fn log_high(slot: u32, kind: u32) -> i32 {
         S_OK
     } else {
         olog!("OBJ {} slot={:#x} off={:#x} past measured PC vtable -> E_NOTIMPL", k.name(), s, s * 8);
+        crate::devwrap::diag_line(&format!(
+            "high_slot {} slot={:#x} off={:#x} -> E_NOTIMPL",
+            k.name(),
+            s,
+            s * 8
+        ));
         E_NOTIMPL
     }
 }
@@ -508,7 +529,12 @@ struct ObjWrap {
     refs: AtomicU32,
     freed: AtomicU32,
     magic: u64,
+    /// The console IID the image asked for at creation. COM says `QueryInterface` for the IID an
+    /// object was created with must succeed; the PC object answers only PC IIDs (P-0034).
+    asked_iid: Guid,
 }
+
+pub const ZERO_GUID: Guid = Guid { d1: 0, d2: 0, d3: 0, d4: [0; 8] };
 
 /// If `p` is one of our wrappers, return the real PC object underneath.
 /// Otherwise return `p` unchanged.
@@ -521,6 +547,11 @@ pub unsafe fn unwrap(p: *mut c_void) -> *mut c_void {
 }
 
 pub unsafe fn wrap(kind: Kind, real: *mut c_void) -> *mut c_void {
+    wrap_with_iid(kind, real, ZERO_GUID)
+}
+
+/// As [`wrap`], but the object also answers `asked` in `QueryInterface`.
+pub unsafe fn wrap_with_iid(kind: Kind, real: *mut c_void, asked: Guid) -> *mut c_void {
     ensure(kind);
     let t = &TABLES[kind.idx()];
     let w = Box::into_raw(Box::new(ObjWrap {
@@ -529,6 +560,7 @@ pub unsafe fn wrap(kind: Kind, real: *mut c_void) -> *mut c_void {
         refs: AtomicU32::new(1),
         freed: AtomicU32::new(0),
         magic: MAGIC_BASE | kind.idx() as u64,
+        asked_iid: asked,
     }));
     olog!("OBJ {} wrap={:p} real={:p} vtbl={:p} pc_slots={}", kind.name(), w, real, t.vtbl.as_ptr(), t.pc_slots.load(Relaxed));
     w as *mut c_void
@@ -543,13 +575,19 @@ unsafe extern "system" fn w_query_interface(this: *mut c_void, riid: *const Guid
     // The kind is encoded in the low byte of magic.
     let w = &*(this as *const ObjWrap);
     let kind = decode_kind((w.magic & MAGIC_KIND_MASK) as u32).unwrap_or(Kind::List);
-    if g == IID_UNKNOWN || accepted_guids(kind).contains(&g) {
+    if g == IID_UNKNOWN || g == w.asked_iid || accepted_guids(kind).contains(&g) {
         w_add_ref(this);
         *out = this;
         olog!("OBJ {} QueryInterface iid={} -> wrapper", kind.name(), fmt_guid(&g));
         S_OK
     } else {
         olog!("OBJ {} QueryInterface iid={} -> E_NOINTERFACE", kind.name(), fmt_guid(&g));
+        crate::devwrap::diag_line(&format!(
+            "QI {} iid={} -> E_NOINTERFACE (asked at creation: {})",
+            kind.name(),
+            fmt_guid(&g),
+            fmt_guid(&w.asked_iid)
+        ));
         E_NOINTERFACE
     }
 }

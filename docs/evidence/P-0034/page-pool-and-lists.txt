@@ -1,0 +1,30 @@
+# P-0034 — the console page pool, the unbounded sampler type, and the wall after them
+# Full reproduction stack from docs/STATE.md plus RTC_DEV_COMPUTE_PSO=1,
+# RTC_DEV_COMPUTE_PSO_SUBSTITUTE=0x9568, RTC_DEV_CMDSIG_XLAT=1, RTC_DEV_PAGE_POOL=1,
+# RTC_DEV_SAMPLER_UNBOUNDED=1. Written by the proxy to <TRACE_DIR>\\substitute.log.
+# Redacted with tools/redact.py.
+
+cmdsig #1 -> hr=0x0 out=0x24ace92a570
+cmdsig #2 -> hr=0x0 out=0x24ace928d40
+cmdsig #3 byte_stride=12 num=1: translated 1 DISPATCH_L2(flags=0) -> DISPATCH; args=2:0x0
+cmdsig #3 -> hr=0x0 out=0x24ace92b590
+cmdsig #4 -> hr=0x0 out=0x24ace928530
+cmdsig #5 -> hr=0x0 out=0x24acf05e860
+page_pool register address=0x24af3960000 pages=99776 -> handle=0x1 (recorded, not pinned)
+list #64 created; device reason=0x0
+list #128 created; device reason=0x0
+list #192 created; device reason=0x0
+list #256 created; device reason=0x0
+list #320 created; device reason=0x0
+list #384 created; device reason=0x0
+list #448 created; device reason=0x0
+list #512 created; device reason=0x0
+list #576 created; device reason=0x0
+descriptor increment type=4 (console unbounded sampler -> SAMPLER) -> 32
+cmdsig #1 -> hr=0x0 out=0x23c39a4aff0
+cmdsig #2 -> hr=0x0 out=0x23c39a4f070
+cmdsig #3 byte_stride=12 num=1: translated 1 DISPATCH_L2(flags=0) -> DISPATCH; args=2:0x0
+cmdsig #3 -> hr=0x0 out=0x23c39a4d030
+cmdsig #4 -> hr=0x0 out=0x23c39a4b800
+cmdsig #5 -> hr=0x0 out=0x23c39a4c010
+page_pool register address=0x23c5e4c0000 pages=99776 -> handle=0x1 (recorded, not pinned)

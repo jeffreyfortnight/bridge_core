@@ -34,6 +34,7 @@ const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
 const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
 const E_POINTER: i32 = 0x8000_4003u32 as i32;
 const E_FAIL: i32 = 0x8000_4005u32 as i32;
+const E_OUTOFMEMORY: i32 = 0x8007_000Eu32 as i32;
 
 const SLOT_COUNT: usize = 160; // REPORTED (third-party layer)
 const PC_SLOTS: usize = 44; // 0..=43 exist on a PC ID3D12Device
@@ -652,6 +653,29 @@ unsafe fn enable_debug_layer() {
     let vt = *(dbg as *const *const usize);
     let enable: unsafe extern "system" fn(*mut c_void) = core::mem::transmute(*vt.add(3));
     enable(dbg);
+    // `RTC_D3D12_GBV=1`: GPU-based validation, which reports the address of an invalid GPU access
+    // instead of only removing the device. DIAG: very slow, never a default.
+    if env_flag(&["RTC_D3D12_GBV"]) {
+        let mut dbg1: *mut c_void = null_mut();
+        let qi: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 =
+            core::mem::transmute(*vt);
+        // ID3D12Debug1 {affaa4ca-63fe-4d8e-b8ad-159000af4304}
+        let iid = Guid {
+            d1: 0xaffa_a4ca,
+            d2: 0x63fe,
+            d3: 0x4d8e,
+            d4: [0xb8, 0xad, 0x15, 0x90, 0x00, 0xaf, 0x43, 0x04],
+        };
+        if qi(dbg, &iid, &mut dbg1) >= 0 && !dbg1.is_null() {
+            let v1 = *(dbg1 as *const *const usize);
+            let gbv: unsafe extern "system" fn(*mut c_void, i32) = core::mem::transmute(*v1.add(4));
+            gbv(dbg1, 1);
+            release_com(dbg1);
+            dlog!("debug layer: GPU-based validation enabled");
+        } else {
+            dlog!("debug layer: ID3D12Debug1 unavailable");
+        }
+    }
     release_com(dbg);
     dlog!("debug layer enabled; info queue messages are logged on a failed placement");
 }
@@ -899,6 +923,20 @@ unsafe extern "system" fn create_descriptor_heap_x(
             pc[1] = 1_000_000;
             use_desc = pc.as_ptr();
             dlog!("DEV CreateDescriptorHeap clamp type=0 count {} -> 1000000 (PC limit)", d[1]);
+        }
+        if d[0] == 4 {
+            subst_log(&format!(
+                "heap type=4 (console unbounded sampler) count={} flags={:#x} node={}",
+                d[1], d[2], d[3]
+            ));
+            if sampler_unbounded_enabled() {
+                pc[0] = 1;
+                if pc[1] == 0 {
+                    pc[1] = 2048;
+                }
+                use_desc = pc.as_ptr();
+                subst_log(&format!("heap type=4 -> SAMPLER count={} (translated)", pc[1]));
+            }
         }
     }
     let hr = unsafe { f(w.real, use_desc, iid, out) };
@@ -1157,6 +1195,7 @@ unsafe extern "system" fn create_committed3_x(
     iid: *const Guid,
     out: *mut *mut c_void,
 ) -> i32 {
+    subst_log("0x3f8 enter (CreateCommittedResource3)");
     if out.is_null() {
         return E_POINTER;
     }
@@ -1411,6 +1450,10 @@ static LAST_COMPILED: std::sync::Mutex<Option<(usize, &'static [u8])>> =
 /// Append one line to `substitute.log` in the trace directory. The shared `dlog!` path is buffered by
 /// the layer and lost when the image exits through its own crash handler, so a DIAG experiment that
 /// must be readable afterwards writes its own file.
+pub(crate) fn diag_line(msg: &str) {
+    subst_log(msg)
+}
+
 fn subst_log(msg: &str) {
     let dir = std::env::var("RTC_PROXY_TRACE_DIR")
         .ok()
@@ -1569,6 +1612,195 @@ fn trace_dir() -> Option<String> {
         .ok()
         .filter(|d| !d.is_empty())
         .or_else(|| std::env::var("LOCALAPPDATA").ok().map(|d| format!("{d}\\rtc\\logs")))
+}
+
+/// `RTC_DEV_PAGE_POOL=1`: translate the console page-pool pair `RegisterPagePoolX` (device slot
+/// `0x250`) and `UnregisterPagePoolX` (`0x258`). GDKX (`id3d12device_registerpagepoolx.md`): the
+/// address must be 64 KiB-aligned and fully mapped, the count non-zero, and the call returns a handle
+/// used only to unregister. On PC the pages are already real host memory (P-0011/P-0021), so the
+/// honest translation is the reference's (REPORTED, `darner-gpu/src/resource.rs`): validate, record
+/// the range, hand out a unique handle, and unregister it on request. Nothing is pinned or faked.
+fn page_pool_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_PAGE_POOL"]))
+}
+
+/// Live page-pool registrations: handle -> (address, pages). Handles are never reused, so a late
+/// unregister cannot remove a newer pool that landed at the same address.
+static PAGE_POOLS: std::sync::Mutex<(usize, std::collections::BTreeMap<usize, (u64, u32)>)> =
+    std::sync::Mutex::new((0, std::collections::BTreeMap::new()));
+
+const PAGE_POOL_ALIGN: u64 = 0x1_0000;
+
+/// Read the real device's removal reason (slot 37) for the DIAG trace; 0 means alive.
+unsafe fn device_reason(real: *mut c_void) -> i32 {
+    let vt = *(real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void) -> i32 = core::mem::transmute(*vt.add(37));
+    f(real)
+}
+
+/// Device slot `0x250` = `RegisterPagePoolX(address, page count, handle out)` (REPORTED: Darner
+/// `darner-gpu/src/device.rs:1036`, MEASURED P-0033: the image calls it with those three arguments).
+unsafe extern "system" fn register_page_pool_x(
+    _this: *mut c_void,
+    address: u64,
+    pages: u32,
+    out: *mut usize,
+) -> i32 {
+    if out.is_null() || pages == 0 || address % PAGE_POOL_ALIGN != 0 {
+        subst_log(&format!(
+            "page_pool register address={address:#x} pages={pages} -> E_INVALIDARG (align {PAGE_POOL_ALIGN:#x}, non-zero count)"
+        ));
+        return E_INVALIDARG;
+    }
+    let mut g = match PAGE_POOLS.lock() {
+        Ok(g) => g,
+        Err(_) => return E_FAIL,
+    };
+    let Some(handle) = g.0.checked_add(1) else {
+        return E_OUTOFMEMORY;
+    };
+    g.0 = handle;
+    g.1.insert(handle, (address, pages));
+    unsafe { *out = handle };
+    subst_log(&format!(
+        "page_pool register address={address:#x} pages={pages} -> handle={handle:#x} (recorded, not pinned)"
+    ));
+    let w = &*(_this as *const DevWrap);
+    let reason = device_reason(w.real);
+    if reason != 0 {
+        subst_log(&format!("page_pool: device already removed, reason={reason:#x}"));
+    }
+    S_OK
+}
+
+/// Device slot `0x258` = `UnregisterPagePoolX(handle)`.
+unsafe extern "system" fn unregister_page_pool_x(_this: *mut c_void, handle: usize) -> i32 {
+    let mut g = match PAGE_POOLS.lock() {
+        Ok(g) => g,
+        Err(_) => return E_FAIL,
+    };
+    let removed = g.1.remove(&handle);
+    subst_log(&format!(
+        "page_pool unregister handle={handle:#x} -> {}",
+        if removed.is_some() { "S_OK" } else { "E_INVALIDARG (unknown handle)" }
+    ));
+    if removed.is_some() {
+        S_OK
+    } else {
+        E_INVALIDARG
+    }
+}
+
+/// Device slot 27 = `CreateCommittedResource` (PRECEDENT: public d3d12.h order). DIAG: log the call and
+/// its HRESULT to the file trace; the first GPU-memory call after the page pool is the suspect (P-0034).
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn create_committed_resource_x(
+    this: *mut c_void,
+    heap: *const u8,
+    heap_flags: u32,
+    desc: *const u8,
+    state: u32,
+    clear: *const c_void,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    let w = &*(this as *const DevWrap);
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(
+        *mut c_void,
+        *const u8,
+        u32,
+        *const u8,
+        u32,
+        *const c_void,
+        *const Guid,
+        *mut *mut c_void,
+    ) -> i32 = core::mem::transmute(*vt.add(27));
+    let hr = f(w.real, heap, heap_flags, desc, state, clear, iid, out);
+    let mut size = 0u64;
+    let mut dim = 0u32;
+    if !desc.is_null() && readable(desc as usize, 32) {
+        let b = unsafe { core::slice::from_raw_parts(desc, 32) };
+        dim = u32::from_le_bytes(b[4..8].try_into().unwrap());
+        size = u64::from_le_bytes(b[16..24].try_into().unwrap());
+    }
+    subst_log(&format!(
+        "CreateCommittedResource flags={heap_flags:#x} dim={dim} width={size:#x} state={state:#x} -> hr={:#x} out={:#x}",
+        hr as u32,
+        if out.is_null() { 0usize } else { unsafe { *out as usize } }
+    ));
+    hr
+}
+
+/// Device slot 28 = `CreateHeap` (PRECEDENT: public d3d12.h order). DIAG: log the description and the
+/// result to the file trace; a console heap flag the driver refuses can remove the device (P-0034).
+unsafe extern "system" fn create_heap_x(
+    this: *mut c_void,
+    desc: *const u8,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    let w = &*(this as *const DevWrap);
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void, *const u8, *const Guid, *mut *mut c_void) -> i32 =
+        core::mem::transmute(*vt.add(28));
+    let hr = f(w.real, desc, iid, out);
+    if !desc.is_null() && readable(desc as usize, 40) {
+        let b = unsafe { core::slice::from_raw_parts(desc, 40) };
+        let size = u64::from_le_bytes(b[0..8].try_into().unwrap());
+        let ty = u32::from_le_bytes(b[8..12].try_into().unwrap());
+        let cpu = u32::from_le_bytes(b[12..16].try_into().unwrap());
+        let pool = u32::from_le_bytes(b[16..20].try_into().unwrap());
+        let align = u64::from_le_bytes(b[24..32].try_into().unwrap());
+        let flags = u32::from_le_bytes(b[32..36].try_into().unwrap());
+        subst_log(&format!(
+            "CreateHeap size={size:#x} type={ty} cpu={cpu} pool={pool} align={align:#x} flags={flags:#x} -> hr={:#x}",
+            hr as u32
+        ));
+    } else {
+        subst_log(&format!("CreateHeap desc unreadable -> hr={:#x}", hr as u32));
+    }
+    hr
+}
+
+/// Device slot 15 = `GetDescriptorHandleIncrementSize` (PRECEDENT: public d3d12.h order). DIAG: log
+/// every call, because the debug layer flags an invalid console heap type here (P-0034).
+unsafe extern "system" fn get_descriptor_increment_x(this: *mut c_void, ty: u32) -> u32 {
+    let w = &*(this as *const DevWrap);
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void, u32) -> u32 = core::mem::transmute(*vt.add(15));
+    // MEASURED (P-0034): the image asks for type 4, `D3D12XBOX_DESCRIPTOR_HEAP_TYPE_SAMPLER_UNBOUNDED`
+    // (GDKX `d3d12_xs.h`). PC has no such type; a sampler descriptor is a sampler descriptor, so the
+    // SAMPLER increment is the honest answer (32 bytes here). Anything else is forwarded unchanged.
+    let (ask, note) = if ty == 4 && sampler_unbounded_enabled() {
+        (1u32, " (console unbounded sampler -> SAMPLER)")
+    } else {
+        (ty, "")
+    };
+    let v = f(w.real, ask);
+    subst_log(&format!("descriptor increment type={ty}{note} -> {v}"));
+    v
+}
+
+/// `RTC_DEV_SAMPLER_UNBOUNDED=1`: translate the console-only descriptor heap type 4
+/// (`D3D12XBOX_DESCRIPTOR_HEAP_TYPE_SAMPLER_UNBOUNDED`, GDKX `d3d12_xs.h`) to a PC `SAMPLER` heap.
+fn sampler_unbounded_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_SAMPLER_UNBOUNDED"]))
+}
+
+/// Device slot 37 = `GetDeviceRemovedReason` (PRECEDENT: public d3d12.h order). DIAG: log a non-zero
+/// reason once, because the image turns it into an `int3` and the layer trace is lost on that exit.
+unsafe extern "system" fn get_device_removed_reason_x(this: *mut c_void) -> i32 {
+    let w = &*(this as *const DevWrap);
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void) -> i32 = core::mem::transmute(*vt.add(37));
+    let hr = f(w.real);
+    if hr != 0 {
+        subst_log(&format!("GetDeviceRemovedReason -> {:#x}", hr as u32));
+    }
+    hr
 }
 
 /// Device slot 0x1f0, opt-in (`RTC_DEV_COMPUTE_PSO=1`). `this` is our wrapper (normal order,
@@ -1835,6 +2067,14 @@ pub fn install_overrides() {
     }
     set_override(36, create_fence_x as usize);
     set_override(41, create_command_signature_x as usize);
+    set_override(37, get_device_removed_reason_x as usize);
+    set_override(15, get_descriptor_increment_x as usize);
+    set_override(28, create_heap_x as usize);
+    set_override(27, create_committed_resource_x as usize);
+    if page_pool_enabled() {
+        set_override(0x250 / 8, register_page_pool_x as usize);
+        set_override(0x258 / 8, unregister_page_pool_x as usize);
+    }
     set_override(48, create_queue_x as usize);
     set_override(73, create_list_x as usize);
     // RQ-0013: opt-in only. With the flag unset slot 0x85 keeps the logging E_NOTIMPL stub.
@@ -1926,8 +2166,23 @@ unsafe extern "system" fn create_list_x(
         kind, allocator, pipeline, asked, kind, used_iid, hr as u32, raw
     );
     if hr >= 0 && !raw.is_null() {
+        static LISTS: AtomicU32 = AtomicU32::new(0);
+        let n_list = LISTS.fetch_add(1, Relaxed) + 1;
+        if n_list % 64 == 0 {
+            let reason = unsafe { device_reason(w.real) };
+            subst_log(&format!(
+                "list #{n_list} created; device reason={reason:#x}{}",
+                if reason == 0 { "" } else { " (REMOVED)" }
+            ));
+        }
         unsafe { objwrap::bind_from_header(Kind::List, raw) };
-        unsafe { *out = objwrap::wrap(Kind::List, raw) };
+        let asked_iid = if iid.is_null() {
+            objwrap::ZERO_GUID
+        } else {
+            let g = unsafe { *iid };
+            objwrap::Guid { d1: g.d1, d2: g.d2, d3: g.d3, d4: g.d4 }
+        };
+        unsafe { *out = objwrap::wrap_with_iid(Kind::List, raw, asked_iid) };
     }
     hr
 }
@@ -2138,6 +2393,7 @@ unsafe extern "system" fn create_placed_resource_x(
     out: *mut *mut c_void,
 ) -> i32 {
     let n = SLOT85_CALLS.fetch_add(1, Relaxed) + 1;
+    subst_log(&format!("0x85 enter #{n} va={va:#x}"));
 
     // 1. Out-parameter discipline: validate, then null it, before anything can fail.
     if out.is_null() || IsBadWritePtr(out as *mut c_void, core::mem::size_of::<*mut c_void>()) != 0 {

@@ -844,3 +844,21 @@
 - [Risks] The placeholder is DIAG only, must be gone before E5; a dispatch of that pipeline would write
   garbage. The command-signature translation covers flags 0 only; anything else is refused.
 - [Tests] gfx_x 82/82, alloc_shim 55/55, rtc 6/6; both workspaces build `--locked`; `check` 0 missing.
+
+## 2026-12-04 — entry 048: page pool and sampler heap closed; the device is removed after the pool (P-0034)
+
+- [Done] `RTC_DEV_PAGE_POOL=1`: `RegisterPagePoolX` (0x250) / `UnregisterPagePoolX` (0x258) as the
+  reference does — validate, record, hand out a handle. MEASURED: `pages=99776 -> handle=0x1`, device
+  alive at that moment (`GetDeviceRemovedReason` = 0).
+- [Done] `RTC_DEV_SAMPLER_UNBOUNDED=1`: heap type 4 is `D3D12XBOX_DESCRIPTOR_HEAP_TYPE_SAMPLER_UNBOUNDED`
+  (MEASURED, extracted GDKX `d3d12_xs.h:16585`); maps to PC `SAMPLER` (increment 32).
+- [Done] objwrap now answers, in QueryInterface, the IID the image created the object with (COM contract).
+- [Done] New wall: right after the page-pool registration the device is removed (`rsi=0x887A0005`) and the
+  image asserts at `IMG+0x2474606`. No submission, no console high slot, no resource/heap call in between;
+  the device was alive through the 1755-list pool and at the pool registration.
+- [What it means] The console page-pool contract is closed, but the GPU-visible memory model behind it is
+  still not right. E1k is **not** closed: no tick, no `PFIRST`.
+- [Next] Name the call that removes the device (trace the remaining device slots / break on the first
+  `DXGI_ERROR_DEVICE_REMOVED`), then decide whether the pool needs real backing (the reference's mapper).
+- [Risks] The 1755-list pool may itself be an unbounded retry; UNKNOWN. All translations are OFF by default.
+- [Tests] gfx_x 82/82, alloc_shim 55/55, rtc 6/6; both workspaces build `--locked`; `check` 0 missing.
