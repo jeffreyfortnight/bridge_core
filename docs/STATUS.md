@@ -6,7 +6,7 @@ Updated: 2026-12-04 09:05. This file wins over every other document. One line pe
 ## Phase
 
 E1k — the image must live past its first tick (`PFIRST` in the log). `IDENT` and `PATCH` are confirmed.
-Twenty-one walls are closed. **E1k is not closed.**
+Twenty-five walls are closed, one line each in `docs/HISTORY.md`. **E1k is not closed.**
 
 ## Current wall
 
