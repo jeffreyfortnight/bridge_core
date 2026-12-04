@@ -88,6 +88,52 @@ fn fwd_on() -> bool {
     crate::runtime::forward_enabled_for(SYMBOL)
 }
 
+/// `RTC_ROOT_SIG_DUMP=1`: write each serialised root-signature blob to the trace directory as
+/// `rs-<n>-<size>.bin`. DIAG only: the blob is the host's own output, read through `ID3DBlob`'s
+/// documented vtable (`GetBufferPointer` idx 3, `GetBufferSize` idx 4), so no unknown contract is
+/// probed. It gives the next patch a measured blob to compare against the shader's resource table.
+#[cfg(windows)]
+fn rs_dump_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| {
+        std::env::var("RTC_ROOT_SIG_DUMP").map(|v| v.trim() == "1").unwrap_or(false)
+    })
+}
+
+#[cfg(windows)]
+unsafe fn dump_root_sig_blob(pp_blob: *mut *mut c_void, hr: i32) {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    if !rs_dump_enabled() || hr < 0 || pp_blob.is_null() {
+        return;
+    }
+    let blob = unsafe { *pp_blob };
+    if blob.is_null() {
+        return;
+    }
+    let vt = unsafe { *(blob as *const *const usize) };
+    let get_ptr: unsafe extern "system" fn(*mut c_void) -> *const u8 =
+        unsafe { core::mem::transmute(*vt.add(3)) };
+    let get_size: unsafe extern "system" fn(*mut c_void) -> usize =
+        unsafe { core::mem::transmute(*vt.add(4)) };
+    let p = unsafe { get_ptr(blob) };
+    let n = unsafe { get_size(blob) };
+    if p.is_null() || n == 0 || n > 0x1_0000 {
+        return;
+    }
+    let dir = std::env::var("RTC_PROXY_TRACE_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .or_else(|| std::env::var("LOCALAPPDATA").ok().map(|d| format!("{d}\\rtc\\logs")));
+    let Some(dir) = dir else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let seq = SEQ.fetch_add(1, Relaxed) + 1;
+    let bytes = unsafe { core::slice::from_raw_parts(p, n) };
+    let path = format!("{dir}\\rs-{seq}-{n:#x}.bin");
+    let _ = std::fs::write(&path, bytes);
+    trace(&format!("CALL typed D3D12SerializeVersionedRootSignature blob dumped size={n:#x} to {path}"));
+}
+
 #[cfg(windows)]
 type SerializeVersioned =
     unsafe extern "system" fn(*const VersionedDesc, *mut *mut c_void, *mut *mut c_void) -> i32;
@@ -186,6 +232,7 @@ pub unsafe extern "system" fn rtc_typed_d3d12_serialize_versioned_root_signature
     };
 
     let hr = unsafe { f(masked_ptr, pp_blob, pp_error_blob) };
+    unsafe { dump_root_sig_blob(pp_blob, hr) };
     trace(&format!(
         "CALL typed D3D12SerializeVersionedRootSignature a0={:#x} | {head} | forward=ON \
          grade=MEASURED hr={:#010x} blob_out={:#x} err_out={:#x} reason=\"console flag bits dropped in a \

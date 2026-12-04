@@ -1,0 +1,66 @@
+# P-0032 — the standalone probe reproduces the stop outside the image
+# Tool: rtc-pso-probe (proxy/crates/rtc-pso-probe), built from this repository.
+# Host: same machine, same driver as the game runs (NVIDIA 621.40, RTX 5070).
+# Containers: dumped by RTC_DEV_COMPUTE_PSO_DUMP=1 (compute-<n>-<size>.bin);
+#             root signatures: dumped by RTC_ROOT_SIG_DUMP=1 (rs-<n>-<size>.bin).
+# Redacted with tools/redact.py.
+
+## A. the passing neighbour and the failing container, same root signature
+
+$ rtc-pso-probe compute-48-0x1194.bin --root rs-15-0xa4.bin
+container=compute-48-0x1194.bin size=0x1194 head=44584243792f33181f2a666f6264abab60bcfc65010000009411000009000000
+creating device (feature level 12_0, default adapter) ...
+D3D12CreateDevice hr=0x00000000 dev=0x...
+creating root signature from rs-15-0xa4.bin (164 bytes) ...
+CreateRootSignature hr=0x00000000 root=0x...
+CreateComputePipelineState: code=0x... size=0x1194 root=0x... node=1 ...
+CreateComputePipelineState hr=0x00000000 pso=0x...
+
+$ rtc-pso-probe compute-49-0x9568.bin --root rs-15-0xa4.bin
+container=compute-49-0x9568.bin size=0x9568 head=44584243798a9efcf0c2449371eedef4a4b835f0010000006895000009000000
+creating device (feature level 12_0, default adapter) ...
+D3D12CreateDevice hr=0x00000000 dev=0x...
+creating root signature from rs-15-0xa4.bin (164 bytes) ...
+CreateRootSignature hr=0x00000000 root=0x...
+CreateComputePipelineState: code=0x... size=0x9568 root=0x... node=1 ...
+<no result line: the process is gone inside the call, exactly like the game>
+
+One earlier run of the same pair returned hr=0x8007000e (E_OUTOFMEMORY) instead of dying:
+the same call can end in the driver's fail-fast or in its allocation failure.
+
+## B. the root signature is validated, the crash happens after validation
+
+$ rtc-pso-probe compute-49-0x9568.bin --root rs-12-0xec.bin     # a signature from another group
+CreateComputePipelineState hr=0x80070057 pso=0x0                # E_INVALIDARG, no crash
+
+$ rtc-pso-probe compute-49-0x9568.bin --root rs-15-0xa4.bin --node 2
+CreateComputePipelineState hr=0x80070057 pso=0x0                # invalid node mask, clean error
+
+$ rtc-pso-probe compute-49-0x9568.bin --root rs-15-0xa4.bin --node 0
+<dies>                                                          # node 0 and node 1 both die
+
+## C. container-level variants, all built with the same chunk set and re-tested
+
+49-swap-STAT.bin    STAT chunk replaced by the passing container's    <dies>
+49-swap-ILDN.bin    ILDN chunk replaced                              <dies>
+49-swap-HASH.bin    HASH chunk replaced                              <dies>
+49-swap-PSV0.bin    PSV0 chunk replaced                              <dies>
+49-dxil10.bin       DXIL version 1.5 -> 1.0 in the DXIL chunk header hr=0x80070057
+49-sm60.bin         shader model 6.5 -> 6.0 in the DXIL chunk header hr=0x80070057
+49-no-STAT.bin      chunk removed                                    hr=0x80070057
+49-no-ILDN.bin      chunk removed                                    hr=0x80070057
+49-no-HASH.bin      chunk removed                                    hr=0x80070057
+49-no-PSV0.bin      chunk removed                                    hr=0x80070057
+49-no-RTS0.bin      chunk removed                                    hr=0x80070057
+49-no-trailer.bin   DXIL chunk cut at the end of the bitcode         hr=0x80004005
+
+The validator rejects any container whose header/bitcode disagree (E_INVALIDARG) or whose chunk
+set is incomplete (E_FAIL), so a metadata-only transform is not a way around the driver.
+
+## D. container census (49 dumps)
+
+All 49 are XboxBvhBuilder compute programs: dxcxbox 2504.2509.11601.10011, cs_6_5,
+DXIL 1.5, validator 1.8, the same nine chunks (SFI0 ISG1 OSG1 PSV0 RTS0 STAT ILDN HASH DXIL).
+48 declare wave-level operations (SFI0 0xC000); the failing one does not (0x8000).
+No instruction is unique to the failing program: every opcode it uses also appears in the 48
+that compile, and no opcode count is an outlier (>= 2x the passing maximum).

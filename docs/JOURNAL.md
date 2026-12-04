@@ -802,3 +802,26 @@
 - [Next] Owner picks ADR-0007 path A or B; then start its first slice.
 - [Risks] The fail-fast gives no compile error to read, so "driver bug" vs "unsupported console form"
   stays UNKNOWN. Both new flags are DIAG only.
+
+## 2026-12-04 — entry 046: the 49th container kills the NVIDIA compiler; the ADR-0007 premise is corrected (P-0032)
+
+- [Done] Dumped all 49 compute containers (`RTC_DEV_COMPUTE_PSO_DUMP=1`) and the seven serialised root
+  signatures (new `RTC_ROOT_SIG_DUMP=1`, DIAG, default OFF). Ran the reproduction under cdb with
+  child-process debugging: the process dies by `__fastfail(FAST_FAIL_INVALID_ARG)` (`c0000409`,
+  subcode `0x5`, `int 29h`) inside `nvwgf2umx` — the NVIDIA user-mode driver, not an access violation.
+- [Done] Built `rtc-pso-probe` (new bin crate): creates a PC device, applies a dumped root signature and
+  calls `ID3D12Device::CreateComputePipelineState` on a container file outside the image. Neighbour
+  `S_OK`; the failing container kills the probe the same way; one run returned `E_OUTOFMEMORY`.
+- [Done] Corrected ADR-0007: all 49 containers are `XboxBvhBuilder` DXIL programs (`dxcxbox
+  2504.2509.11601.10011`, `cs_6_5`, DXIL 1.5, validator 1.8). There is no console GFX10 code to
+  translate; 48 of 49 compile on the host.
+- [Done] Ruled out the root signature (a different one gives a clean `E_INVALIDARG`; the shared one lets
+  the compile start), the node mask, and every metadata-level container transform (chunk swaps still
+  die; version/shader-model patches, chunk removal and bitcode truncation are rejected by the validator).
+- [What it means] The wall is a fatal error in the driver's DXIL compiler on one program, not a contract
+  we can translate. ADR-0007 path A as written would have been built on a false premise.
+- [Next] Owner picks one of A′ (keep hunting the driver trigger with the probe), B (HLE-replace the
+  builder) or C (DIAG placeholder PSO to measure whether the builder blocks the first frame).
+- [Risks] The bitcode trigger is UNKNOWN and the driver gives no error; any workaround is empirical, and
+  a placeholder PSO would compute garbage if the image dispatches that pipeline.
+- [Tests] gfx_x 82/82, alloc_shim 55/55, rtc 6/6; both workspaces build `--locked`; `check` 0 missing.

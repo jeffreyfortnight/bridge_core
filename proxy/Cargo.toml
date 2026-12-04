@@ -3,7 +3,7 @@
 #     cargo run --release -p rtc-proxy-build -- build --out ../proxy-out
 [workspace]
 resolver = "2"
-members = ["crates/rtc-proxy", "crates/rtc-proxy-build"]
+members = ["crates/rtc-proxy", "crates/rtc-proxy-build", "crates/rtc-pso-probe"]
 default-members = ["crates/rtc-proxy-build"]
 
 [profile.release]

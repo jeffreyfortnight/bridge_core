@@ -51,6 +51,12 @@ target `x86_64-pc-windows-msvc`, `[net] offline = true`, static CRT. A Windows h
 `rtc-proxy-build`. The seven DLLs are produced by the `build` verb above. Likewise `cargo test`
 without `-p rtc-proxy` reports 0 tests and proves nothing.
 
+Outside the image, one compute container can be compiled on its own — the bench for any question
+about the compute-PSO wall (P-0032):
+
+    cd proxy && cargo run --release -p rtc-pso-probe -- <container.bin> --root <rs-blob.bin>
+    rtc-pso-probe <container.bin> --root <rs-blob.bin> [--node N]
+
 ## Runtime
 
 Copy `rtc/config/layer.example.toml` to `rtc/config/layer.toml` (git-ignored) and fill in the real
@@ -88,6 +94,7 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_DEV_COMPUTE_PSO` | translate device slot 0x1f0 (`CreateComputePipelineStateX`) to the PC compute pipeline (P-0029) |
 | `RTC_DEV_COMPUTE_PSO_DUMP` | DIAG only: write each compute container to `compute-<n>-<size>.bin` in the trace dir (P-0030) |
 | `RTC_DEV_COMPUTE_PSO_MEM` | DIAG only: log process/system commit around each compute-PSO host compile (P-0030) |
+| `RTC_ROOT_SIG_DUMP` | DIAG only: write each serialised root-signature blob to `rs-<n>-<size>.bin` in the trace dir (P-0032) |
 | `RTC_DEV_COMPUTE_PSO_SKIP` | DIAG only: comma-separated container sizes (hex/dec) answered `E_NOTIMPL` instead of forwarded (P-0030) |
 | `RTC_DEV_COMPUTE_PSO_CORRUPT` | DIAG only: zero the `DXBC` magic of the listed call's container before forwarding (proves the host compiles it, P-0031) |
 | `RTC_DEV_COMPUTE_PSO_CORRUPT_TAIL` | DIAG only: zero the last 4 bytes of the listed call's container before forwarding (P-0031) |

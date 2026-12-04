@@ -1,72 +1,58 @@
-# ADR-0007 — the BVH-builder compute programs must be translated, not forwarded
+# ADR-0007 — the BVH-builder compute programs: the console→DXIL premise is corrected
 
-Date: 2026-12-03. Status: PROPOSED (owner to confirm the direction).
-Evidence: P-0029, P-0030.
+Date: 2026-12-03, corrected 2026-12-04 (P-0032). Status: PROPOSED, scope rewritten.
+Evidence: P-0029, P-0030, P-0031, P-0032.
 
 ## Context
 
 P-0029 mapped the console `CreateComputePipelineStateX` head to a PC
-`D3D12_COMPUTE_PIPELINE_STATE_DESC` and 48 of 49 compute pipelines built. P-0030 showed the one
-failure is the console BVH builder's programs (`bvh_x`, e.g. `LeafRehydration`): the container is
-byte-identical every run, well-formed `DXBC` + `DXIL`, larger containers build, and there is no
-memory shortage — yet the host `CreateComputePipeline` call **faults inside** (no dump, child exits
-127). The container embeds an RDNA2 `...\XboxBvhBuilder\...LeafRehydration.pdb` path.
+`D3D12_COMPUTE_PIPELINE_STATE_DESC`; 48 of 49 compute pipelines built. P-0030 showed the one failure
+is the BVH builder's `LeafRehydration` container, and P-0031 proved the host really compiles the
+forwarded bytecode (corrupting the magic gives `E_FAIL`, the DXIL tail `E_INVALIDARG`).
 
-## What the reference does (REPORTED, Darner `pipeline/host.rs`, `pipeline.rs`, `spill.rs`,
-`docs/fork-ray-tracing.md`)
+## Correction (MEASURED, P-0032)
 
-- Darner **never hands the title's container to the host device**. It translates the container's
-  GFX10 code to host DXIL and passes *its own* `dxil.as_ptr()` as `CS`.
-- It flags exactly these programs by the **spilled user-data table** (a compute program whose root
-  parameters live in a table read by `s_load_dword`, because the root signature needs more regs than
-  the program has): "every compute program of `XboxBvhBuilder.dll` is of this kind". It translated
-  **all 52/53** of the title's builder pipelines.
-- Its rule — a builder dispatch runs only while **every** builder pipeline has a host pipeline,
-  otherwise none run — is a *post-translation* safety rule: a partly-translating builder wrote garbage
-  bounds into title memory and crashed. It is not the fix for creation.
-- Dominant cost named: raw-address title memory from shaders (a per-64-KiB directory, the host side of
-  `memory.rs`), on top of the translator itself (`darner-shader`, ~4 MB source, plus a shader test
-  harness). Hardware OC instruction emulation lives there too.
+The original text assumed the console `CS` is console GPU code and that ADR-0007 path A
+(console GFX10 → host DXIL translation) was the way forward. That premise is **wrong for this
+image**: all 49 dumped containers are `XboxBvhBuilder` programs built by
+`dxcxbox 2504.2509.11601.10011`, `cs_6_5`, DXIL 1.5, validator 1.8 — DXIL already. The host
+compiles 48 of them, so no GFX10→DXIL translation is involved anywhere on this path.
 
-## What the GDKX reference confirms (MEASURED, read-only)
-
-`id3d12device_createcomputepipelinestatex.md` gives the console signature
-`CreateComputePipelineStateX(const D3D12_COMPUTE_PIPELINE_STATE_DESC* pBaseDesc, UINT NumExtendedDescs,
-const D3D12XBOX_EXTENDED_COMPUTE_PIPELINE_STATE_DESC* pExtendedDescs, REFIID, void**)`. So our P-0029
-mapping is right: the head is an ordinary **PC** `D3D12_COMPUTE_PIPELINE_STATE_DESC`, and the only
-console extra is the shader-limits extension list (our image passes none). The description says nothing
-about translating the bytecode: the console takes console GPU instructions. The serializer contract
-(`D3D12XBOX_DESERIALIZE_SHADER`: `pGpuInstructions`, raw and 256-aligned, executed in place) confirms
-the `CS` of a console PSO is **console GPU code**, not PC DXIL — which is why the host faults on it.
+The one failure is a **fatal error inside the NVIDIA user-mode driver** (`nvwgf2umx`,
+`__fastfail(FAST_FAIL_INVALID_ARG)`) raised while compiling that program. The root signature is
+validated first (a different signature returns a clean `E_INVALIDARG`), so the crash is in the
+driver's compiler, after validation. No metadata-level transform of the container avoids it
+(chunk swaps, DXIL version/shader-model patches, chunk removal, bitcode truncation: P-0032).
 
 ## Decision
 
-Do **not** forward the BVH-builder compute programs raw to the host (the current path: it faults the
-host). They need a form the host accepts. Two paths:
+Do not forward the failing container raw *and do not start a GFX10 translator*. The open question is
+now which of three paths to take:
 
-- **A — adopt a console-shader translation (recommended).** Translate the console container's GFX10
-  code to host DXIL before `CreateComputePipelineState`, and flag the builder programs by the spilled
-  user-data table. This is what the reference does and it is the only path that also serves the
-  traversal programs later (E5, ray-traced image). It is the larger build.
+- **A′ — driver-trigger hunt.** Keep bisecting with `rtc-pso-probe` (one container in ~1 s) to find
+  a byte-level form the NVIDIA compiler accepts. Cheapest to try, no lead yet, may not exist.
 - **B — HLE-replace the builder.** Serve `bvh_x`'s exports from a host-side builder (DXR/D3D12), as
-  the reference's `darner-hle`/`hwrt` do. It bypasses the compute pipelines but removes the builder's
-  own behavior from the measured run and is not a smaller task in the end.
+  the reference's `darner-hle`/`hwrt` do. Bypasses the pipelines but removes the builder's own
+  behaviour from the measured run; a large subsystem either way.
+- **C — placeholder-PSO diagnostic.** Answer the failing call with a real PC PSO built from another
+  container, loudly logged, default OFF, to measure whether the builder blocks the first frame at
+  all. Not a fix; a dispatch of that pipeline would compute garbage.
 
-Until A is begun, `RTC_DEV_COMPUTE_PSO` stays opt-in, the builder programs are a known wall, and
-`RTC_DEV_COMPUTE_PSO_SKIP` remains diagnostic only.
+`RTC_DEV_COMPUTE_PSO` stays opt-in, `RTC_DEV_COMPUTE_PSO_SKIP` stays diagnostic only.
 
 ## Consequences
 
-- A new subsystem (console→DXIL translation + resource tracking) enters the project; it is a
-  prerequisite for E5, not a side quest.
-- The console→PC description mapping of P-0029 stands and is reused; only the `CS` bytecode changes
-  from "the console container" to "the translated host DXIL".
-- Verify first, cheaply, whether the 48 pipelines that *did* build are host-valid by construction or
-  coincidental, so the translation scope is known (one experiment, next session).
+- The "new subsystem" the original text announced (console→DXIL translation + resource tracking) is
+  **not** required by this image; it would have been built on a false premise.
+- The console→PC description mapping of P-0029 stands and is reused unchanged.
+- The blocker is now a driver-level failure on a single program; any fix is either a workaround for
+  that program or a replacement of the builder, not a general translation layer.
+- `rtc-pso-probe` becomes the standard bench for container questions.
 
 ## Alternatives considered
 
-- Keep forwarding raw: MEASURED to fault the host on the builder programs (P-0030). Rejected.
-- Fabricate/return a dummy PSO: violates AGENTS §1 (no fake success). Rejected.
+- Keep forwarding raw: MEASURED to kill the host on this program (P-0030/P-0032). Rejected.
+- Fabricate/return a dummy PSO as a fix: violates AGENTS §1 (no fake success). Rejected as a fix;
+  allowed only as the labelled DIAG in C.
 - Drop the builder pipelines and continue: MEASURED the image stops on the missing pipeline (P-0030).
   Rejected.

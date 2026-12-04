@@ -1,0 +1,19 @@
+# P-0032 — the 49th CreateComputePipelineState dies inside the NVIDIA user-mode driver
+# Source: cdb (Windows SDK 10.0.22621), -o (child processes) and -g; full reproduction
+# stack from docs/STATE.md plus RTC_DEV_COMPUTE_PSO=1. Raw log kept local.
+# Redacted with tools/redact.py.
+
+[devwrap] DEV slot=0x1f0 (#45) -> PC CreateComputePipelineState psdesc={root=0x18adf1ca410, code=0x7ff9373570c0, size=0x1d5c, node=1} hr=0x0 out=0x18abdef8c30
+[devwrap] DEV slot=0x1f0 CreateComputePipelineStateX (#46) this=0x18a2eebb930 desc=0x8a92ff248 root=0x18adf1ca410 code=0x7ff937358e20 size=0x1ce0 ext_count=0 ext=0x0 iid={765a30f3-f624-4c6f-a828-ace948622445}
+[devwrap] DEV slot=0x1f0 (#46) -> PC CreateComputePipelineState psdesc={root=0x18adf1ca410, code=0x7ff937358e20, size=0x1ce0, node=1} hr=0x0 out=0x18abde496c0
+[devwrap] DEV slot=0x10 off=0x80 CreateRootSignature (#50) rcx=0x18a2eebb930 rdx=0x1 r8=0x18abdfe4af0 r9=0xa4 | rcx_is_wrapper=true
+[devwrap] DEV slot=0x1f0 CreateComputePipelineStateX (#47) this=0x18a2eebb930 desc=0x8a92ff0f8 root=0x18abdf77ed0 code=0x7ff9373b1980 size=0x14a4 ext_count=0 ext=0x0 iid={765a30f3-f624-4c6f-a828-ace948622445}
+[devwrap] DEV slot=0x1f0 (#47) -> PC CreateComputePipelineState psdesc={root=0x18abdf77ed0, code=0x7ff9373b1980, size=0x14a4, node=1} hr=0x0 out=0x18abe08c4c0
+[devwrap] DEV slot=0x10 off=0x80 CreateRootSignature (#51) rcx=0x18a2eebb930 rdx=0x1 r8=0x18abdc54b80 r9=0xa4 | rcx_is_wrapper=true
+[devwrap] DEV slot=0x1f0 CreateComputePipelineStateX (#48) this=0x18a2eebb930 desc=0x8a92ff288 root=0x18adf1fcb30 code=0x7ff937355720 size=0x1194 ext_count=0 ext=0x0 iid={765a30f3-f624-4c6f-a828-ace948622445}
+[devwrap] DEV slot=0x1f0 (#48) -> PC CreateComputePipelineState psdesc={root=0x18adf1fcb30, code=0x7ff937355720, size=0x1194, node=1} hr=0x0 out=0x18abdf1f610
+[devwrap] DEV slot=0x1f0 CreateComputePipelineStateX (#49) this=0x18a2eebb930 desc=0x8a92ff288 root=0x18adf1fcb30 code=0x7ff93734c1b0 size=0x9568 ext_count=0 ext=0x0 iid={765a30f3-f624-4c6f-a828-ace948622445}
+(2f5c.1980): Security check failure or stack buffer overrun - code c0000409 (!!! second chance !!!)
+Subcode: 0x5 FAST_FAIL_INVALID_ARG 
+nvwgf2umx!NVDEV_Thunk+0x598e1c:
+00007ff9`5464608c cd29            int     29h
