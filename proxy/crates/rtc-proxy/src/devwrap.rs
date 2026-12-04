@@ -1387,6 +1387,190 @@ fn compute_pso_corrupt_tail_calls() -> &'static [usize] {
     })
 }
 
+/// `RTC_DEV_COMPUTE_PSO_SUBSTITUTE=<sizes>`: DIAG ONLY, never a fix, never a default. For a listed
+/// container size the image's own program is **not** compiled; the slot returns a real PSO built from
+/// the last container that compiled **with the same root signature**. It answers one question: does
+/// the BVH builder block the first frame at all? The object is real, but it is not the requested
+/// pipeline — a dispatch of that pipeline computes garbage, and every hit says so in the trace.
+fn compute_pso_substitute_sizes() -> &'static [usize] {
+    static SIZES: OnceLock<Vec<usize>> = OnceLock::new();
+    SIZES.get_or_init(|| {
+        std::env::var("RTC_DEV_COMPUTE_PSO_SUBSTITUTE")
+            .ok()
+            .map(|v| parse_skip_sizes(&v))
+            .unwrap_or_default()
+    })
+}
+
+/// (root signature, container bytes) of the last container the host compiled successfully. Only
+/// filled while `RTC_DEV_COMPUTE_PSO_SUBSTITUTE` is set; the bytes are leaked on purpose so the
+/// substitute PSO never points at freed memory for the life of the process.
+static LAST_COMPILED: std::sync::Mutex<Option<(usize, &'static [u8])>> =
+    std::sync::Mutex::new(None);
+
+/// Append one line to `substitute.log` in the trace directory. The shared `dlog!` path is buffered by
+/// the layer and lost when the image exits through its own crash handler, so a DIAG experiment that
+/// must be readable afterwards writes its own file.
+fn subst_log(msg: &str) {
+    let dir = std::env::var("RTC_PROXY_TRACE_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .or_else(|| std::env::var("LOCALAPPDATA").ok().map(|d| format!("{d}\\rtc\\logs")));
+    if let Some(dir) = dir {
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(format!("{dir}\\substitute.log"))
+        {
+            use std::io::Write as _;
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
+/// `RTC_DEV_CMDSIG_DUMP=1`: DIAG only. Write the command-signature desc (and its argument array) to
+/// `cmdsig-<n>.bin` in the trace directory, then forward the call unchanged. The GDKX reference
+/// (`id3d12device_createcommandsignature_public.md`, `d3d12_command_signature_desc_public.md`) gives
+/// the same four fields as PC, so a failure there is about values, not layout — this dump shows them.
+fn cmdsig_dump_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_CMDSIG_DUMP"]))
+}
+
+type CreateCommandSignatureFn =
+    unsafe extern "system" fn(*mut c_void, *const u8, *mut c_void, *const Guid, *mut *mut c_void) -> i32;
+
+/// `RTC_DEV_CMDSIG_XLAT=1`: translate the console-only indirect-argument types in a command signature.
+/// MEASURED (P-0033): the image's third signature uses type `105` (`D3D12XBOX_INDIRECT_ARGUMENT_TYPE_
+/// DISPATCH_L2`, GDKX `d3d12_indirect_argument_type_xs.md`) with `DispatchL2.Flags = 0`; the PC runtime
+/// rejects the unknown enum inside `ValidateCommandSignature`. With flags 0 the command is a plain
+/// dispatch, so type `105` becomes `DISPATCH` (2) and the 12-byte payload is unchanged. Any other
+/// console type, or `DISPATCH_L2` with non-zero flags, is refused rather than guessed.
+fn cmdsig_xlat_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_CMDSIG_XLAT"]))
+}
+
+const INDIRECT_TYPE_DISPATCH: u32 = 2;
+const INDIRECT_TYPE_DISPATCH_L2: u32 = 105;
+
+/// Device slot 41 = `ID3D12Device::CreateCommandSignature` (PRECEDENT: public d3d12.h order). The
+/// wrapper is always installed but does nothing unless `RTC_DEV_CMDSIG_DUMP=1`; the call is forwarded
+/// with the real device and the image's own arguments, so behaviour is identical when the flag is off.
+unsafe extern "system" fn create_command_signature_x(
+    this: *mut c_void,
+    desc: *const u8,
+    root: *mut c_void,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let n = CALLS.fetch_add(1, Relaxed) + 1;
+    let dump = cmdsig_dump_enabled();
+    let xlat = cmdsig_xlat_enabled();
+    let mut owned: Vec<u8> = Vec::new();
+    let mut desc_ptr = desc;
+
+    if (dump || xlat) && !desc.is_null() && readable(desc as usize, 0x18) {
+        let head = unsafe { core::slice::from_raw_parts(desc, 0x18) };
+        let byte_stride = u32::from_le_bytes(head[0..4].try_into().unwrap());
+        let num = u32::from_le_bytes(head[4..8].try_into().unwrap());
+        let arr = usize::from_le_bytes(head[8..16].try_into().unwrap());
+        let node = u32::from_le_bytes(head[16..20].try_into().unwrap());
+        if num > 0 && num <= 16 && arr != 0 && readable(arr, 8 * num as usize) {
+            let args = unsafe { core::slice::from_raw_parts(arr as *const u8, 8 * num as usize) };
+            if dump {
+                let mut blob = head.to_vec();
+                blob.extend_from_slice(args);
+                if let Some(dir) = trace_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let path = format!("{dir}\\cmdsig-{n}.bin");
+                    let _ = std::fs::write(&path, &blob);
+                    subst_log(&format!(
+                        "cmdsig #{n} byte_stride={byte_stride} num={num} node={node} root={root:p} \
+                         args={} -> {path}",
+                        hex_u32_pairs(args)
+                    ));
+                }
+            }
+            if xlat {
+                let mut new_args = args.to_vec();
+                let mut changed = 0u32;
+                let mut refused = None;
+                for i in 0..num as usize {
+                    let t = u32::from_le_bytes(new_args[8 * i..8 * i + 4].try_into().unwrap());
+                    let u = u32::from_le_bytes(new_args[8 * i + 4..8 * i + 8].try_into().unwrap());
+                    if t == INDIRECT_TYPE_DISPATCH_L2 {
+                        if u == 0 {
+                            new_args[8 * i..8 * i + 4].copy_from_slice(&INDIRECT_TYPE_DISPATCH.to_le_bytes());
+                            changed += 1;
+                        } else {
+                            refused = Some((t, u));
+                        }
+                    } else if t >= 100 {
+                        refused = Some((t, u));
+                    }
+                }
+                if let Some((t, u)) = refused {
+                    subst_log(&format!(
+                        "cmdsig #{n} byte_stride={byte_stride} num={num}: console type {t} flags={u:#x} \
+                         has no PC form -> E_NOTIMPL (not guessed)"
+                    ));
+                    return E_NOTIMPL;
+                }
+                if changed > 0 {
+                    owned.extend_from_slice(head);
+                    owned.extend_from_slice(&new_args);
+                    let new_arr = owned.as_ptr() as usize + 0x18;
+                    owned[8..16].copy_from_slice(&(new_arr as u64).to_le_bytes());
+                    desc_ptr = owned.as_ptr();
+                    subst_log(&format!(
+                        "cmdsig #{n} byte_stride={byte_stride} num={num}: translated {changed} \
+                         DISPATCH_L2(flags=0) -> DISPATCH; args={}",
+                        hex_u32_pairs(&new_args)
+                    ));
+                }
+            }
+        }
+    }
+
+    let w = &*(this as *const DevWrap);
+    let vt = *(w.real as *const *const usize);
+    let f: CreateCommandSignatureFn = core::mem::transmute(*vt.add(41));
+    let hr = f(w.real, desc_ptr, root, iid, out);
+    if dump || xlat {
+        subst_log(&format!(
+            "cmdsig #{n} -> hr={:#x} out={:#x}",
+            hr as u32,
+            if out.is_null() { 0usize } else { unsafe { *out as usize } }
+        ));
+    }
+    hr
+}
+
+/// `(type, union)` pairs of an indirect-argument array, as `type:union` words for the trace.
+fn hex_u32_pairs(args: &[u8]) -> String {
+    let mut s = String::new();
+    for i in (0..args.len().saturating_sub(7)).step_by(8) {
+        let t = u32::from_le_bytes(args[i..i + 4].try_into().unwrap());
+        let u = u32::from_le_bytes(args[i + 4..i + 8].try_into().unwrap());
+        if !s.is_empty() {
+            s.push(',');
+        }
+        s.push_str(&format!("{t}:{u:#x}"));
+    }
+    s
+}
+
+/// The trace directory rule shared by the DIAG writers.
+fn trace_dir() -> Option<String> {
+    std::env::var("RTC_PROXY_TRACE_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .or_else(|| std::env::var("LOCALAPPDATA").ok().map(|d| format!("{d}\\rtc\\logs")))
+}
+
 /// Device slot 0x1f0, opt-in (`RTC_DEV_COMPUTE_PSO=1`). `this` is our wrapper (normal order,
 /// MEASURED: `rcx_is_wrapper=true`); the argument shape is MEASURED, the meaning is
 /// HYPOTHESIS/REPORTED. Only console extension-free calls are translated; a call carrying an
@@ -1446,6 +1630,67 @@ unsafe extern "system" fn create_compute_pso_x(
         return E_NOTIMPL;
     }
 
+    // `RTC_DEV_COMPUTE_PSO_SUBSTITUTE=<sizes>`: DIAG. Do not compile the image's program; answer with
+    // a real PSO built from the last container that compiled against the *same* root signature. Every
+    // hit is logged as a substitute, because a dispatch of this pipeline would compute garbage.
+    if compute_pso_substitute_sizes().contains(&head.size) {
+        let cached = LAST_COMPILED.lock().ok().and_then(|g| *g);
+        let w = &*(this as *const DevWrap);
+        let vt = *(w.real as *const *const usize);
+        let f: CreateComputePsoFn = core::mem::transmute(*vt.add(11));
+        match cached {
+            Some((root, bytes)) if root == head.root as usize => {
+                let sub = ComputePsoPc {
+                    root: head.root,
+                    code: bytes.as_ptr(),
+                    code_size: bytes.len(),
+                    node_mask: 1,
+                    cached: core::ptr::null(),
+                    cached_size: 0,
+                    flags: 0,
+                };
+                let hr = f(w.real, &sub, iid, out);
+                subst_log(&format!(
+                    "n={n} size={:#x} root={:#x} cached_root={root:#x} cached_size={:#x} -> hr={:#x} out={:p}",
+                    head.size, head.root as usize, bytes.len(), hr as u32, *out
+                ));
+                dlog!(
+                    "DEV slot=0x1f0 (#{n}) SUBSTITUTE requested size={:#x}: the requested pipeline is \
+                     NOT created; returned a PSO built from a {:#x}-byte container that compiled with \
+                     the same root (DIAG ONLY: a dispatch of this pipeline computes garbage) hr={:#x} \
+                     out={:p}",
+                    head.size,
+                    bytes.len(),
+                    hr as u32,
+                    *out
+                );
+                return hr;
+            }
+            Some((root, _)) => {
+                subst_log(&format!(
+                    "n={n} size={:#x} root={:#x} cached_root={root:#x} -> E_NOTIMPL (root mismatch)",
+                    head.size, head.root as usize
+                ));
+                dlog!(
+                    "DEV slot=0x1f0 (#{n}) SUBSTITUTE requested size={:#x}: the last compiled container \
+                     used root={root:#x}, this call uses root={:#x} -> E_NOTIMPL (no honest substitute)",
+                    head.size,
+                    head.root as usize
+                );
+                return E_NOTIMPL;
+            }
+            None => {
+                subst_log(&format!("n={n} size={:#x} -> E_NOTIMPL (nothing cached)", head.size));
+                dlog!(
+                    "DEV slot=0x1f0 (#{n}) SUBSTITUTE requested size={:#x}: nothing compiled yet -> \
+                     E_NOTIMPL (no honest substitute)",
+                    head.size
+                );
+                return E_NOTIMPL;
+            }
+        }
+    }
+
     // `RTC_DEV_COMPUTE_PSO_CORRUPT=<call,…>`: DIAG. Hand the host a container with its `DXBC` magic
     // clobbered. A real compile refuses it; acceptance-only still answers `S_OK`. The corrupted copy
     // is leaked on purpose (the caller keeps a pointer to it for the PSO's life).
@@ -1487,6 +1732,16 @@ unsafe extern "system" fn create_compute_pso_x(
     let vt = *(w.real as *const *const usize);
     let f: CreateComputePsoFn = core::mem::transmute(*vt.add(11));
     let hr = f(w.real, &pc, iid, out);
+    // Keep the last compiled container for `RTC_DEV_COMPUTE_PSO_SUBSTITUTE`; only while that flag is
+    // set, so a normal run never copies or leaks bytecode it does not need.
+    if hr >= 0 && !(*out).is_null() && !compute_pso_substitute_sizes().is_empty() && head.size <= 0x1_0000
+    {
+        let bytes: &'static [u8] =
+            Box::leak(unsafe { core::slice::from_raw_parts(head.code, head.size) }.to_vec().into_boxed_slice());
+        if let Ok(mut g) = LAST_COMPILED.lock() {
+            *g = Some((head.root as usize, bytes));
+        }
+    }
     if mem_on {
         dlog!("DEV slot=0x1f0 (#{n}) AFTER compile hr={:#x} {}", hr as u32, memory_line());
     }
@@ -1579,6 +1834,7 @@ pub fn install_overrides() {
         }
     }
     set_override(36, create_fence_x as usize);
+    set_override(41, create_command_signature_x as usize);
     set_override(48, create_queue_x as usize);
     set_override(73, create_list_x as usize);
     // RQ-0013: opt-in only. With the flag unset slot 0x85 keeps the logging E_NOTIMPL stub.

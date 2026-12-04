@@ -825,3 +825,22 @@
 - [Risks] The bitcode trigger is UNKNOWN and the driver gives no error; any workaround is empirical, and
   a placeholder PSO would compute garbage if the image dispatches that pipeline.
 - [Tests] gfx_x 82/82, alloc_shim 55/55, rtc 6/6; both workspaces build `--locked`; `check` 0 missing.
+
+## 2026-12-04 — entry 047: placeholder PSO (owner-approved, RT-only) and the command-signature wall (P-0033)
+
+- [Done] `RTC_DEV_COMPUTE_PSO_SUBSTITUTE=<sizes>` (DIAG, OFF): the 49th call answers with a real PSO
+  built from the last container that compiled against the same root signature, and logs every hit.
+  MEASURED: `n=49 size=0x9568 … -> hr=0x0`; the image continues past the builder.
+- [Done] New wall: `CreateCommandSignature` with indirect-argument type `105`
+  (`D3D12XBOX_INDIRECT_ARGUMENT_TYPE_DISPATCH_L2`, GDKX `d3d12_indirect_argument_type_xs.md`) and
+  `DispatchL2.Flags = 0`; `D3D12Core!ValidateCommandSignature` throws and the image exits 3.
+  `RTC_DEV_CMDSIG_XLAT=1` maps 105→`DISPATCH` (12-byte payload unchanged); all five signatures `hr=0x0`.
+- [Done] New wall named: `IMG+0x1e6c2c5`, `rax=0x80004001`, `call [rax+0x250]` = device slot `0x250`,
+  which the reference layer names `RegisterPagePoolX(address, page count, handle out)` (REPORTED).
+- [What it means] The BVH builder does not block the first frame; the placeholder costs nothing outside
+  ray tracing and is recorded as the only quality-affecting shim. The chain is back to ordinary
+  translation walls.
+- [Next] Implement slot `0x250` honestly (read the reference's `resource.rs` page-pool contract first).
+- [Risks] The placeholder is DIAG only, must be gone before E5; a dispatch of that pipeline would write
+  garbage. The command-signature translation covers flags 0 only; anything else is refused.
+- [Tests] gfx_x 82/82, alloc_shim 55/55, rtc 6/6; both workspaces build `--locked`; `check` 0 missing.

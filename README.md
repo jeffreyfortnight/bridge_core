@@ -95,6 +95,9 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_DEV_COMPUTE_PSO_DUMP` | DIAG only: write each compute container to `compute-<n>-<size>.bin` in the trace dir (P-0030) |
 | `RTC_DEV_COMPUTE_PSO_MEM` | DIAG only: log process/system commit around each compute-PSO host compile (P-0030) |
 | `RTC_ROOT_SIG_DUMP` | DIAG only: write each serialised root-signature blob to `rs-<n>-<size>.bin` in the trace dir (P-0032) |
+| `RTC_DEV_COMPUTE_PSO_SUBSTITUTE` | DIAG only, never a fix: answer the listed container sizes with a real PSO built from the last container that compiled against the same root signature; a dispatch of that pipeline computes garbage (P-0033) |
+| `RTC_DEV_CMDSIG_DUMP` | DIAG only: write each command-signature desc and its argument array to `cmdsig-<n>.bin` in the trace dir (P-0033) |
+| `RTC_DEV_CMDSIG_XLAT` | translate console indirect-argument types in a command signature: `DISPATCH_L2` (105) with flags 0 becomes `DISPATCH`; anything else is refused (P-0033) |
 | `RTC_DEV_COMPUTE_PSO_SKIP` | DIAG only: comma-separated container sizes (hex/dec) answered `E_NOTIMPL` instead of forwarded (P-0030) |
 | `RTC_DEV_COMPUTE_PSO_CORRUPT` | DIAG only: zero the `DXBC` magic of the listed call's container before forwarding (proves the host compiles it, P-0031) |
 | `RTC_DEV_COMPUTE_PSO_CORRUPT_TAIL` | DIAG only: zero the last 4 bytes of the listed call's container before forwarding (P-0031) |

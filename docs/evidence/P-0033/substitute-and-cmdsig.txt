@@ -1,0 +1,19 @@
+# P-0033 — the placeholder PSO and the command-signature translation, measured in one run
+# Full reproduction stack from docs/STATE.md plus:
+#   RTC_DEV_COMPUTE_PSO=1 RTC_DEV_COMPUTE_PSO_SUBSTITUTE=0x9568 RTC_DEV_CMDSIG_XLAT=1
+# Written by the proxy itself to <TRACE_DIR>\substitute.log (the shared trace is buffered and lost
+# when the image exits through its own crash handler). Redacted with tools/redact.py.
+
+n=49 size=0x9568 root=0x19702406130 cached_root=0x19702406130 cached_size=0x1194 -> hr=0x0 out=0x1a4e049fa50
+n=49 size=0x9568 root=0x24a750d1c00 cached_root=0x24a750d1c00 cached_size=0x1194 -> hr=0x0 out=0x24a53d53530
+n=49 size=0x9568 root=0x21e7a8b91a0 cached_root=0x21e7a8b91a0 cached_size=0x1194 -> hr=0x0 out=0x21e588ddee0
+cmdsig #1 byte_stride=16 num=1 arr=0x1adf3ff3c0 node=0 root=0x0 bytes=32 -> <TRACE_DIR>\cmdsig-1.bin
+cmdsig #2 byte_stride=20 num=1 arr=0x1adf3ff3b0 node=0 root=0x0 bytes=32 -> <TRACE_DIR>\cmdsig-2.bin
+cmdsig #3 byte_stride=12 num=1 arr=0x1adf3ff3a0 node=0 root=0x0 bytes=32 -> <TRACE_DIR>\cmdsig-3.bin
+n=49 size=0x9568 root=0x248d2eb4170 cached_root=0x248d2eb4170 cached_size=0x1194 -> hr=0x0 out=0x248d25e5240
+cmdsig #1 -> hr=0x0 out=0x248d280b940
+cmdsig #2 -> hr=0x0 out=0x248d280d980
+cmdsig #3 byte_stride=12 num=1: translated 1 DISPATCH_L2(flags=0) -> DISPATCH; args=2:0x0
+cmdsig #3 -> hr=0x0 out=0x248d280c960
+cmdsig #4 -> hr=0x0 out=0x248d280e190
+cmdsig #5 -> hr=0x0 out=0x248d280b130

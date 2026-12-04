@@ -1,0 +1,33 @@
+# P-0033 — the wall after the command signatures: device slot 0x250 answers E_NOTIMPL
+# Minidump: tools/dmp_exc.py on the image's own dump (kept local, 31 MB).
+# Decode: tools/pe_rva.py <image> 0x1e6c2a0 --len 112
+
+thread   31700
+code     0x80000003
+flags    0x00000000
+address  IMG+0x1e6c2c5
+params   0x0
+rax      0x80004001
+rcx      0x23b69d10000
+rdx      0x0
+rbx      0x95ab5ff948
+rsp      0x95ab5ff920
+rbp      0x0
+rsi      0x185c0
+rdi      0x23b04879360
+r8       0x23b69c112c0
+r9       0x0
+r10      0x23b69c10000
+r11      0x95ab5ff590
+r12      0x0
+
+0001e6c2a0  48 8b 0d 59 da 8e 06 48 8b 15 fa 37 35 05 4c 8d  |H..Y...H...75.L.|
+0001e6c2b0  0d 13 3a 35 05 41 89 f0 48 8b 01 ff 90 50 02 00  |..:5.A..H....P..|
+0001e6c2c0  00 85 c0 79 01 cc c5 f8 10 05 52 c3 31 04 48 8b  |...y......R.1.H.|
+0001e6c2d0  0d 2b da 8e 06 48 8d 54 24 30 4c 8d 05 67 43 37  |.+...H.T$0L..gC7|
+0001e6c2e0  04 4c 8d 0d 00 3a 35 05 c5 f8 29 02 48 8b 01 ff  |.L...:5...).H...|
+0001e6c2f0  50 40 85 c0 79 01 cc 8d 5e 02 41 bc ab aa aa aa  |P@..y...^.A.....|
+0001e6c300  49 0f af dc 48 c1 eb 21 c1 e3 03 48 89 d9 e8 1d  |I...H..!...H....|
+
+# The call at [rax+0x250] is device slot 0x250 (index 74); the reference layer names it
+# RegisterPagePoolX(address, page count, handle out) (REPORTED: darner-gpu/src/device.rs:1036).
