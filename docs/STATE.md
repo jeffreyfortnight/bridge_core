@@ -1,13 +1,13 @@
 # STATE — bridge_core
 
-Updated: 2026-12-04 04:30. Budget: 120 lines. This file wins over every other status document.
+Updated: 2026-12-04 08:45. Budget: 120 lines. This file wins over every other status document.
 
 ## Current phase
 
 E1k — twenty walls named, none of them the last. With the P-0033 placeholder (DIAG, RT-only) the image
-passes the BVH builder, creates five command signatures, registers its 6.1 GiB console page pool
-(P-0034) and then the **device is removed** (`0x887A0005`) right after that registration; the image
-asserts at `IMG+0x2474606`. No tick, no `PFIRST` — E1k is **not** closed.
+passes the BVH builder, creates five command signatures and reaches the console page pool. P-0035 made
+the pool's section lazy, because a `SEC_COMMIT` section charges its whole 6.1 GiB at creation and the
+host does not have it. No tick, no `PFIRST` — E1k is **not** closed.
 
 ## Reproduction (MEASURED 2026-12-04, `docs/evidence/P-0032/`)
 
@@ -32,7 +32,17 @@ Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops the image at `IMG
 | + `RTC_DEV_COMPUTE_PSO=1` | `nvwgf2umx` fail-fast | 48 PSOs built; `LeafRehydration` (0x9568) kills the driver (P-0032) |
 | + `RTC_DEV_COMPUTE_PSO_SUBSTITUTE=0x9568` | `CreateCommandSignature` throw | builder bypassed; type 105 `DISPATCH_L2` rejected (P-0033) |
 | + `RTC_DEV_CMDSIG_XLAT=1` | `IMG+0x1e6c2c5`, `rax=E_NOTIMPL` | slot `0x250` (`RegisterPagePoolX`) not implemented (P-0033) |
-| + `RTC_DEV_PAGE_POOL=1` | `IMG+0x2474606`, `rsi=0x887A0005` | device removed right after the page pool; no call of ours in between (P-0034) |
+| + `RTC_DEV_PAGE_POOL=1` | `IMG+0x19f5291`, `rax=0` | `XMemAllocatePhysicalPages(99776)` failed with `ERROR_COMMITMENT_LIMIT`; image does not branch (P-0035) |
+| + lazy sections (P-0035) | host, not a contract | 08:29 run died at `IMG+0x1e1d4e0` on a 2.3 GiB `VirtualAlloc2`: the probe sweep had pinned ~5.5 GiB of commit. Needs a host with commit back |
+
+### Direct3D's rules for the pool backing (MEASURED 2026-12-04, `docs/evidence/P-0035/`)
+
+- `OpenExistingHeapFromFileMapping` (device slot 49) takes a pagefile `SEC_COMMIT` section, 64..2048 MiB
+  `hr=0x0`; it refuses `SEC_RESERVE` and refuses a file-backed section, both `0x80070057`.
+- A section opened as a heap keeps its commit: 256 MiB did not return after heap + section + device
+  release. HYPOTHESIS: held until reboot. The pool must therefore never be opened as a heap early.
+- Consequence: the 6.1 GiB pool cannot be backed on a host with less than that free, and the section
+  is created only when the image first maps a page or opens a heap over it.
 
 The 2 MiB assert is **not** a resource size: `IMG+0x247ad10` writes an `(offset, size, flags)` struct
 inline from two constants (64/82 MiB), the addend is 0, the `int3` is not a branch target and nothing
@@ -57,7 +67,7 @@ separates the failing program from the 48 that compile.
 
 - `target.exe` PE32+, base `0x140000000`, export `hook_export` at `0x6844380`, 587 imports from 68 DLLs.
 - `check --exe` OK, 0 missing imports in 7 modules; both workspaces build `--locked`; tests `gfx_x`
-  82/82, `alloc_shim` 55/55, `rtc` 6/6.
+  82/82, `alloc_shim` 57/57, `rtc` 6/6.
 - All 49 dumped compute containers are `XboxBvhBuilder` DXIL programs (`dxcxbox 2504.2509.11601.10011`,
   `cs_6_5`, DXIL 1.5, validator 1.8); 48 declare wave ops, the failing one does not.
 - `rtc-pso-probe <container> [--root <blob>] [--node N]` compiles one container outside the image in
@@ -73,10 +83,12 @@ separates the failing program from the 48 that compile.
 
 ## Closed walls
 
-Sixteen stops are closed (P-0008..P-0026): storage factory, drive view, file object, physical pages,
-real device, the `rcx`/`rdx` swap, the aligned page model, the heap ABI and its two console asserts,
-the computed allocation, `CreateCommittedResource3`, the span skip, the throw trace, the masked
-root-signature flags and the compute-PSO mapping. Fixes live in the patch files; the open one is #16.
+Twenty-one stops are closed (P-0008..P-0026, P-0028..P-0030, P-0033..P-0035): storage factory, drive
+view, file object, physical pages, real device, the `rcx`/`rdx` swap, the aligned page model, the heap
+ABI and its two console asserts, the computed allocation, `CreateCommittedResource3`, the span skip,
+the throw trace, the masked root-signature flags, the compute-PSO mapping, the placeholder that passes
+the BVH builder, the command-signature translation, the page pool, the sampler heap type and the
+6.1 GiB commit charge. Fixes live in the patch files; the open one is P-0035's successor.
 
 ## Sources of record (read before inventing)
 
@@ -89,10 +101,11 @@ root-signature flags and the compute-PSO mapping. Fixes live in the patch files;
 
 ## Next
 
-1. Name the call that removes the device: trace the remaining device slots (or break on the first
-   `DXGI_ERROR_DEVICE_REMOVED` return). It happens after `RegisterPagePoolX`, with no submission logged.
-2. Decide whether the page pool needs real GPU backing (the reference's page mapper) instead of
-   bookkeeping, and whether the 1755-list pool is legitimate.
+1. Re-run on a host with commit available (a reboot returns the ~5.5 GiB the probes pinned), then name
+   the call that removes the device after the pool — P-0034's wall — with `RTC_DIAG_ROOT_SIG` and
+   `RTC_DEV_CBV_RAW` in place.
+2. If the image places resources in the 6.1 GiB pool before the tick, decide with the free-commit log
+   line whether that pool can exist on this host at all.
 3. Then E1k: first tick, `PFIRST`; then E2 (present hook, `F` line, p50/p95/p99). Placeholder gone before E5.
 
 ## Decisions
@@ -118,3 +131,6 @@ root-signature flags and the compute-PSO mapping. Fixes live in the patch files;
   fail-fast. Any workaround is empirical, and a placeholder PSO would compute garbage if dispatched.
 - `RTC_DEV_COMPUTE_PSO_SKIP` is diagnostic: it trades a fatal driver crash for the image's catchable
   throw, and the image still stops. It must not become a default.
+- A section opened as a D3D12 heap keeps its commit until reboot (MEASURED at 256 MiB). Every run that
+  opens a heap over a pool section permanently costs the host that much: check free commit before a
+  long series of runs, and prefer runs that do not reach `0x85`.

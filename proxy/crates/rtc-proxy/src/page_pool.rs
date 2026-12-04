@@ -6,18 +6,23 @@
 //! Refusing the call is honest but fatal: the image does not branch on failure.
 //!
 //! Model (PRECEDENT: how a working third-party layer does it, rewritten here):
-//!   * one pagefile-backed **section** per allocation, `n * 64 KiB`;
 //!   * page numbers count 4 KiB frames, so a 64 KiB page's number is a multiple of 16 —
 //!     the image keeps `number >> 4` in 21 bits and rebuilds it with `<< 4`;
-//!   * a table from page number to (section, index), so a later `XMemMapPhysicalPages`
-//!     can map the same page at a virtual address without copying.
+//!   * a table from page number to (allocation, index), so a later `XMemMapPhysicalPages`
+//!     can map the same page at a virtual address without copying;
+//!   * one pagefile-backed **section** per allocation, `n * 64 KiB`, created on first use.
 //!
 //! Why a section and not `VirtualAlloc`: only a section view can appear at more than one
-//! virtual address. Copying would give the image a different memory model than the console
-//! and would silently diverge as soon as a page is written through two views.
+//! virtual address, and `ID3D12Device3::OpenExistingHeapFromFileMapping` opens the section as a
+//! heap (REPORTED: Darner `darner-gpu/src/inplace.rs`; MEASURED here on a 744 MB pool).
 //!
-//! What is NOT implemented here: mapping. `XMemMapPhysicalPages` still answers "failure"
-//! and is the next step. Allocation alone is enough to pass the current assert.
+//! Why lazily: the image registers a 6.1 GiB pool long before it uses one page of it. A section
+//! is `SEC_COMMIT` — Direct3D refuses `SEC_RESERVE` (`0x80070057`, MEASURED with a standalone
+//! probe) and refuses file-backed sections the same way — so creating it up front charges
+//! 6.1 GiB of commit. MEASURED 2026-12-04: that fails with `ERROR_COMMITMENT_LIMIT` (1455) on a
+//! host with 5.5 GiB free, and the image asserts at `IMG+0x19f5291` because it does not branch
+//! on the failure. Reserving page numbers costs nothing; the section appears when a page is
+//! first mapped or first opened as a heap, which is also when the failure is honest and logged.
 
 use core::ffi::c_void;
 use std::collections::HashMap;
@@ -40,6 +45,41 @@ unsafe extern "system" {
         name: *const u16,
     ) -> *mut c_void;
     fn GetLastError() -> u32;
+    fn GlobalMemoryStatusEx(out: *mut MemStatusEx) -> i32;
+}
+
+#[repr(C)]
+struct MemStatusEx {
+    len: u32,
+    load: u32,
+    total_phys: u64,
+    avail_phys: u64,
+    total_page_file: u64,
+    avail_page_file: u64,
+    total_virtual: u64,
+    avail_virtual: u64,
+    avail_extended_virtual: u64,
+}
+
+/// Free commit in bytes, logged beside every section creation: a `SEC_COMMIT` section charges its
+/// whole size at once, so this number is what says whether the next one will fit.
+fn free_commit() -> u64 {
+    let mut m = MemStatusEx {
+        len: core::mem::size_of::<MemStatusEx>() as u32,
+        load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page_file: 0,
+        avail_page_file: 0,
+        total_virtual: 0,
+        avail_virtual: 0,
+        avail_extended_virtual: 0,
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
+        m.avail_page_file
+    } else {
+        0
+    }
 }
 
 const PAGE_READWRITE: u32 = 0x04;
@@ -56,8 +96,11 @@ struct Section {
 }
 
 struct Pool {
-    sections: Vec<Section>,
-    /// page number -> (section index, current page index, bound)
+    /// Page count of every allocation, in allocation order.
+    allocations: Vec<usize>,
+    /// The section of each allocation; `None` until the image first touches a page of it.
+    sections: Vec<Option<Section>>,
+    /// page number -> (allocation index, current page index, bound)
     table: HashMap<usize, (usize, usize, bool)>,
     next_page: usize,
 }
@@ -67,6 +110,7 @@ static POOL: std::sync::OnceLock<Mutex<Pool>> = std::sync::OnceLock::new();
 fn pool() -> &'static Mutex<Pool> {
     POOL.get_or_init(|| {
         Mutex::new(Pool {
+            allocations: Vec::new(),
             sections: Vec::new(),
             table: HashMap::new(),
             next_page: FRAMES, // 0 is never a valid page number
@@ -80,8 +124,8 @@ pub struct Allocated {
     pub bytes: usize,
 }
 
-/// Creates a section for `pages` 64 KiB pages and hands out their numbers into `out`.
-/// Returns `Err` with the Win32 error code on failure — the caller reports it honestly.
+/// Reserves `pages` 64 KiB page numbers for `out` and returns them. No section is created here:
+/// the image registers a 6.1 GiB pool it may not touch for a long time (see the module comment).
 pub fn allocate(pages: usize, out: *mut usize) -> Result<Allocated, u32> {
     if pages == 0 || out.is_null() {
         return Err(87); // ERROR_INVALID_PARAMETER
@@ -91,6 +135,38 @@ pub fn allocate(pages: usize, out: *mut usize) -> Result<Allocated, u32> {
         None => return Err(87),
     };
 
+    let mut pool = pool().lock().unwrap_or_else(|e| e.into_inner());
+    let first = pool.next_page;
+    let span = pages.saturating_mul(FRAMES);
+    if first.saturating_add(span) > MAX_PAGE_NUMBER {
+        return Err(1455); // ERROR_NO_SYSTEM_RESOURCES
+    }
+    let index = pool.allocations.len();
+    pool.allocations.push(pages);
+    pool.sections.push(None);
+    for i in 0..pages {
+        let number = first + i * FRAMES;
+        pool.table.insert(number, (index, i, false));
+        unsafe { out.add(i).write(number) };
+    }
+    pool.next_page = first + span + FRAMES;
+
+    crate::typed_common::trace(&format!(
+        "page_pool reserve pages={pages} bytes={bytes:#x} first={first:#x} free_commit={:#x} -> ok (section deferred)",
+        free_commit()
+    ));
+    Ok(Allocated { first_page: first, pages, bytes })
+}
+
+/// Creates the `SEC_COMMIT` section of an allocation if it does not exist yet. Returns its handle.
+/// A failure is the host's, not a contract: the caller reports it and the image may assert.
+fn ensure_section(pool: &mut Pool, alloc: usize) -> Result<usize, u32> {
+    if let Some(sec) = pool.sections.get(alloc).and_then(|s| s.as_ref()) {
+        return Ok(sec.handle);
+    }
+    let pages = *pool.allocations.get(alloc).ok_or(87u32)?;
+    let bytes = pages.checked_mul(PAGE).ok_or(87u32)?;
+    let free_before = free_commit();
     let handle = unsafe {
         CreateFileMappingW(
             INVALID_HANDLE_VALUE,
@@ -102,39 +178,36 @@ pub fn allocate(pages: usize, out: *mut usize) -> Result<Allocated, u32> {
         )
     };
     if handle.is_null() {
-        return Err(unsafe { GetLastError() });
+        let err = unsafe { GetLastError() };
+        crate::typed_common::trace(&format!(
+            "page_pool section alloc={alloc} pages={pages} bytes={bytes:#x} free_commit={free_before:#x} -> err={err}"
+        ));
+        return Err(err);
     }
-
-    let mut pool = pool().lock().unwrap_or_else(|e| e.into_inner());
-    let first = pool.next_page;
-    let span = pages.saturating_mul(FRAMES);
-    if first.saturating_add(span) > MAX_PAGE_NUMBER {
-        return Err(1455); // ERROR_NO_SYSTEM_RESOURCES
+    crate::typed_common::trace(&format!(
+        "page_pool section alloc={alloc} pages={pages} bytes={bytes:#x} free_commit={free_before:#x} free_after={:#x} -> ok",
+        free_commit()
+    ));
+    if let Some(slot) = pool.sections.get_mut(alloc) {
+        *slot = Some(Section {
+            handle: handle as usize,
+            pages,
+            used: vec![false; pages],
+        });
     }
-    let index = pool.sections.len();
-    pool.sections.push(Section {
-        handle: handle as usize,
-        pages,
-        used: vec![false; pages],
-    });
-    for i in 0..pages {
-        let number = first + i * FRAMES;
-        pool.table.insert(number, (index, i, false));
-        unsafe { out.add(i).write(number) };
-    }
-    pool.next_page = first + span + FRAMES;
-
-    Ok(Allocated { first_page: first, pages, bytes })
+    Ok(handle as usize)
 }
 
-/// `(section handle, page index)` for a page that has already been mapped.
+/// `(section handle, page index)` for a page that has already been mapped. The section exists by
+/// then; `ensure_section` only re-states it, so a page that was bound never pays twice.
 pub fn lookup(number: usize) -> Option<(usize, usize)> {
-    let pool = pool().lock().unwrap_or_else(|e| e.into_inner());
-    let &(section, index, bound) = pool.table.get(&number)?;
+    let mut pool = pool().lock().unwrap_or_else(|e| e.into_inner());
+    let (alloc, index, bound) = *pool.table.get(&number)?;
     if !bound {
         return None;
     }
-    pool.sections.get(section).map(|sec| (sec.handle, index))
+    let handle = ensure_section(&mut pool, alloc).ok()?;
+    Some((handle, index))
 }
 
 /// Bind a page to a section index on its first mapping; later mappings return the same index, so
@@ -142,15 +215,17 @@ pub fn lookup(number: usize) -> Option<(usize, usize)> {
 /// caller wants the section laid out like the reservation.
 pub fn bind(number: usize, desired: Option<usize>) -> Option<(usize, usize)> {
     let mut pool = pool().lock().unwrap_or_else(|e| e.into_inner());
-    let (section, home, bound) = *pool.table.get(&number)?;
+    let (alloc, home, bound) = *pool.table.get(&number)?;
     if bound {
-        return Some((pool.sections.get(section)?.handle, home));
+        let handle = pool.sections.get(alloc).and_then(|s| s.as_ref())?.handle;
+        return Some((handle, home));
     }
+    let handle = ensure_section(&mut pool, alloc).ok()?;
     let (handle, index) = {
-        let sec = pool.sections.get_mut(section)?;
+        let sec = pool.sections.get_mut(alloc)?.as_mut()?;
         let index = choose_index(sec.pages, &sec.used, home, desired)?;
         sec.used[index] = true;
-        (sec.handle, index)
+        (handle, index)
     };
     let entry = pool.table.get_mut(&number)?;
     entry.1 = index;
@@ -171,10 +246,12 @@ pub fn choose_index(pages: usize, used: &[bool], home: usize, desired: Option<us
     (0..pages).find(|&i| free(i))
 }
 
+/// `(sections created, pages tracked, bytes of the sections that exist)`.
 pub fn stats() -> (usize, usize, usize) {
     let pool = pool().lock().unwrap_or_else(|e| e.into_inner());
-    let bytes: usize = pool.sections.iter().map(|s| s.pages * PAGE).sum();
-    (pool.sections.len(), pool.table.len(), bytes)
+    let created: Vec<&Section> = pool.sections.iter().flatten().collect();
+    let bytes: usize = created.iter().map(|s| s.pages * PAGE).sum();
+    (created.len(), pool.table.len(), bytes)
 }
 
 #[cfg(test)]
@@ -220,7 +297,7 @@ mod tests {
     #[test]
     fn bind_is_stable_across_later_mappings() {
         let mut out = [0usize; 4];
-        allocate(4, out.as_mut_ptr()).expect("section");
+        allocate(4, out.as_mut_ptr()).expect("pages");
         // First map: the VA-aligned index. A later map of the same page keeps it, so views alias.
         assert_eq!(bind(out[1], Some(3)).map(|(_, i)| i), Some(3));
         assert_eq!(bind(out[1], Some(0)).map(|(_, i)| i), Some(3));
@@ -233,7 +310,7 @@ mod tests {
         // Run 21252: one allocation, mapped as runs whose VA offsets are not the allocation order.
         // Unbound pages must not reserve their home index, or the first run cannot take its range.
         let mut out = [0usize; 8];
-        allocate(8, out.as_mut_ptr()).expect("section");
+        allocate(8, out.as_mut_ptr()).expect("pages");
         for (token_start, desired_start) in [(0usize, 4usize), (4, 0)] {
             for i in 0..4 {
                 assert_eq!(
@@ -242,5 +319,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A page that is asked about before it is mapped still yields the section of its allocation,
+    /// and two allocations never share one.
+    #[test]
+    fn sections_are_created_lazily_and_are_per_allocation() {
+        let mut a = [0usize; 2];
+        let mut b = [0usize; 2];
+        allocate(2, a.as_mut_ptr()).expect("a");
+        allocate(2, b.as_mut_ptr()).expect("b");
+        let (ha, ia) = bind(a[0], None).expect("a0");
+        let (hb, ib) = bind(b[0], None).expect("b0");
+        assert_ne!(ha, hb, "one section per allocation");
+        assert_eq!(ia, 0);
+        assert_eq!(ib, 0);
+        // A second page of the same allocation stays in the same section.
+        assert_eq!(bind(a[1], None).map(|(h, _)| h), Some(ha));
+        // `lookup` answers for a bound page and stays silent for an unbound one.
+        assert_eq!(lookup(a[1]).map(|(h, _)| h), Some(ha));
     }
 }

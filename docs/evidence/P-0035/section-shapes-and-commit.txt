@@ -1,0 +1,65 @@
+# P-0035 evidence — what Direct3D accepts as a heap, and where the commit goes
+
+All lines below are MEASURED on 2026-12-04 with throwaway probes outside the repository
+(`.workbuddy-ai/tmp/heapprobe1.rs`, `leakprobe.rs`, `commitprobe.rs`) and with the image runs
+`rtc-25752` (05:44), `rtc-4948` (08:14), `rtc-13472` (08:29). Host: 32 GiB RAM, fixed 32 GiB
+pagefile, commit limit 65 140 MB.
+
+## 1. The wall this patch removes: `ERROR_COMMITMENT_LIMIT` on the 6.1 GiB pool
+
+`rtc-25752`, typed trace (alloc_shim):
+
+    page_pool allocate pages=11360 bytes=0x2c600000 free_commit=0x1b44dd000 -> ok
+    page_pool allocate pages=2960  bytes=0xb900000  free_commit=0x170219000 -> ok
+    page_pool allocate pages=99776 bytes=0x185c00000 free_commit=0x15e8fa000 -> err=1455
+    CALL typed XMemAllocatePhysicalPages a0=0x380 | pages=99776 | ret=0 gle=1455
+      reason="section creation failed"
+      caller=PROXY+0x8915 <- PROXY+0xcff1 <- IMG+0x1e6c232 <- IMG+0x19f5289 <- ...
+    VEH code=0x80000003 at=IMG+0x19f5291 last_typed_call=XMemAllocatePhysicalPages
+
+1455 is `ERROR_COMMITMENT_LIMIT`. The image does not branch on the failure: it asserts at
+`IMG+0x19f5291`, the `__debugbreak` right after the `XMemAllocatePhysicalPages` call returns 0.
+
+## 2. Which section shapes `OpenExistingHeapFromFileMapping` takes
+
+`D3D12CreateDevice(null, 0xc000, IID_ID3D12Device3)` -> slot 49, one size per fresh process:
+
+    64 MiB   pagefile SEC_COMMIT  : heap hr=0x0
+    128 MiB  pagefile SEC_COMMIT  : heap hr=0x0
+    256 MiB  pagefile SEC_COMMIT  : heap hr=0x0
+    512 MiB  pagefile SEC_COMMIT  : heap hr=0x0
+    1024 MiB pagefile SEC_COMMIT  : heap hr=0x0
+    1536 MiB pagefile SEC_COMMIT  : heap hr=0x0
+    2048 MiB pagefile SEC_COMMIT  : heap hr=0x0
+    64..2048 MiB pagefile SEC_RESERVE : heap hr=0x80070057 (E_INVALIDARG)
+    64..6236 MiB file-backed SEC_COMMIT : heap hr=0x80070057 (E_INVALIDARG)
+    6236 MiB pagefile SEC_COMMIT  : section created, heap hr=0x80070057
+
+Two facts follow: a `SEC_RESERVE` section is refused (so lazy commit inside one section is not
+available to Direct3D), and a file-backed section is refused too (so the pagefile is the only
+accepted backing). The 6236 MiB row is measured but not explained: the section existed, so the
+refusal is either a size limit between 2048 and 6236 MiB or the host's remaining commit —
+UNKNOWN, and it does not change this patch.
+
+## 3. A heap pins the section's commit
+
+`leakprobe.exe 256` / `leakprobe.exe 256 heap`, same process, `GlobalMemoryStatusEx` free commit:
+
+    section only : start 1534 MiB -> created 1193 -> dropped 1449 -> after 2 s 1505 (delta -29)
+    with a heap  : start 1589 MiB -> created 1262 -> heap hr=0x0 -> dropped 1260
+                   -> after 2 s 1267 (delta -322) -> after device release 1310 (delta -279)
+
+A section that was never opened as a heap gives its commit back; one that was opened keeps ~its
+whole size. The 5.5 GiB created by the size sweep above was still missing ~40 minutes later with
+no process alive. HYPOTHESIS: the driver holds the section until reboot. This is why the pool must
+not be opened as a heap before the image actually needs it.
+
+## 4. The run after the change (08:29) stopped earlier, on the host, not on a contract
+
+    EXC code=0x80000003 at=IMG+0x1e1d4e0 ... rax=0x0
+    VEH ... last_typed_call=XMemVirtualAlloc
+    code: call VirtualAlloc2(process, 0, 0x89700000, 0x20003000, 0x2404) ; test rax,rax ; jne ; int3
+
+A 2.3 GiB committed reservation failed because free commit was 0.9 GiB at that moment — the host
+was exhausted by the probes above. Nothing about the lazy-section change is measured in-image yet;
+the next run has to happen on a host that has the commit back.

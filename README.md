@@ -98,7 +98,7 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_DEV_COMPUTE_PSO_SUBSTITUTE` | DIAG only, never a fix: answer the listed container sizes with a real PSO built from the last container that compiled against the same root signature; a dispatch of that pipeline computes garbage (P-0033) |
 | `RTC_DEV_CMDSIG_DUMP` | DIAG only: write each command-signature desc and its argument array to `cmdsig-<n>.bin` in the trace dir (P-0033) |
 | `RTC_DEV_CMDSIG_XLAT` | translate console indirect-argument types in a command signature: `DISPATCH_L2` (105) with flags 0 becomes `DISPATCH`; anything else is refused (P-0033) |
-| `RTC_DEV_PAGE_POOL` | translate `RegisterPagePoolX` (device `0x250`) / `UnregisterPagePoolX` (`0x258`): validate, record the range, hand out a handle (P-0034) |
+| `RTC_DEV_PAGE_POOL` | translate `RegisterPagePoolX` (device `0x250`) / `UnregisterPagePoolX` (`0x258`): validate, record the range, hand out a handle (P-0034); the pool's section is created on the first mapped page or heap, not at registration (P-0035) |
 | `RTC_DEV_SAMPLER_UNBOUNDED` | map the console-only descriptor heap type 4 (`SAMPLER_UNBOUNDED`) to a PC `SAMPLER` heap and its increment (P-0034) |
 | `RTC_DEV_LIST_TRACE` | DIAG only: write every forwarded command-list call to the file trace (P-0034) |
 | `RTC_D3D12_GBV` | DIAG only: enable GPU-based validation (very slow; patches shaders) (P-0034) |
@@ -107,6 +107,8 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_DEV_COMPUTE_PSO_CORRUPT_TAIL` | DIAG only: zero the last 4 bytes of the listed call's container before forwarding (P-0031) |
 | `RTC_SPAN_SKIP_ASSERT` | skip the console-only 2 MiB span check at `IMG+0x247af2d` (P-0025); logged on every hit |
 | `RTC_DIAG_CPP_THROW` | `1` logs MSVC C++ throws (`0xE06D7363`) with the stack and the thrown type name, DIAG only |
+| `RTC_DIAG_ROOT_SIG` | DIAG only: log every device slot 16 (`CreateRootSignature`) blob digest and device-removal reason; on a removed device return that HRESULT instead of forwarding into a C++ throw |
+| `RTC_DEV_CBV_RAW` | DIAG bridge: a device slot 17 (`CreateConstantBufferView`) whose `BufferLocation` is a CPU-readable console VA is snapshotted into an upload arena and rewritten; correct only if the image writes the constant buffer before creating the view |
 | `RTC_PROXY_RET_<MODULE>_<SYMBOL>` | temporary return override without rebuild |
 | `RTC_PROXY_FWD_<MODULE>_<SYMBOL>` | `1` enables forwarding for that export — both a declared `fwd=` slot and the typed root-signature wrapper (default OFF) |
 | `RTC_PROXY_FWD_DUMP` | `1` logs the first 0x40 bytes of `args[0]` before each forward (why a forward was rejected); DIAG only |

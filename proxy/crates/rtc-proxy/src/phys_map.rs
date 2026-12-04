@@ -15,6 +15,7 @@ const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
 const MEM_RELEASE: u32 = 0x8000;
 const ERROR_INVALID_PARAMETER: u32 = 87;
 const MEM_COMMIT: u32 = 0x1000;
+const PAGE_READWRITE: u32 = 0x04;
 
 /// Opt-in: map one view per contiguous run instead of one view per 64 KiB page (ADR-0003).
 /// Default OFF, so the behaviour that produced run 21252 stays reproducible.
@@ -49,6 +50,7 @@ unsafe extern "system" {
         base: *mut c_void,
     ) -> *mut c_void;
     fn VirtualFree(base: *mut c_void, size: usize, free_type: u32) -> i32;
+    fn VirtualAlloc(addr: *mut c_void, size: usize, alloc_type: u32, protect: u32) -> *mut c_void;
     fn UnmapViewOfFile(base: *mut c_void) -> i32;
     fn VirtualQuery(addr: *const c_void, out: *mut Mbi, len: usize) -> usize;
     fn GetLastError() -> u32;
@@ -344,5 +346,26 @@ mod tests {
     #[test]
     fn page_index_refuses_to_overflow() {
         assert_eq!(page_index_in(usize::MAX - PAGE, 4, usize::MAX - 1), None);
+    }
+
+    /// The whole path on a real section: `SEC_RESERVE` allocation, fixed-address view, commit,
+    /// write, read back, unmap. A regression here is a first-write fault inside the image.
+    #[cfg(windows)]
+    #[test]
+    fn a_reserved_section_maps_and_is_writable() {
+        let mut out = [0usize; 2];
+        page_pool::allocate(2, out.as_mut_ptr()).expect("section");
+        // MEM_RESERVE: the destination XMemVirtualAlloc would have left for a later map.
+        let base = unsafe { VirtualAlloc(core::ptr::null_mut(), 2 * PAGE, 0x2000, PAGE_READWRITE) };
+        assert!(!base.is_null(), "destination reservation");
+        assert_eq!(map_contiguous(base, &out).expect("map"), 2);
+        unsafe {
+            let p = base as *mut u8;
+            p.write(0x5a);
+            p.add(PAGE).write(0xa5);
+            assert_eq!(p.read(), 0x5a, "first page did not keep its bytes");
+            assert_eq!(p.add(PAGE).read(), 0xa5, "second page did not keep its bytes");
+        }
+        unmap(base, 2).expect("unmap");
     }
 }

@@ -681,13 +681,14 @@ unsafe fn enable_debug_layer() {
 }
 
 /// Last few messages the debug layer stored for this device. Only called with the layer on.
-unsafe fn log_info_queue(device: *mut c_void, n: u32) {
+/// `tag` names the caller; every message also goes to `substitute.log` because dlog is lost.
+unsafe fn log_info_queue(device: *mut c_void, tag: &str) {
     let vt = *(device as *const *const usize);
     let qi: QiFn = core::mem::transmute(*vt);
     let mut q: *mut c_void = null_mut();
     let hr = qi(device, &IID_PC_INFOQUEUE, &mut q);
     if hr < 0 || q.is_null() {
-        dlog!("DEV slot=0x85 (#{}) info queue unavailable hr={:#x}", n, hr as u32);
+        subst_log(&format!("infoq {tag} unavailable hr={:#x}", hr as u32));
         return;
     }
     let qvt = *(q as *const *const usize);
@@ -695,8 +696,8 @@ unsafe fn log_info_queue(device: *mut c_void, n: u32) {
     let get: unsafe extern "system" fn(*mut c_void, u64, *mut u8, *mut usize) -> i32 =
         core::mem::transmute(*qvt.add(5));
     let total = count(q);
-    dlog!("DEV slot=0x85 (#{}) info queue: {} message(s)", n, total);
-    let mut i = total.saturating_sub(4);
+    subst_log(&format!("infoq {tag} {total} message(s), last 8:"));
+    let mut i = total.saturating_sub(8);
     while i < total {
         let mut size = 0usize;
         get(q, i, null_mut(), &mut size);
@@ -708,7 +709,7 @@ unsafe fn log_info_queue(device: *mut c_void, n: u32) {
                 let len = *(buf.as_ptr().add(24) as *const usize);
                 if !p_desc.is_null() && len > 1 {
                     let text = core::slice::from_raw_parts(p_desc, len - 1);
-                    dlog!("DEV slot=0x85 (#{}) d3d12[{}] {}", n, i, String::from_utf8_lossy(text));
+                    subst_log(&format!("infoq {tag} [{}] {}", i, String::from_utf8_lossy(text)));
                 }
             }
         }
@@ -778,6 +779,10 @@ pub unsafe extern "system" fn d3d12_xbox_create_device(
     dlog!("REAL D3D12CreateDevice level={:#x} dev={:p} -> {:#x}", FEATURE_LEVEL_12_0, real, hr as u32);
     if hr < 0 || real.is_null() {
         return if hr < 0 { hr } else { E_FAIL };
+    }
+    if debug_layer_enabled() {
+        clear_debug_breaks(real);
+        subst_log("debug layer on; CORRUPTION/ERROR breaks cleared");
     }
 
     let w = Box::into_raw(Box::new(DevWrap {
@@ -1803,6 +1808,249 @@ unsafe extern "system" fn get_device_removed_reason_x(this: *mut c_void) -> i32 
     hr
 }
 
+/// `RTC_DIAG_ROOT_SIG=1`: DIAG only. D3D12Core answers a failed `CreateRootSignature` on a removed
+/// device by throwing `_com_error(DXGI_ERROR_DEVICE_REMOVED)`; this frame has no unwind tables, so
+/// the throw leaves the process (MEASURED 2026-12-04, pid 32932). Log the reason and the blob digest
+/// before forwarding; on a removed device return the reason instead of forwarding.
+fn root_sig_diag_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DIAG_ROOT_SIG"]))
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Device slot 16 = `CreateRootSignature` (PRECEDENT: public d3d12.h order). DIAG wrapper, only
+/// installed with `RTC_DIAG_ROOT_SIG=1`; when the device is alive it forwards unchanged.
+unsafe extern "system" fn create_root_signature_x(
+    this: *mut c_void,
+    node_mask: u32,
+    blob: *const c_void,
+    len: usize,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let n = CALLS.fetch_add(1, Relaxed) + 1;
+    let w = &*(this as *const DevWrap);
+    let reason = device_reason(w.real);
+    let (digest, note) =
+        if !blob.is_null() && len > 0 && len <= 0x1_0000 && readable(blob as usize, len) {
+            (fnv1a64(core::slice::from_raw_parts(blob as *const u8, len)), "")
+        } else {
+            (0, " (blob unreadable)")
+        };
+    subst_log(&format!(
+        "root_sig #{n} node_mask={node_mask:#x} len={len:#x} fnv={digest:#018x} device_reason={reason:#x}{note}"
+    ));
+    if reason != 0 {
+        if debug_layer_enabled() {
+            log_info_queue(w.real, &format!("root_sig #{n}"));
+        }
+        if !out.is_null() {
+            *out = null_mut();
+        }
+        subst_log(&format!(
+            "root_sig #{n} -> {reason:#x} returned, not forwarded (no C++ throw)"
+        ));
+        return reason;
+    }
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(
+        *mut c_void,
+        u32,
+        *const c_void,
+        usize,
+        *const Guid,
+        *mut *mut c_void,
+    ) -> i32 = core::mem::transmute(*vt.add(16));
+    f(w.real, node_mask, blob, len, iid, out)
+}
+
+// ---------------------------------------------------------------- raw console CBV bridge
+
+/// PC `ID3D12Resource` IID (PRECEDENT: d3d12.h `IID_ID3D12Resource`).
+const IID_PC_RESOURCE: Guid = Guid {
+    d1: 0x6964_42be,
+    d2: 0xa72e,
+    d3: 0x4059,
+    d4: [0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad],
+};
+
+/// `RTC_DEV_CBV_RAW=1`: DIAG bridge for a console CBV whose `BufferLocation` is a CPU VA (XMem
+/// reservation), not a PC resource GPU VA. D3D12 removes the device on such a CBV (MEASURED
+/// 2026-12-04: debug layer names `CreateConstantBufferView: pDesc->BufferLocation ... does not
+/// belong to any existing Resource or Heap`, removal reason `0x887A0001`). Copy the CB bytes into
+/// an upload arena and point the descriptor at the copy. A snapshot, not aliasing: correct only if
+/// the image writes the CB before creating the view.
+fn cbv_raw_enabled() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| env_flag(&["RTC_DEV_CBV_RAW"]))
+}
+
+/// `D3D12_CONSTANT_BUFFER_VIEW_DESC` (PRECEDENT: d3d12.h).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CbvDesc {
+    location: u64,
+    size: u32,
+    _pad: u32,
+}
+
+struct CbvArena {
+    res: usize,
+    gpu: u64,
+    cap: usize,
+    used: usize,
+    map: usize,
+}
+
+const CBV_ARENA_BYTES: usize = 16 * 1024 * 1024;
+const D3D12_HEAP_TYPE_UPLOAD: u32 = 2;
+const D3D12_RESOURCE_STATE_GENERIC_READ: u32 = 0xAC3;
+const D3D12_RESOURCE_DIMENSION_BUFFER: u32 = 1;
+
+unsafe fn cbv_arena_new(real: *mut c_void, cap: usize) -> Option<CbvArena> {
+    let vt = *(real as *const *const usize);
+    let create: unsafe extern "system" fn(
+        *mut c_void,
+        *const HeapProps,
+        u32,
+        *const u8,
+        u32,
+        *const c_void,
+        *const Guid,
+        *mut *mut c_void,
+    ) -> i32 = core::mem::transmute(*vt.add(27));
+    let props = HeapProps {
+        ty: D3D12_HEAP_TYPE_UPLOAD,
+        cpu_page: 0,
+        pool: 0,
+        creation_node_mask: 1,
+        visible_node_mask: 1,
+    };
+    // D3D12_RESOURCE_DESC, 56 bytes (PRECEDENT: d3d12.h).
+    let mut desc = [0u8; 56];
+    desc[0..4].copy_from_slice(&D3D12_RESOURCE_DIMENSION_BUFFER.to_le_bytes());
+    desc[16..24].copy_from_slice(&(cap as u64).to_le_bytes());
+    desc[24..28].copy_from_slice(&1u32.to_le_bytes());
+    desc[28..30].copy_from_slice(&1u16.to_le_bytes());
+    desc[30..32].copy_from_slice(&1u16.to_le_bytes());
+    desc[36..40].copy_from_slice(&1u32.to_le_bytes());
+    let mut res: *mut c_void = null_mut();
+    let hr = create(
+        real,
+        &props,
+        0,
+        desc.as_ptr(),
+        D3D12_RESOURCE_STATE_GENERIC_READ,
+        null_mut(),
+        &IID_PC_RESOURCE,
+        &mut res,
+    );
+    if hr < 0 || res.is_null() {
+        subst_log(&format!("cbv arena create {cap:#x} -> hr={:#x}", hr as u32));
+        return None;
+    }
+    let rvt = *(res as *const *const usize);
+    let map: unsafe extern "system" fn(*mut c_void, u32, *const c_void, *mut *mut c_void) -> i32 =
+        core::mem::transmute(*rvt.add(8));
+    let get_va: unsafe extern "system" fn(*mut c_void) -> u64 = core::mem::transmute(*rvt.add(10));
+    let mut p: *mut c_void = null_mut();
+    let mhr = map(res, 0, null_mut(), &mut p);
+    if mhr < 0 || p.is_null() {
+        subst_log(&format!("cbv arena map -> hr={:#x}", mhr as u32));
+        release_com(res);
+        return None;
+    }
+    subst_log(&format!(
+        "cbv arena {cap:#x} res={res:p} gpu={:#x}",
+        get_va(res)
+    ));
+    Some(CbvArena {
+        res: res as usize,
+        gpu: get_va(res),
+        cap,
+        used: 0,
+        map: p as usize,
+    })
+}
+
+/// Device slot 17 = `CreateConstantBufferView` (PRECEDENT: public d3d12.h order). Installed only
+/// with `RTC_DEV_CBV_RAW=1`. A CPU-readable `BufferLocation` is a console VA: copy the bytes into
+/// an upload arena and rewrite the descriptor. A PC GPU VA is not CPU-readable and passes through.
+unsafe extern "system" fn create_constant_buffer_view_x(
+    this: *mut c_void,
+    desc: *const CbvDesc,
+    handle: usize,
+) {
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    static ARENAS: OnceLock<Mutex<Vec<CbvArena>>> = OnceLock::new();
+    let n = CALLS.fetch_add(1, Relaxed) + 1;
+    let w = &*(this as *const DevWrap);
+    let mut rewritten: Option<CbvDesc> = None;
+    if !desc.is_null() && readable(desc as usize, core::mem::size_of::<CbvDesc>()) {
+        let d = core::ptr::read_unaligned(desc);
+        let bytes = ((d.size as usize) + 0xFF) & !0xFF;
+        if d.location != 0
+            && bytes > 0
+            && bytes <= 0x1_0000
+            && readable(d.location as usize, d.size.max(1) as usize)
+        {
+            let mut arenas = ARENAS
+                .get_or_init(|| Mutex::new(Vec::new()))
+                .lock()
+                .expect("cbv arena");
+            if arenas.last().map_or(true, |a| a.used + bytes > a.cap) {
+                if let Some(a) = cbv_arena_new(w.real, CBV_ARENA_BYTES.max(bytes)) {
+                    arenas.push(a);
+                }
+            }
+            if let Some(a) = arenas.last_mut() {
+                let off = a.used;
+                core::ptr::copy_nonoverlapping(
+                    d.location as *const u8,
+                    (a.map + off) as *mut u8,
+                    d.size as usize,
+                );
+                a.used += bytes;
+                let mut nd = d;
+                nd.location = a.gpu + off as u64;
+                rewritten = Some(nd);
+                subst_log(&format!(
+                    "cbv #{n} loc={:#x} size={:#x} -> gpu={:#x}",
+                    d.location, d.size, nd.location
+                ));
+            } else {
+                subst_log(&format!(
+                    "cbv #{n} loc={:#x} size={:#x} arena unavailable -> forwarded unchanged",
+                    d.location, d.size
+                ));
+            }
+        } else {
+            subst_log(&format!(
+                "cbv #{n} loc={:#x} size={:#x} cpu_readable={} -> forwarded",
+                d.location,
+                d.size,
+                readable(d.location as usize, 1)
+            ));
+        }
+    }
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void, *const CbvDesc, usize) =
+        core::mem::transmute(*vt.add(17));
+    match rewritten {
+        Some(d) => f(w.real, &d, handle),
+        None => f(w.real, desc, handle),
+    }
+}
+
 /// Device slot 0x1f0, opt-in (`RTC_DEV_COMPUTE_PSO=1`). `this` is our wrapper (normal order,
 /// MEASURED: `rcx_is_wrapper=true`); the argument shape is MEASURED, the meaning is
 /// HYPOTHESIS/REPORTED. Only console extension-free calls are translated; a call carrying an
@@ -2068,6 +2316,12 @@ pub fn install_overrides() {
     set_override(36, create_fence_x as usize);
     set_override(41, create_command_signature_x as usize);
     set_override(37, get_device_removed_reason_x as usize);
+    if cbv_raw_enabled() {
+        set_override(17, create_constant_buffer_view_x as usize);
+    }
+    if root_sig_diag_enabled() {
+        set_override(16, create_root_signature_x as usize);
+    }
     set_override(15, get_descriptor_increment_x as usize);
     set_override(28, create_heap_x as usize);
     set_override(27, create_committed_resource_x as usize);
@@ -2316,6 +2570,23 @@ unsafe fn release_com(p: *mut c_void) {
     }
 }
 
+/// The debug layer breaks (`0x87D`) on CORRUPTION by default, killing this process before the
+/// message can be read. Clear the break so the offending call returns and a later checkpoint can
+/// dump the queue.
+unsafe fn clear_debug_breaks(device: *mut c_void) {
+    let vt = *(device as *const *const usize);
+    let qi: QiFn = core::mem::transmute(*vt);
+    let mut q: *mut c_void = null_mut();
+    if qi(device, &IID_PC_INFOQUEUE, &mut q) < 0 || q.is_null() {
+        return;
+    }
+    let qvt = *(q as *const *const usize);
+    let set: unsafe extern "system" fn(*mut c_void, u32, i32) = core::mem::transmute(*qvt.add(31));
+    set(q, 0, 0); // D3D12_MESSAGE_SEVERITY_CORRUPTION
+    set(q, 1, 0); // D3D12_MESSAGE_SEVERITY_ERROR
+    release_com(q);
+}
+
 // ---------------------------------------------------------------- cross-proxy section lookup
 // ADR-0004: the page pool and its mapping registry live in the alloc_shim proxy; this file is
 // built into the gfx_x proxy. Different DLLs, different statics, so the only way to ask "which
@@ -2465,6 +2736,9 @@ unsafe extern "system" fn create_placed_resource_x(
             Some(lookup) => {
                 let (mut section, mut section_offset) = (0usize, 0usize);
                 let found = unsafe { lookup(va, &mut section, &mut section_offset) };
+                subst_log(&format!(
+                    "0x85 #{n} section lookup found={found} section={section:#x} off={section_offset:#x}"
+                ));
                 if found == 1 && section != 0 {
                     let open_section: OpenHeapFn =
                         core::mem::transmute(*d3vt.add(PC_OPEN_EXISTING_HEAP_FROM_FILE_MAPPING));
@@ -2478,6 +2752,10 @@ unsafe extern "system" fn create_placed_resource_x(
                         "DEV slot=0x85 (#{}) OpenExistingHeapFromFileMapping section={:#x} off={:#x} hr={:#x} heap={:p}",
                         n, section, section_offset, hr_section as u32, heap
                     );
+                    subst_log(&format!(
+                        "0x85 #{n} OpenExistingHeapFromFileMapping hr={:#x} heap={heap:p}",
+                        hr_section as u32
+                    ));
                     if hr_section >= 0 && !heap.is_null() {
                         heap_offset = section_offset as u64;
                         opened = true;
@@ -2496,6 +2774,10 @@ unsafe extern "system" fn create_placed_resource_x(
         let open: OpenHeapFn = core::mem::transmute(*d3vt.add(PC_OPEN_EXISTING_HEAP_FROM_ADDRESS));
         let hr_addr = open(dev3, mbi.allocation_base as *const c_void, &IID_PC_HEAP, &mut heap);
         dlog!("DEV slot=0x85 (#{}) OpenExistingHeapFromAddress hr={:#x} heap={:p}", n, hr_addr as u32, heap);
+        subst_log(&format!(
+            "0x85 #{n} OpenExistingHeapFromAddress hr={:#x} heap={heap:p}",
+            hr_addr as u32
+        ));
         if hr_addr < 0 || heap.is_null() {
             release_com(dev3);
             return if hr_addr < 0 { hr_addr } else { E_FAIL };
@@ -2542,12 +2824,17 @@ unsafe extern "system" fn create_placed_resource_x(
     let mut res: *mut c_void = null_mut();
     let hr = place(real, heap, heap_offset, desc_copy.as_ptr() as *const c_void, st, clear, iid, &mut res);
     dlog!("DEV slot=0x85 (#{}) REAL CreatePlacedResource hr={:#x} res={:p} off={:#x}", n, hr as u32, res, heap_offset);
+    let reason = device_reason(w.real);
+    subst_log(&format!(
+        "0x85 #{n} CreatePlacedResource hr={:#x} res={res:p} off={heap_offset:#x} device_reason={reason:#x}",
+        hr as u32
+    ));
 
     if hr < 0 || res.is_null() {
         // Fail closed: do not hand back a heap, do not claim success. (The heap reference is dropped here
         // because no resource depends on it.)
         if debug_layer_enabled() {
-            log_info_queue(real, n);
+            log_info_queue(real, &format!("0x85 (#{n})"));
         }
         release_com(heap);
         return if hr < 0 { hr } else { E_FAIL };

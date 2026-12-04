@@ -862,3 +862,27 @@
   `DXGI_ERROR_DEVICE_REMOVED`), then decide whether the pool needs real backing (the reference's mapper).
 - [Risks] The 1755-list pool may itself be an unbounded retry; UNKNOWN. All translations are OFF by default.
 - [Tests] gfx_x 82/82, alloc_shim 55/55, rtc 6/6; both workspaces build `--locked`; `check` 0 missing.
+
+## 2026-12-04 — entry 049: the pool's 6.1 GiB was charged before it was used; sections are now lazy (P-0035)
+
+- [Done] Named the wall behind P-0034: `XMemAllocatePhysicalPages(99776)` failed with
+  `ERROR_COMMITMENT_LIMIT` (1455) and the image asserted at `IMG+0x19f5291`, because it does not
+  branch on the failure. A `SEC_COMMIT` section charges its whole 6.1 GiB at creation; the host had
+  5.5 GiB free.
+- [Done] Measured what Direct3D accepts (`ID3D12Device3::OpenExistingHeapFromFileMapping`, slot 49):
+  pagefile `SEC_COMMIT` 64..2048 MiB `hr=0x0`; `SEC_RESERVE` and file-backed sections both
+  `0x80070057`. So a lazy-commit section cannot be a heap, and a file cannot back one.
+- [Done] Measured that a heap pins its section's commit: 256 MiB opened as a heap did not come back
+  after the heap, the section and the device were released (−279 MiB); the 5.5 GiB probe sweep was
+  still missing ~40 min later. HYPOTHESIS: until reboot.
+- [Done] `page_pool` now reserves page numbers only and creates the section on first `bind`/`lookup`,
+  logging the free commit before and after; `phys_map` lost the `SEC_RESERVE` commit step. Tests:
+  alloc_shim 57/57, gfx_x 82/82.
+- [What it means] Registering the 6.1 GiB pool costs the host nothing, so the walls behind it become
+  visible instead of hidden behind a host-commit failure.
+- [Next] Re-run on a host with commit available, then name the call that removes the device after the
+  pool (P-0034 wall) with `RTC_DIAG_ROOT_SIG` / `RTC_DEV_CBV_RAW` in place.
+- [Risks] The probe sweep left ~5.5 GiB of commit pinned until reboot; the run at 08:29 died at
+  `IMG+0x1e1d4e0` on a 2.3 GiB `VirtualAlloc2`, not on a contract. If the image does place resources
+  in the 6.1 GiB pool before the tick, this host cannot back it — UNKNOWN.
+- [Tests] gfx_x 82/82, alloc_shim 57/57, rtc 6/6; both workspaces build `--locked`.

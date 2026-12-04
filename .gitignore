@@ -63,3 +63,7 @@ desktop.ini
 .workbuddy-ai/
 tmp/
 .public/
+
+# Python bytecode from tools/
+__pycache__/
+*.pyc
