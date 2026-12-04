@@ -6,18 +6,18 @@ Updated: 2026-12-04 09:05. This file wins over every other document. One line pe
 ## Phase
 
 E1k — the image must live past its first tick (`PFIRST` in the log). `IDENT` and `PATCH` are confirmed.
-Twenty-five walls are closed, one line each in `docs/HISTORY.md`. **E1k is not closed.**
+Twenty-six walls are closed, one line each in `docs/HISTORY.md`. **E1k is not closed.**
 
 ## Current wall
 
 | Step | Stop | Detail |
 |---|---|---|
-| full stack + `RTC_DEV_PAGE_POOL=1` | `IMG+0x19f5291`, `rax=0` | `XMemAllocatePhysicalPages(99776)` failed with `ERROR_COMMITMENT_LIMIT`; the image does not branch (P-0035) |
-| + lazy pool sections (P-0035) | host, not a contract | the 08:29 run died at `IMG+0x1e1d4e0` on the image's own 2.3 GiB `VirtualAlloc2`: the probe sweep had pinned ~5.5 GiB of commit. **A reboot is needed before the next run** |
+| pool registered, no commit charge (P-0035) | device removed after the pool | a CBV of 128 bytes: the PC runtime requires a multiple of 256 (P-0036) |
+| + CBV size rounded to 256 (P-0036) | `IMG+0x16f71fb`, `call [r10+0x40]` | the image's own allocation wrapper `0x2474690` returns a code address; the next call dereferences it as a vtable. No D3D call in between |
 
-Behind it, from P-0034 and not yet re-reached: right after the pool the device is removed
-(`0x887A0005`) and the image asserts at `IMG+0x2474606`; no submission and no traced device call in
-between. `RTC_DIAG_ROOT_SIG` and `RTC_DEV_CBV_RAW` are in the build to name it.
+What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
+`MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, then
+enters `0x193df50` -> `0x16f71fb`. `RTC_PHYS_MAP_RUNS=1` does not move the stop.
 
 ## Reproduction
 
@@ -27,7 +27,7 @@ between. `RTC_DIAG_ROOT_SIG` and `RTC_DEV_CBV_RAW` are in the build to name it.
     RTC_SPAN_SKIP_ASSERT=1 RTC_DIAG_CPP_THROW=1 RTC_DEV_COMPUTE_PSO=1 \
     RTC_DEV_COMPUTE_PSO_SUBSTITUTE=0x9568 RTC_DEV_CMDSIG_XLAT=1 RTC_DEV_PAGE_POOL=1 \
     RTC_DEV_SAMPLER_UNBOUNDED=1 RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1 \
-    RTC_DIAG_ROOT_SIG=1 RTC_DEV_CBV_RAW=1
+    RTC_DIAG_ROOT_SIG=1 RTC_DEV_CBV_RAW=1 [RTC_PHYS_MAP_RUNS=1] [RTC_D3D12_DEBUG=1|2]
 
 Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops at `IMG+0x1e1cfe9` with `E_NOTIMPL` — a
 false wall. Run with `.workbuddy-ai/tmp/run2.ps1`; logs: `%LOCALAPPDATA%/rtc/logs` (`substitute.log` is
@@ -54,6 +54,17 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
   forwarded unchanged.
 - Tools: `python tools/dmp_exc.py <dmp>`, `python tools/pe_rva.py <image> <rva> [--len N] [--calls]`,
   `python tools/redact.py <in> <out>`.
+
+## Quality compromises (owner: nothing may cost picture quality)
+
+- `RTC_DEV_COMPUTE_PSO_SUBSTITUTE` is the only shim that changes what the image computes: a PSO for a
+  different program, so a dispatch of the BVH builder would write garbage. DIAG only, OFF, RT-only,
+  gone before E5.
+- `RTC_DEV_CBV_RAW` snapshots a console constant buffer into an upload buffer when the view is created.
+  Correct only if the image writes that buffer before creating the view; a later update through the
+  original VA is not seen. DIAG only, OFF by default, replaced before E5.
+- Everything else is an ABI translation or a diagnostic and does not alter output (heap ABI, committed
+  resource, computed sizes, root-signature flags, command-signature types, pool bookkeeping, skips).
 
 ## Next
 

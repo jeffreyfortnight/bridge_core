@@ -299,6 +299,13 @@ extern "system" fn high_slot_hit(slot: u32, regs: *const u64, frame: *const u64)
     if i == 0x3e {
         compute_pso_probe(n, r[0], r[1], r[2], r[3], s[0], s[1]);
     }
+    // DIAG: `0x2b0` is the console `CreatePipelineState(desc, iid, out)`. We answer E_NOTIMPL and
+    // leave `*out` untouched, so the caller's variable keeps whatever was there. Log it: a value
+    // that looks like a code address is exactly how a later call ends up in the wrong place.
+    if i == 0x56 && r[2] != 0 && readable(r[2] as usize, 8) {
+        let stale = unsafe { *(r[2] as *const usize) };
+        dlog!("DEV slot=0x2b0 out_stale={stale:#x}");
+    }
     E_NOTIMPL
 }
 
@@ -591,7 +598,14 @@ const IID_PC_INFOQUEUE: Guid = Guid {
 };
 
 fn debug_layer_enabled() -> bool {
-    matches!(std::env::var("RTC_D3D12_DEBUG").ok().as_deref(), Some("1"))
+    matches!(std::env::var("RTC_D3D12_DEBUG").ok().as_deref(), Some("1" | "2"))
+}
+
+/// `RTC_D3D12_DEBUG=2`: after the layer is on, clear the CORRUPTION/ERROR breaks so a rejected call
+/// returns instead of stopping the process. `=1` keeps the breaks, which is what names the exact
+/// call that breaks a rule: the break fires inside it and the VEH records the frame.
+fn debug_breaks_cleared() -> bool {
+    matches!(std::env::var("RTC_D3D12_DEBUG").ok().as_deref(), Some("2"))
 }
 
 /// `RTC_D3D12_DEBUG=1`: turn on the PC debug layer before the device exists, so the runtime can
@@ -746,7 +760,7 @@ pub unsafe extern "system" fn d3d12_xbox_create_device(
     if hr < 0 || real.is_null() {
         return if hr < 0 { hr } else { E_FAIL };
     }
-    if debug_layer_enabled() {
+    if debug_breaks_cleared() {
         clear_debug_breaks(real);
         subst_log("debug layer on; CORRUPTION/ERROR breaks cleared");
     }
@@ -1881,6 +1895,8 @@ const CBV_ARENA_BYTES: usize = 16 * 1024 * 1024;
 const D3D12_HEAP_TYPE_UPLOAD: u32 = 2;
 const D3D12_RESOURCE_STATE_GENERIC_READ: u32 = 0xAC3;
 const D3D12_RESOURCE_DIMENSION_BUFFER: u32 = 1;
+/// Required for a `D3D12_RESOURCE_DIMENSION_BUFFER` desc; `UNKNOWN` is refused with `0x80070057`.
+const D3D12_TEXTURE_LAYOUT_ROW_MAJOR: u32 = 1;
 
 unsafe fn cbv_arena_new(real: *mut c_void, cap: usize) -> Option<CbvArena> {
     let vt = *(real as *const *const usize);
@@ -1902,6 +1918,8 @@ unsafe fn cbv_arena_new(real: *mut c_void, cap: usize) -> Option<CbvArena> {
         visible_node_mask: 1,
     };
     // D3D12_RESOURCE_DESC, 56 bytes (PRECEDENT: d3d12.h).
+    // MEASURED 2026-12-04 (probe + debug layer): a BUFFER desc with `Layout = UNKNOWN` is refused
+    // with `0x80070057` — "Layout must be D3D12_TEXTURE_LAYOUT_ROW_MAJOR when Dimension is BUFFER".
     let mut desc = [0u8; 56];
     desc[0..4].copy_from_slice(&D3D12_RESOURCE_DIMENSION_BUFFER.to_le_bytes());
     desc[16..24].copy_from_slice(&(cap as u64).to_le_bytes());
@@ -1909,6 +1927,7 @@ unsafe fn cbv_arena_new(real: *mut c_void, cap: usize) -> Option<CbvArena> {
     desc[28..30].copy_from_slice(&1u16.to_le_bytes());
     desc[30..32].copy_from_slice(&1u16.to_le_bytes());
     desc[36..40].copy_from_slice(&1u32.to_le_bytes());
+    desc[44..48].copy_from_slice(&D3D12_TEXTURE_LAYOUT_ROW_MAJOR.to_le_bytes());
     let mut res: *mut c_void = null_mut();
     let hr = create(
         real,
@@ -1927,7 +1946,7 @@ unsafe fn cbv_arena_new(real: *mut c_void, cap: usize) -> Option<CbvArena> {
     let rvt = *(res as *const *const usize);
     let map: unsafe extern "system" fn(*mut c_void, u32, *const c_void, *mut *mut c_void) -> i32 =
         core::mem::transmute(*rvt.add(8));
-    let get_va: unsafe extern "system" fn(*mut c_void) -> u64 = core::mem::transmute(*rvt.add(10));
+    let get_va: unsafe extern "system" fn(*mut c_void) -> u64 = core::mem::transmute(*rvt.add(11));
     let mut p: *mut c_void = null_mut();
     let mhr = map(res, 0, null_mut(), &mut p);
     if mhr < 0 || p.is_null() {
@@ -1980,18 +1999,26 @@ unsafe extern "system" fn create_constant_buffer_view_x(
             }
             if let Some(a) = arenas.last_mut() {
                 let off = a.used;
+                let src = d.size as usize;
                 core::ptr::copy_nonoverlapping(
                     d.location as *const u8,
                     (a.map + off) as *mut u8,
-                    d.size as usize,
+                    src,
                 );
+                // The PC runtime requires `SizeInBytes` to be a multiple of 256 and removes the
+                // device otherwise (MEASURED 2026-12-04: "Size of 128 is invalid"). The console
+                // accepts 128. Pad with zeros: the shader's own reads do not change.
+                if bytes > src {
+                    core::ptr::write_bytes((a.map + off + src) as *mut u8, 0, bytes - src);
+                }
                 a.used += bytes;
                 let mut nd = d;
                 nd.location = a.gpu + off as u64;
+                nd.size = bytes as u32;
                 rewritten = Some(nd);
                 subst_log(&format!(
-                    "cbv #{n} loc={:#x} size={:#x} -> gpu={:#x}",
-                    d.location, d.size, nd.location
+                    "cbv #{n} loc={:#x} size={:#x} -> gpu={:#x} size={:#x}",
+                    d.location, d.size, nd.location, nd.size
                 ));
             } else {
                 subst_log(&format!(
@@ -2011,9 +2038,19 @@ unsafe extern "system" fn create_constant_buffer_view_x(
     let vt = *(w.real as *const *const usize);
     let f: unsafe extern "system" fn(*mut c_void, *const CbvDesc, usize) =
         core::mem::transmute(*vt.add(17));
+    let before = device_reason(w.real);
     match rewritten {
         Some(d) => f(w.real, &d, handle),
         None => f(w.real, desc, handle),
+    };
+    let after = device_reason(w.real);
+    if before != after || after != 0 {
+        subst_log(&format!(
+            "cbv #{n} handle={handle:#x} device_reason {before:#x} -> {after:#x}"
+        ));
+        if after != 0 && debug_layer_enabled() {
+            log_info_queue(w.real, &format!("cbv #{n}"));
+        }
     }
 }
 

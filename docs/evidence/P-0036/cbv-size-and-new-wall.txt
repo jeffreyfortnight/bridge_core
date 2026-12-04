@@ -1,0 +1,44 @@
+# P-0036 evidence — the CBV size rule, and the wall behind it
+
+MEASURED 2026-12-04, runs `rtc-24968` (09:23), `rtc-25348` (09:30), `rtc-*` (09:32); probes
+`cbvprobe.exe`, `cbv2.exe` (outside the repository).
+
+## 1. The device removal after the page pool is a CBV size rule
+
+`RTC_D3D12_DEBUG=1` (debug layer on, breaks kept), one run:
+
+    page_pool register address=... pages=99776 -> handle=0x1 (recorded, not pinned)
+    cbv #2 loc=0x17870951b00 size=0x80 -> gpu=0x1e000000
+    cbv #2 handle=0x179fb1b0320 device_reason 0x0 -> 0x887a0001
+    infoq cbv #2 [0] ID3D12Device::CreateConstantBufferView: Size of 128 is invalid.
+                      Device requires SizeInBytes be a multiple of 256.
+    infoq cbv #2 [1] ID3D12Device::RemoveDevice: ... DXGI_ERROR_INVALID_CALL ...
+
+The console accepts a 128-byte CBV; the PC runtime removes the device. Fix: round the descriptor's
+`SizeInBytes` up to 256 and zero the padding in the copy. After the fix the same call reports
+`device_reason 0x0` and the image creates root signature #19 normally.
+
+## 2. A probe bug worth recording
+
+`CreateCommittedResource` for a `BUFFER` needs `D3D12_RESOURCE_DESC::Layout = ROW_MAJOR`. With
+`UNKNOWN` the runtime answers `0x80070057` and the debug layer says exactly that. The CBV arena had
+the same bug, so the first version of the bridge never created its upload buffer.
+
+## 3. Info-queue slot numbers (from `d3d12sdklayers.h` of SDK 10.0.22621)
+
+    3 SetMessageCountLimit   5 GetMessage   8 GetNumStoredMessages   31 SetBreakOnSeverity
+
+The proxy already used 5/8/31; a throwaway probe used 3/33 and read nothing.
+
+## 4. The wall behind it
+
+    game_scarlett_master+0x16f71fb  call qword ptr [r10+40h]  r10=[rcx], rcx=IMG+0x344188 (.text)
+    <- 0x193df50 <- 0x34c001 <- 0x19f545f (XMem init) <- 0x5804408
+
+`rcx` is the return value of `0x2474690(size, align)` — an allocation wrapper — called with
+`(rcx=VA, rdx=low32(VA), r8=0x10000, r9=0x10000)` from `0x193df37`. It returned a code address, and
+the next call dereferences it as a vtable. `RTC_PHYS_MAP_RUNS=1` (one view per run instead of 99,776
+per-page views) does not change the stop.
+
+Before the crash the image: allocates 99776 pages, reserves 6.1 GiB `MAPPABLE`, maps all 99776 pages
+into it (`ret=1`), creates the CBV, creates root signature #19, then enters this allocation path.

@@ -6,6 +6,7 @@ diagnostics that found nothing are not.
 
 | # | Wall (what stopped the image) | Cause and fix |
 |---|---|---|
+| P-0036 | device removed (`0x887a0001`) right after the pool | the CBV was 128 bytes; the PC runtime requires a multiple of 256. Round the descriptor up and zero the padding. Also: a `BUFFER` desc needs `Layout = ROW_MAJOR`. |
 | P-0035 | `XMemAllocatePhysicalPages(99776)` -> 0, assert `IMG+0x19f5291` | A `SEC_COMMIT` section charges 6.1 GiB at creation; the host does not have it. The pool now reserves page numbers and creates its section on first use. |
 | P-0034 | device slot `0x250` -> `E_NOTIMPL` | `RegisterPagePoolX`/`UnregisterPagePoolX` translated (record + handle); console heap type 4 = `SAMPLER_UNBOUNDED` -> PC `SAMPLER`. Next wall: the device is removed right after the pool. |
 | P-0033 | `CreateCommandSignature` with argument type 105 | `DISPATCH_L2` -> `DISPATCH` (12-byte payload unchanged); the BVH builder is passed with a placeholder PSO (DIAG, RT-only). |
