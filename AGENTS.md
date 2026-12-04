@@ -50,8 +50,9 @@ rustc/cargo 1.98.0, `x86_64-pc-windows-msvc`, `[net] offline = true`, static CRT
 
 `cargo test` without `-p rtc-proxy` tests only the build tool and reports 0 tests: a silent no-op.
 
-Builds, tests, `check`/`gen` and diagnostic launches are pre-authorized. Ask only before writing outside
-the project root or installing toolchains/drivers.
+`powershell -NoProfile -File tools/verify.ps1` runs all of the above in order and stops at the first
+failure — that is the definition of done. Builds, tests, `check`/`gen` and diagnostic launches are
+pre-authorized. Ask only before writing outside the project root or installing toolchains/drivers.
 
 ## 5. Work loop
 
