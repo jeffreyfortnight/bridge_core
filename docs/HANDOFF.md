@@ -32,8 +32,7 @@ Updated: 2026-12-04 05:05. Budget: 40 lines. Pointer only; facts live in STATE.
 - Sources of record: **GDKX** archive — FIRST for any console signature/flag; the console headers live
   in `Files/…ExtractedforBuildSystems.ZIP` (`xbox/include/gen9/d3d12_xs.h`); **Darner/VIctory** — ideas only.
 - `G:`/`T:` are the layer's console drive view; a reboot clears them. Observe-only: no game settings,
-  payload read-only, no copies. Never paste `private/target-map.json`, `rtc/config/layer.toml`,
-  `proxy/modules.toml`.
+  payload read-only, no copies. Never paste `private/target-map.json`, `layer.toml`, `modules.toml`.
 - All controls are env flags, default OFF, in the README table; a missing `RTC_GFX_DEVICE=real` is a
   false wall. Reach this path only with the full stack in STATE "Reproduction".
 - Rebuild with `cargo run -p rtc-proxy-build -- build --out ../proxy-out`; a stale pack runs old code.
