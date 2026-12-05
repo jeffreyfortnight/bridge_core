@@ -1,0 +1,32 @@
+# P-0053 — course correction: 0x47/0x48 are a RED HERRING; real wall is `0xf77e4f` (MEASURED 2026-12-05)
+
+## Evidence (pe_rva.py disasm, IMG base 0x7ff72b450000)
+
+    0002482b31  ff 90 40 02 00 00        call qword ptr [rax+0x240]   ; 0x48 Write64BitValueBottomOfPipeX
+    0002482b37  48 8b 8f f0 21 01 00     mov rcx, [rdi+0x121f0]       ; 1st arg = image fn-ptr
+    0002482b3e  48 81 c7 b0 21 01 00     add rdi, 0x121b0             ; rdi = image struct + 0x121b0
+    0002482b45  41 89 f0                 mov r8d, esi                 ; 3rd arg
+    0002482b48  48 89 fa                 mov rdx, rdi                 ; 2nd arg
+    0002482b4b  48 83 c4 28              add rsp, 0x28
+    0002482b4e..51 5b 5d 5f 5e           pop rbx/rbp/rdi/rsi
+    0002482b52  e9 f8 52 af ff           jmp 0xf77e4f                 ; UNCONDITIONAL tail-call
+
+- There is NO conditional branch on the marker result (no test eax / js / jnz). The image
+  unconditionally tail-calls 0xf77e4f with (rcx=[rdi+0x121f0], rdx=rdi+0x121b0, r8d=esi).
+- rdi is the IMAGE's own recorder struct (not our wrapper); [rdi+0x121f0] is an image function
+  pointer passed as the 1st argument. The __debugbreak is INSIDE 0xf77e4f (a large AVX-512 function).
+
+## Cross-check with the runs
+
+- P-0049: 0x47/0x48 answered E_NOTIMPL (EAX=0x80004001) -> image asserts.
+- P-0052: 0x47/0x48 return S_OK (EAX=0), init=0=value=0 -> image STILL asserts.
+- Same assert in both -> the markers do NOT cause it. 0xf77e4f is reached unconditionally and asserts
+  on the image's own recorder state, independent of the marker value/HRESULT/recording.
+
+## Conclusion
+
+- The 0x47/0x48 (Write*BottomOfPipeX) wall is a RED HERRING. Chasing its translation (G3/G-alt/G-fix-1)
+  cannot move the wall. The real wall is the invariant inside the image's tail-called recorder 0xf77e4f.
+- The 0x47/0x48 wrappers (defer + S_OK) are kept but are harmless/irrelevant to the wall.
+- NEXT: diagnose 0xf77e4f — find the __debugbreak condition (what recorder invariant fails). This is a
+  fresh, image-specific wall; the GCL/0x47/0x48 line of work is closed as a red herring.

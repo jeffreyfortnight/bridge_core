@@ -1,6 +1,6 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-05 (P-0052). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-05 (P-0053). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
@@ -23,7 +23,8 @@ Twenty-nine walls are closed, one line each in `docs/HISTORY.md`. **E1k is not c
 | + Phase F (P-0049) | `0x47`/`0x48` `E_NOTIMPL` → image asserts (int3) | `0x47`/`0x48` = `Write32/64BitValueBottomOfPipeX` (console-only), both write value=0 to pool CPU VAs. The image ASSERTS on E_NOTIMPL → E_NOTIMPL is NOT safe. A `WriteBufferImmediate` translation needs a console-GPU-VA→PC-GPU-VA mapping; a blind write risks silent GPU corruption (§1/§6). Honest wall recorded. |
 | + G2 probe (P-0050) | no pool GPU-VA | A placed BUFFER on the pool (file-mapping / cross-adapter, flags 0x421) heap is REFUSED (E_INVALIDARG) even with ALLOW_UNORDERED_ACCESS (docs/evidence/P-0050). So the pool page has no GPU-VA via a placed buffer → G3 blocked. |
 | + G-alt (P-0051) | image asserts (int3) at `IMG+0x2482b37` before submit | Deferring the marker value + flushing after the queue fence does NOT satisfy the image: it asserts BEFORE ExecuteCommandLists. |
-| + G-fix-1 + M2 (P-0052) | image asserts (int3) in tail-called `0xf77e4f` | d3d12_xs.h declares Write*BottomOfPipeX `void` (header refutes "HRESULT"); the wrapper now returns 0 in EAX (defensive). MEASURED: still asserts. Full disasm: after `call [rax+0x240]` the image does NOT test EAX — it loads `[rdi+0x121f0]`, sets rdx=rdi+0x121b0/r8d=esi, and tail-calls `0xf77e4f` (AVX-512). init=0=value=0, so not a value check. The invariant is the image's command-recording state: it needs the marker RECORDED as a real GPU command. Next measurement: placed row-major TEXTURE on the pool heap -> GPU-VA -> WriteBufferImmediate (probe). Decoy NOT done. |
+| + G-fix-1 + M2 (P-0052) | image asserts (int3) in tail-called `0xf77e4f` | d3d12_xs.h declares Write*BottomOfPipeX `void` (header refutes "HRESULT"); the wrapper now returns 0 in EAX (defensive). MEASURED: still asserts. Full disasm: after `call [rax+0x240]` the image does NOT test EAX — it tail-calls `0xf77e4f`. init=0=value=0, so not a value check. |
+| + red herring (P-0053) | real wall is `0xf77e4f` (unconditional tail-call) | M2 shows `0x2482b37..52` is a STRAIGHT-LINE unconditional `jmp 0xf77e4f` (no branch on the marker). P-0049 (E_NOTIMPL) and P-0052 (S_OK) BOTH assert -> the 0x47/0x48 markers do NOT cause the assert. The real wall is the invariant inside the image's recorder `0xf77e4f` (AVX-512), reached unconditionally after the markers. The 0x47/0x48 translation line is closed as a red herring. |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -93,12 +94,11 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. The `0x47`/`0x48` wall (P-0052): the image tail-calls its recorder `0xf77e4f` and asserts
-   inside it; the invariant is the command-recording state (needs a REAL recorded GPU command), not
-   the value or HRESULT. Next MEASUREMENT (probe, template poolwbi.rs): a placed row-major TEXTURE
-   on the pool heap at the dst page -> GetGPUVirtualAddress -> WriteBufferImmediate -> execute ->
-   fence -> CPU view sees the value. If it works, that is a real GPU write without a placed buffer.
-   Decoy NOT done (speculative, risk of silent corruption).
+1. The real wall is `0xf77e4f` (P-0053): the image unconditionally tail-calls its recorder
+   `0xf77e4f` after the markers and asserts inside it; the 0x47/0x48 markers are a red herring.
+   Diagnose `0xf77e4f`: find the __debugbreak condition (what recorder invariant fails) — capture
+   the int3 location via the image crash.log / a focused VEH, and disassemble the conditional jump
+   that leads to it. Do NOT chase the marker translation further.
 2. The 32x 0xE06D7363 D3D12Core throws are non-fatal but unexplained — likely root-signature
    nested-bits (RTC_ROOT_SIG_DUMP) or another caught exception; investigate separately (Phase H).
 3. Then E1k: `PFIRST`; then E2: present hook, `F` line, p50/p95/p99.
