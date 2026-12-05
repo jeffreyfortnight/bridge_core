@@ -1,0 +1,37 @@
+# P-0048 — object-arg unwrap for SetDescriptorHeaps/ExecuteBundle (MEASURED 2026-12-05)
+
+Root cause (HYPOTHESIS -> MEASURED): the per-slot map forwarded SetDescriptorHeaps (console
+0x20 -> PC 28) with our heap WRAPPERS (heapwrap::HeapWrap) in the array. D3D12Core reads the
+heap object's internal layout, not just its vtable, so it saw garbage and threw a C++
+exception (0xE06D7363) that unwound through the naked Rust frame -> fatal AV in d3d12_xs.dll.
+
+## E4 audit — which objects are wrapped (read from create functions, not guessed)
+
+- WRAPPED (need unwrap when passed back to PC): device, queue, fence, allocator, heap
+  (heapwrap), command list (objwrap).
+- RAW (`*out = real` PC pointer, forward safe): resource (create_committed3_x /
+  create_committed_resource_x), PSO (create_compute_pso_x), root signature
+  (create_root_signature_x), command signature (create_command_signature_x).
+- Among GCL methods, only SetDescriptorHeaps (0x20, heap array) and ExecuteBundle (0x1b,
+  list) take a WRAPPED object. Reset/ResetX allocator is already unwrapped in list_reset_x.
+
+## Fix
+
+- heapwrap: added `magic` (HEAP_MAGIC) + `pub unsafe fn unwrap`.
+- objwrap: `list_set_descriptor_heaps` (void) unwraps every heap pointer; `list_execute_bundle`
+  (void) unwraps the bundle list. rebuild() routes 0x20/0x1b to these before the map.
+
+## run2.ps1 outcome (substitute.log excerpt)
+
+    list ResetX allocator=0x1913a9cd980->0x1913a3c78b0 initial=0x0->0x0 flags=0 -> hr=0x0
+    list SetDescriptorHeaps num=2 unwrapped=2 -> PC28
+    high_slot LIST slot=0x47 off=0x238 -> E_NOTIMPL
+    list SetDescriptorHeaps num=2 unwrapped=2 -> PC28
+    high_slot LIST slot=0x48 off=0x240 -> E_NOTIMPL
+
+- Fatal 0xC0000005 AV: GONE (was the crash). 32x 0xE06D7363 throws remain but are NON-FATAL
+  (process continued past them).
+- New wall (moved FORWARD): 0x47/0x48 (Write32/64BitValueBottomOfPipeX) E_NOTIMPL -> image
+  asserts (int3, exit 0x80000003). This is Phase F: E_NOTIMPL is NOT provably safe.
+
+verify.ps1 -> ALL PASS (objwrap::gcl_map_tests::object_arg_slots_... green).

@@ -39,6 +39,19 @@ struct HeapWrap {
     refs: AtomicU32,
     /// Set once the real PC heap has been released, so a second zero cannot release it twice.
     freed: AtomicU32,
+    /// Identifies a HeapWrap so `unwrap` can hand the real PC heap back to the runtime.
+    magic: u64,
+}
+
+const HEAP_MAGIC: u64 = 0x5254_4845_4150_5753; // "RTHEAPWS"
+
+/// If `p` is one of our heap wrappers, return the real PC heap underneath; otherwise return `p`.
+pub unsafe fn unwrap(p: *mut c_void) -> *mut c_void {
+    if p.is_null() {
+        return p;
+    }
+    let w = &*(p as *const HeapWrap);
+    if w.magic == HEAP_MAGIC { w.real } else { p }
 }
 
 fn fmt_guid(g: &Guid) -> String {
@@ -202,6 +215,7 @@ pub unsafe fn wrap(real: *mut c_void) -> *mut c_void {
         real,
         refs: AtomicU32::new(1),
         freed: AtomicU32::new(0),
+        magic: HEAP_MAGIC,
     }));
     log(&format!("HEAP wrap={:p} real={:p} vtbl={:p} pc_slots=11", w, real, vtbl()));
     w as *mut c_void

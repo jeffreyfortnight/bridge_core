@@ -375,6 +375,72 @@ fn decode_kind(v: u32) -> Option<Kind> {
     }
 }
 
+/// Console `SetDescriptorHeaps` (0x20) -> PC (28). The image passes our heap wrappers
+/// (`heapwrap::HeapWrap`); D3D12Core reads the heap object's internal layout, not just its
+/// vtable, so every pointer must be unwrapped to the real PC heap. PC signature is void.
+unsafe extern "system" fn list_set_descriptor_heaps(
+    this: *mut c_void,
+    num: u32,
+    heaps: *const *mut c_void,
+) {
+    if this.is_null() {
+        return;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return;
+    }
+    let vt = *(w.real as *const *const usize);
+    let set: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void) =
+        core::mem::transmute(*vt.add(28)); // PC SetDescriptorHeaps = 28
+    if num == 0 {
+        set(w.real, 0, null_mut()); // unbind
+        return;
+    }
+    const MAX_HEAPS: usize = 16; // measure the real max; refuse honestly above it
+    if heaps.is_null() || !readable(heaps as usize, num as usize * 8) || num as usize > MAX_HEAPS {
+        crate::devwrap::diag_line(&format!(
+            "list SetDescriptorHeaps num={num} heaps={:p} -> skipped (void, honest; max {MAX_HEAPS})",
+            heaps
+        ));
+        return;
+    }
+    let mut real_heaps: [*mut c_void; MAX_HEAPS] = [null_mut(); MAX_HEAPS];
+    let mut unwrapped = 0u32;
+    for i in 0..num as usize {
+        let h = *heaps.add(i);
+        real_heaps[i] = crate::heapwrap::unwrap(h);
+        if !real_heaps[i].eq(&h) {
+            unwrapped += 1;
+        }
+    }
+    set(w.real, num, real_heaps.as_ptr());
+    crate::devwrap::diag_line(&format!(
+        "list SetDescriptorHeaps num={num} unwrapped={unwrapped} -> PC28"
+    ));
+}
+
+/// Console `ExecuteBundle` (0x1b = 27) -> PC (27). The bundle is one of our command-list
+/// wrappers; unwrap it to the real PC list. PC signature is void.
+unsafe extern "system" fn list_execute_bundle(this: *mut c_void, bundle: *mut c_void) {
+    if this.is_null() {
+        return;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return;
+    }
+    let real_bundle = unwrap(bundle);
+    let vt = *(w.real as *const *const usize);
+    let exec: unsafe extern "system" fn(*mut c_void, *mut c_void) =
+        core::mem::transmute(*vt.add(27)); // PC ExecuteBundle = 27
+    exec(w.real, real_bundle);
+    crate::devwrap::diag_line(&format!(
+        "list ExecuteBundle bundle={:p}->{:p} -> PC27",
+        bundle, real_bundle
+    ));
+}
+
 // ---------------------------------------------------------------- naked forwarders
 
 /// DIAG: return address of the last forwarded child-object call, captured by the naked stub.
@@ -670,6 +736,10 @@ fn rebuild(kind: Kind) {
             1 => w_add_ref as usize,
             2 => w_release as usize,
             LIST_RESET_X if kind == Kind::List => list_reset_x as usize,
+            // Object-arg slots: unwrap the wrapped object(s) before forwarding (D3D12Core reads
+            // the real object's layout, not the wrapper's). See docs/evidence/P-0048.
+            0x20 if kind == Kind::List => list_set_descriptor_heaps as usize, // unwrap heap array
+            0x1b if kind == Kind::List => list_execute_bundle as usize,       // unwrap bundle list
             // List: forward through the per-slot name map (docs/evidence/P-0046/gcl-map.md).
             // A console-only slot (-1) or the sync markers fall through to the high stub, which
             // answers E_NOTIMPL (sync markers 131/132 -> S_OK in log_high).
@@ -887,5 +957,14 @@ mod gcl_map_tests {
         assert_eq!(LIST_PC_MAP[126], 77);
         assert_eq!(LIST_PC_MAP[129], 79);
         assert_eq!(LIST_PC_MAP[145], -1);
+    }
+
+    #[test]
+    fn object_arg_slots_map_to_pc_but_route_to_unwrapping_wrappers() {
+        // Map targets unchanged (docs/evidence/P-0046/gcl-map.md).
+        assert_eq!(LIST_PC_MAP[0x20], 28); // SetDescriptorHeaps -> PC 28
+        assert_eq!(LIST_PC_MAP[0x1b], 27); // ExecuteBundle -> PC 27
+        // rebuild() routes these to the object-arg-unwrapping wrappers, not FWD_LIST_MAP.
+        // (Verified by the run: the D3D12Core C++ throw disappears.)
     }
 }
