@@ -65,6 +65,15 @@ pub fn is_fatalish(code: u32) -> bool {
     matches!(code, 0x8000_0003 | 0x8000_0004) || (code >> 28) == 0xC
 }
 
+/// `IMG+0x193df37` passes the allocator class in `CL`/`DL`: `CL = (b >> 3) & 3` and `DL = b & 3`.
+/// `DL > 1` takes table row 0, otherwise row 2; the wrapper adds 1 to the index.
+/// MEASURED 2026-12-05 from the image (`IMG+0x2474690`).
+pub fn alloc_class(byte: u8) -> (u8, u8, u8) {
+    let cl = (byte >> 3) & 3;
+    let dl = byte & 3;
+    (cl, dl, if dl > 1 { 1 } else { 3 })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Full,
@@ -173,7 +182,7 @@ mod win {
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
-    use super::{exception_class, exception_flag_names, is_fatalish, level_for, KeyTable, Level};
+    use super::{alloc_class, exception_class, exception_flag_names, is_fatalish, level_for, KeyTable, Level};
     use crate::typed_common::{
         current_tid, hex, last_call_name, ledger_dump_try, readable_len, rq5_policy, trace, trace_try, PROXY_ALIAS,
     };
@@ -328,6 +337,56 @@ mod win {
         v.join(" <- ")
     }
 
+    /// The image's allocator table, only at the measured wall and only when readable. The table is
+    /// BSS, filled by `IMG+0x1e1d...` during XMem init; this line names the object the wrapper
+    /// picked and its fast-path slot 0. DIAG only, `RTC_DIAG_ALLOC_TABLE=1`.
+    fn alloc_table_line(rsi: usize, rip: usize) -> Option<String> {
+        const WALL: usize = 0x16f_71fb;
+        const TABLE_RVA: usize = 0xaad_45b0;
+        let img = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
+        if img == 0 || rip.wrapping_sub(img) != WALL {
+            return None;
+        }
+        let table = img + TABLE_RVA;
+        if readable_len(table, 9 * 8) < 9 * 8 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for i in 0..9 {
+            let p = unsafe { core::ptr::read_unaligned((table + 8 * i) as *const usize) };
+            if p == 0 {
+                parts.push(format!("[{i}]=0"));
+                continue;
+            }
+            let vt = if readable_len(p, 8) >= 8 {
+                unsafe { core::ptr::read_unaligned(p as *const usize) }
+            } else {
+                0
+            };
+            let slot0 = if vt != 0 && readable_len(vt, 8) >= 8 {
+                unsafe { core::ptr::read_unaligned(vt as *const usize) }
+            } else {
+                0
+            };
+            parts.push(format!(
+                "[{i}]={p:#x} vt={} slot0={}",
+                describe_addr(vt),
+                describe_addr(slot0)
+            ));
+        }
+        let b = if readable_len(rsi + 0x10, 1) >= 1 {
+            unsafe { core::ptr::read_unaligned((rsi + 0x10) as *const u8) }
+        } else {
+            0
+        };
+        let (cl, dl, idx) = alloc_class(b);
+        Some(format!(
+            "VEH alloc_table rsi10={b:#04x} cl={cl} dl={dl} idx={idx} round={} | {}",
+            cl & 1,
+            parts.join(" ")
+        ))
+    }
+
     fn code_bytes_line(address: usize) -> String {
         const BEFORE: usize = 0x60;
         const AFTER: usize = 0x20;
@@ -395,6 +454,11 @@ mod win {
                 stack_at(rsp, 0x70),
                 stack_at(rsp, 0x78),
             ));
+            if std::env::var("RTC_DIAG_ALLOC_TABLE").map(|v| v == "1").unwrap_or(false) {
+                if let Some(line) = alloc_table_line(r(0xA8) as usize, rip) {
+                    trace_try(&line);
+                }
+            }
         }
         if code == 0xC000_0005 {
             let np = unsafe { (*rec).num_params };
@@ -850,5 +914,13 @@ mod tests {
         assert_eq!(throw_level(10), Level::Repeat);
         assert_eq!(throw_level(11), Level::Skip);
         assert_eq!(throw_level(100), Level::Repeat);
+    }
+
+    #[test]
+    fn alloc_class_reads_the_measured_byte() {
+        // MEASURED: the site computes CL=(b>>3)&3, DL=b&3; DL>1 picks table row 0, otherwise row 2.
+        assert_eq!(alloc_class(0x21), (0, 1, 3));
+        assert_eq!(alloc_class(0x27), (0, 3, 1));
+        assert_eq!(alloc_class(0x0c), (1, 0, 3));
     }
 }

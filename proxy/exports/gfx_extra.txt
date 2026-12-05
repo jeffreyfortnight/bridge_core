@@ -6,5 +6,8 @@
 # because a fake S_OK propagates silently while a wrong BOOL shows up on the first traced call.
 # Override without rebuilding: RTC_PROXY_RET_GFX_EXTRA_<SYMBOL>=zero|true|arg0|0x<hex>
 default ret=hr_notimpl
-XGCreateTextureComputer
+# MEASURED 2026-12-05: the image ignores the HRESULT and dereferences the out-pointer, so the
+# untyped stub's untouched out-slot was the wall. Typed wrapper writes a linear-copy computer
+# behind RTC_TEX_COMPUTER=linear; default is still E_NOTIMPL (see typed_gfx_extra.rs).
+XGCreateTextureComputer typed=rtc_typed_xg_create_texture_computer
 XGSuggestSwizzleMode

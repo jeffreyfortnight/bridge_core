@@ -6,6 +6,7 @@ diagnostics that found nothing are not.
 
 | # | Wall (what stopped the image) | Cause and fix |
 |---|---|---|
+| P-0038 | `IMG+0x16f71fb`, `call [r10+0x40]` | Not the allocator: the image calls `xg_xs.dll!XGCreateTextureComputer` at `IMG+0x16f7141`, ignores the HRESULT, and dereferences the out-pointer. Our stub wrote nothing, so a stale return address was used as a vtable. An opt-in linear-copy object (`RTC_TEX_COMPUTER=linear`) passes it; the next wall is the DStorage `CreateQueue1` assert at `IMG+0x28c95ce`. |
 | P-0036 | device removed (`0x887a0001`) right after the pool | the CBV was 128 bytes; the PC runtime requires a multiple of 256. Round the descriptor up and zero the padding. Also: a `BUFFER` desc needs `Layout = ROW_MAJOR`. |
 | P-0035 | `XMemAllocatePhysicalPages(99776)` -> 0, assert `IMG+0x19f5291` | A `SEC_COMMIT` section charges 6.1 GiB at creation; the host does not have it. The pool now reserves page numbers and creates its section on first use. |
 | P-0034 | device slot `0x250` -> `E_NOTIMPL` | `RegisterPagePoolX`/`UnregisterPagePoolX` translated (record + handle); console heap type 4 = `SAMPLER_UNBOUNDED` -> PC `SAMPLER`. Next wall: the device is removed right after the pool. |

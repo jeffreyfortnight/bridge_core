@@ -17,9 +17,11 @@ pub mod generated {
 mod typed_alloc;
 #[cfg(rtc_module = "alloc_shim")]
 mod typed_alloc_xmem;
-#[cfg(any(rtc_module = "alloc_shim", rtc_module = "gfx_x"))]
+#[cfg(any(rtc_module = "alloc_shim", rtc_module = "gfx_x", rtc_module = "gfx_extra"))]
 mod typed_common;
-#[cfg(any(rtc_module = "alloc_shim", rtc_module = "gfx_x"))]
+#[cfg(rtc_module = "gfx_extra")]
+mod typed_gfx_extra;
+#[cfg(any(rtc_module = "alloc_shim", rtc_module = "gfx_x", rtc_module = "gfx_extra"))]
 mod diag_veh;
 #[cfg(rtc_module = "gfx_x")]
 mod code_scan;

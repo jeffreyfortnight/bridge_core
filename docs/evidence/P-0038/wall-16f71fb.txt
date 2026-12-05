@@ -1,0 +1,85 @@
+# P-0038 — the `IMG+0x16f71fb` wall was our missing `XGCreateTextureComputer`
+
+Date: 2026-12-05. Image: `game_scarlett_master.exe`, size `120181760`,
+SHA-256 `E95020B2FA4A721DB3DF59FDECF75621730AC559D8835252F6C3B658D5A08993`
+(matches `rtc/config/layer.toml`; read-only, never written).
+
+## 1. The crash pointer came from a stub's untouched out-parameter
+
+Dump `dd92bec0-cc47-405b-a40b-02644f95876e` (run pid 17344 in the next run; this one pid 25012),
+image base `0x7ff6cca20000`, exception at `IMG+0x16f71fb`.
+
+    VEH regs rip=IMG+0x16f71fb ... rcx=0x7ff6ccd64188 r10=0611f8c50710f8c5
+    VEH av kind=read target=0xffffffffffffffff
+
+`IMG+0x16f71fb` (cdb):
+
+    00007ff6`ce1171d3 488b4c2438      mov rcx,[rsp+38h]      <- the "object"
+    00007ff6`ce1171d8 89c0            mov eax,eax
+    00007ff6`ce1171da 4803442448      add rax,[rsp+48h]
+    00007ff6`ce1171e4 4531c0          xor r8d,r8d
+    00007ff6`ce1171ea 4c8b11          mov r10,[rcx]          <- "vtable" from code bytes
+    00007ff6`ce1171fb 41ff5240        call qword ptr [r10+40h]
+
+`[rsp+0x38]` was never written by the callee: it is the out-parameter of the call at
+`IMG+0x16f7141`, and the stack slot still held a return address from an earlier call
+(`IMG+0x344188` is the return address of `call [rax+0xc8]` at `IMG+0x344182` — HYPOTHESIS for the
+provenance, MEASURED for the value).
+
+## 2. The call at `IMG+0x16f7141` is `xg_xs.dll!XGCreateTextureComputer`
+
+    IMG+0x16f7141  e8fa8d8404   call IMG+0x5f3ff40
+    IMG+0x5f3ff40  ff251a408500 jmp qword ptr [IMG+0x6793f60]
+
+Import-table walk: IAT RVA `0x6793f60` = `xg_xs.dll!XGCreateTextureComputer`.
+
+The image calls it with `(state_out = &[rsp+0x50], computer_out = &[rsp+0x38], desc = rsi)` and
+never tests the HRESULT (`mov al,[rsi+7]` follows). Our `gfx_extra` stub returned `E_NOTIMPL` and
+wrote nothing (`build.rs` stubs have no out-parameter logic), so the image used the stale qword.
+
+## 3. What the object must do (from the dump)
+
+`desc` at `0x296c6973408`: `00 01 80 00 01 00 01 3d ff 00 01 00 ...` = 256 x 128, 1 byte/px,
+count `[desc+0xa] = 1`. Source `0x296c7296e40` starts `89 86 86 87 8e 97 a3 b0 ...` — 8-bpp glyph
+rows of a font atlas.
+
+Used slots, MEASURED:
+
+* `[vtbl+0x08]` — called with the object only (`0x16f7233`);
+* `[vtbl+0x40]` — per surface, `(dst, 0, index, src, row_bytes, total_bytes)`; the measured call is
+  `dst=0x2970bdd0000 src=0x296c7296e40 row=0x100 total=0x8000` (256 bytes x 128 rows).
+
+HYPOTHESIS: the console object swizzles into the console tile layout. A PC committed texture is
+linear, so a row-major copy is the correct translation.
+
+## 4. Fix and result
+
+`proxy/crates/rtc-proxy/src/typed_gfx_extra.rs`, opt-in `RTC_TEX_COMPUTER=linear`:
+a leaked object whose `[vtbl+0x08]` is a no-op and `[vtbl+0x40]` is a guarded linear copy
+(`copied=0x8000` in the log). Default OFF is still `E_NOTIMPL` with the out-pointer untouched.
+
+Run with `RTC_TEX_COMPUTER=linear`: the `0x16f71fb` wall is gone; the image stops later at
+`IMG+0x28c95ce`.
+
+## 5. New wall
+
+    IMG+0x28c95ce:  48 8b 01   mov rax,[rcx]
+                    ff 50 50   call [rax+0x50]
+                    85 c0      test eax,eax
+                    79 01      jns  +1
+                    cc         int3
+
+`rax = 0x80004001` at the breakpoint. The trace immediately before:
+
+    CRED factory 0x28 CreateStatusArray capacity=1 ... -> E_NOTIMPL #1
+    CRED factory 0x50 CreateQueue1 desc=... iid={3C02CB0C-C050-4195-99A1-A1CE94BA33C5} -> E_NOTIMPL (no queue object) #1
+
+The image asserts when its DStorage factory cannot create the queue. Next wall: a real
+queue object behind `IDStorageFactoryX2` (`cred_x`).
+
+## Commands
+
+    python tools/pe_rva.py <image> 0x16f7100 --len 0x120 --calls
+    cdb -z <dump> -c "u 0x7ff6cca20000+0x16f7100 L 60; q"
+    cdb -z <dump> -c ".ecxr; r; db rsi L 30; dq rsp+20 L 8; q"
+    powershell -NoProfile -File tools/verify.ps1   -> ALL PASS

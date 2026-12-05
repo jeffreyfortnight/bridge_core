@@ -56,6 +56,7 @@ pub const CALL_XMEM_TRANSFER_MEMORY: u32 = 7;
 /// Не вызов экспорта, а касание vtable диагностического объекта (см. typed_gfx_device, режим tripwire).
 pub const CALL_TRIPWIRE: u32 = 8;
 pub const CALL_GFX_ROOT_SIG: u32 = 9;
+pub const CALL_XG_TEX_COMPUTER: u32 = 10;
 
 pub static LAST_CALL: AtomicU32 = AtomicU32::new(CALL_NONE);
 
@@ -70,6 +71,7 @@ pub fn call_name(id: u32) -> &'static str {
         CALL_XMEM_TRANSFER_MEMORY => "XMemTransferMemory",
         CALL_TRIPWIRE => "TRIPWIRE(vtable)",
         CALL_GFX_ROOT_SIG => "D3D12SerializeVersionedRootSignature",
+        CALL_XG_TEX_COMPUTER => "XGCreateTextureComputer",
         _ => "none",
     }
 }
