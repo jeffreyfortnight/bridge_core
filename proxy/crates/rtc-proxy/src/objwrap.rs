@@ -7,13 +7,16 @@
 //!   +20 freed : u32
 //!   +24 magic : u64            (used by `unwrap`)
 //!
-//! Forwarding rule: slots `< pc_slots[kind]` tail-jump into the real PC vtable with
-//! `this` replaced by `real`. Slots `>= pc_slots[kind]` are answered locally:
-//! `0x418`/`0x420` on a command list are console-only pipe markers and return S_OK;
-//! everything else returns E_NOTIMPL and is logged. The forward bound is derived
-//! from the local Windows SDK headers (MEASURED there), not guessed. A live
-//! executable-pointer scan is logged for comparison but is NOT used as the bound:
-//! MEASURED in run 29004 that it overcounts into adjacent vtables (160 vs 81).
+//! Forwarding rule: non-list child objects forward slots `< pc_slots[kind]` tail-jump into the
+//! real PC vtable with `this` replaced by `real`. Command lists instead forward through a per-slot
+//! name map (`LIST_PC_MAP`, from GDKX d3d12_xs.h + Windows SDK d3d12.h, docs/evidence/P-0046):
+//! the console GCL base is not a uniform shift of PC, so each console slot maps to its PC slot by
+//! method name. Slots `>= pc_slots[kind]` (and console-only list slots) are answered locally:
+//! `0x418`/`0x420` on a command list are console-only pipe markers and return S_OK; everything
+//! else returns E_NOTIMPL and is logged. The forward bound is derived from the local Windows SDK
+//! headers (MEASURED there), not guessed. A live executable-pointer scan is logged for comparison
+//! but is NOT used as the bound: MEASURED in run 29004 that it overcounts into adjacent vtables
+//! (160 vs 81).
 
 #![allow(non_snake_case, dead_code, unsafe_op_in_unsafe_fn)]
 
@@ -65,9 +68,30 @@ impl Kind {
 // Counted from C:/Program Files (x86)/Windows Kits/10/Include/10.0.22621.0/um/d3d12.h
 // including IUnknown slots 0..2: GCL7=81, CommandQueue=16+3, Fence=8+3, Allocator=6+3.
 // MEASURED from the local SDK header. The live scan overcounts into adjacent tables.
-// Lists use the console bound 62 (see `rebuild`): console slots 8..61 are the PC-aligned range
-// (console index - 1), 62+ are console-only methods.
-const HEADER_PC_SLOTS: [usize; 4] = [62, 19, 11, 9];
+//
+// The console GCL base is NOT a uniform shift of PC (MEASURED from GDKX d3d12_xs.h, see
+// docs/evidence/P-0046/gcl-map.md): slots 0..27 are 1:1, then the console reorders the query
+// methods (BeginQuery/EndQuery/ResolveQueryData/SetPredication at 28..31, SetDescriptorHeaps at 32)
+// and appends console-only `…X` methods. A per-slot map (LIST_PC_MAP) drives List forwarding;
+// HEADER_PC_SLOTS[List] is only the leading 1:1 run length (28), used for logging/tests.
+const HEADER_PC_SLOTS: [usize; 4] = [28, 19, 11, 9];
+
+// Console GCL6 slot -> PC GCL7 slot, or -1 for console-only. Derived from d3d12_xs.h +
+// d3d12.h by method name (docs/evidence/P-0046/gcl-map.md). ResetX (139) is routed to
+// list_reset_x before this map is consulted; sync markers 131/132 are -1 here and become
+// S_OK in log_high.
+static LIST_PC_MAP: [i16; MAX_SLOTS] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 52, 53, 54, 55,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+    44, 45, 46, 47, 48, 49, 50, 51, 56, 57, 58, -1, -1, 59, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 60, 61, 62, 63, 64,
+    65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, -1, -1, 77, 78,
+    -1, 79, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+];
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -271,9 +295,9 @@ extern "system" fn log_call(slot: u32, a0: usize, a1: usize, a2: usize, a3: usiz
     }
 }
 
-/// Console `ResetX` translated to the PC `ID3D12GraphicsCommandList::Reset` (slot 9): the
-/// allocator and the optional initial state are unwrapped, and the console-only reset flags are
-/// refused when non-zero instead of being dropped. Returns the real runtime's HRESULT.
+/// Console `ResetX` translated to the PC `ID3D12GraphicsCommandList::Reset` (slot 10, probe
+/// P-0044): the allocator and the optional initial state are unwrapped, and the console-only
+/// reset flags are refused when non-zero instead of being dropped. Returns the real runtime's HRESULT.
 unsafe extern "system" fn list_reset_x(
     this: *mut c_void,
     allocator: *mut c_void,
@@ -303,7 +327,7 @@ unsafe extern "system" fn list_reset_x(
     let real_initial = unwrap(initial);
     let vt = *(w.real as *const *const usize);
     let reset: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 =
-        core::mem::transmute(*vt.add(9));
+        core::mem::transmute(*vt.add(10)); // PC Reset=10 (probe P-0044); was 9 (=Close) — the P-0042 bug
     let hr = reset(w.real, real_alloc, real_initial);
     crate::devwrap::diag_line(&format!(
         "list ResetX allocator={allocator:p}->{real_alloc:p} initial={initial:p}->{real_initial:p} \
@@ -417,10 +441,57 @@ macro_rules! fwd_common {
 }
 
 fwd_common!(fwd_child);
-// Command lists: the console vtable has one entry more than the PC one before `GetType`
-// (console slot 8 = GetType, 9 = Close, 10 = Reset; MEASURED 2026-12-05 from the image's Close
-// call site). Every console slot from 8 up therefore forwards to PC slot N-1.
-fwd_common!(fwd_child_shift, 1);
+
+// Command lists forward through LIST_PC_MAP (console slot -> PC slot, -1 = console-only),
+// because the console GCL base is not a uniform shift of PC (docs/evidence/P-0046/gcl-map.md).
+// Console-only slots are never routed here (rebuild installs the high/E_NOTIMPL stub for them),
+// so the map entry is always >= 0 at this point.
+#[unsafe(naked)]
+unsafe extern "system" fn fwd_list_map() {
+    core::arch::naked_asm!(
+        "sub rsp, 0xA8",
+        "mov [rsp+0x30], rcx",
+        "mov [rsp+0x38], rdx",
+        "mov [rsp+0x40], r8",
+        "mov [rsp+0x48], r9",
+        "mov [rsp+0x50], r11",
+        "mov [rsp+0x58], r10",
+        "movups [rsp+0x60], xmm0",
+        "movups [rsp+0x70], xmm1",
+        "movups [rsp+0x80], xmm2",
+        "movups [rsp+0x90], xmm3",
+        "mov rax, [rsp+0xA8]",
+        "mov [rip + {ret}], rax",
+        "mov ecx, r11d",
+        "mov rdx, [rsp+0x30]",
+        "mov r8,  [rsp+0x38]",
+        "mov r9,  [rsp+0x40]",
+        "mov rax, [rsp+0x48]",
+        "mov [rsp+0x20], rax",
+        "mov rax, [rsp+0x58]",
+        "mov [rsp+0x28], rax",
+        "call {log}",
+        "mov rcx, [rsp+0x30]",
+        "mov rdx, [rsp+0x38]",
+        "mov r8,  [rsp+0x40]",
+        "mov r9,  [rsp+0x48]",
+        "mov r11, [rsp+0x50]",
+        "mov r10, [rsp+0x58]",
+        "movups xmm0, [rsp+0x60]",
+        "movups xmm1, [rsp+0x70]",
+        "movups xmm2, [rsp+0x80]",
+        "movups xmm3, [rsp+0x90]",
+        "add rsp, 0xA8",
+        "lea rax, [rip + {map}]",
+        "movsx r11, word ptr [rax + r11*2]",
+        "mov rcx, [rcx + 8]",
+        "mov rax, [rcx]",
+        "jmp qword ptr [rax + r11*8]",
+        ret = sym LAST_RET,
+        log = sym log_call,
+        map = sym LIST_PC_MAP,
+    );
+}
 
 #[unsafe(naked)]
 unsafe extern "system" fn high_common() {
@@ -471,11 +542,18 @@ static FWD_LIST: [Stub; MAX_SLOTS] = stub_array!(0; fwd_child;
     120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
     136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
     152 153 154 155 156 157 158 159);
-/// Command-list slots 8..61: the console index minus one is the PC index (see `fwd_child_shift`).
-static FWD_LIST_SHIFT: [Stub; 62] = stub_array!(0; fwd_child_shift;
+/// Per-slot stubs for the list map: each sets r11d = console slot, then `fwd_list_map` reads
+/// LIST_PC_MAP[slot] and tail-jumps to the PC slot. Console-only slots are never routed here.
+static FWD_LIST_MAP: [Stub; MAX_SLOTS] = stub_array!(0; fwd_list_map;
     0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
     22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
-    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61);
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+    64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83
+    84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103
+    104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119
+    120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
+    136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
+    152 153 154 155 156 157 158 159);
 static FWD_QUEUE: [Stub; MAX_SLOTS] = stub_array!(1; fwd_child;
     0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
     22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
@@ -592,11 +670,11 @@ fn rebuild(kind: Kind) {
             1 => w_add_ref as usize,
             2 => w_release as usize,
             LIST_RESET_X if kind == Kind::List => list_reset_x as usize,
-            // Console slot 7 is the extra entry the console vtable has before `GetType`; its
-            // meaning is UNKNOWN, so it stays an honest E_NOTIMPL.
-            7 if kind == Kind::List => hi[i] as usize,
-            i if kind == Kind::List && (8..=61).contains(&i) => FWD_LIST_SHIFT[i] as usize,
-            i if i < pc => fwd[i] as usize,
+            // List: forward through the per-slot name map (docs/evidence/P-0046/gcl-map.md).
+            // A console-only slot (-1) or the sync markers fall through to the high stub, which
+            // answers E_NOTIMPL (sync markers 131/132 -> S_OK in log_high).
+            i if kind == Kind::List && LIST_PC_MAP[i] >= 0 => FWD_LIST_MAP[i] as usize,
+            i if i < pc => fwd[i] as usize, // other kinds: 1:1 console->PC
             _ => hi[i] as usize,
         };
         t.vtbl[i].store(p, Relaxed);
@@ -752,4 +830,62 @@ unsafe extern "system" fn w_release(this: *mut c_void) -> u32 {
         rel(w.real);
     }
     now
+}
+
+#[cfg(test)]
+mod gcl_map_tests {
+    use super::*;
+
+    #[test]
+    fn pc_list_slots_match_probe_p0044() {
+        // ResetX now targets PC Reset (slot 10), not Close (slot 9): probe P-0044.
+        assert_eq!(LIST_RESET_X, 139);
+        assert_eq!(LIST_PC_MAP[9], 9); // Close -> PC Close
+        assert_eq!(LIST_PC_MAP[10], 10); // Reset -> PC Reset
+    }
+
+    #[test]
+    fn base_prefix_is_identity() {
+        // Console 0..27 are 1:1 with PC (QueryInterface..ExecuteBundle).
+        for i in 0..=27 {
+            assert_eq!(LIST_PC_MAP[i] as usize, i, "slot {i} must be 1:1");
+        }
+    }
+
+    #[test]
+    fn query_methods_are_reordered_not_shifted() {
+        // Console 28..31 = BeginQuery/EndQuery/ResolveQueryData/SetPredication -> PC 52..55.
+        assert_eq!(LIST_PC_MAP[28], 52);
+        assert_eq!(LIST_PC_MAP[29], 53);
+        assert_eq!(LIST_PC_MAP[30], 54);
+        assert_eq!(LIST_PC_MAP[31], 55);
+        // Console 32 = SetDescriptorHeaps -> PC 28 (shift -4 for 32..55).
+        assert_eq!(LIST_PC_MAP[32], 28);
+        assert_eq!(LIST_PC_MAP[55], 55 - 4); // DiscardResource -> PC 51
+        // Console 56..58 (SetMarker/BeginEvent/EndEvent) are identity.
+        assert_eq!(LIST_PC_MAP[58], 58);
+        // Console 61 ExecuteIndirect -> PC 59.
+        assert_eq!(LIST_PC_MAP[61], 59);
+    }
+
+    #[test]
+    fn p0042_wall_slots_are_console_only() {
+        // 0x47/0x48 (71/72) are Write32/64BitValueBottomOfPipeX — console-only, NOT PC methods.
+        // The review's RSSetShadingRateImage/DispatchMesh guess was wrong (d3d12_xs.h).
+        assert_eq!(LIST_PC_MAP[0x47], -1, "0x47 must be console-only");
+        assert_eq!(LIST_PC_MAP[0x48], -1, "0x48 must be console-only");
+    }
+
+    #[test]
+    fn console_only_and_sync_slots() {
+        assert_eq!(LIST_PC_MAP[LIST_SYNC_TOP], -1); // 131 SyncTopOfPipeX
+        assert_eq!(LIST_PC_MAP[LIST_SYNC_BOTTOM], -1); // 132 SyncBottomOfPipeX
+        assert_eq!(LIST_PC_MAP[LIST_RESET_X], -1); // 139 ResetX (routed separately)
+        // GCL1..6 tail: 107..123 -> PC 60..76, 126,127 -> 77,78, 129 -> 79.
+        assert_eq!(LIST_PC_MAP[107], 60);
+        assert_eq!(LIST_PC_MAP[123], 76);
+        assert_eq!(LIST_PC_MAP[126], 77);
+        assert_eq!(LIST_PC_MAP[129], 79);
+        assert_eq!(LIST_PC_MAP[145], -1);
+    }
 }

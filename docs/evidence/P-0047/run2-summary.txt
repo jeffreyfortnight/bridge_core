@@ -1,0 +1,26 @@
+# P-0047 — GCL per-slot map: run2.ps1 outcome (MEASURED 2026-12-05)
+
+verify.ps1 -> ALL PASS (objwrap::gcl_map_tests green).
+
+## Mapping fix confirmed working (substitute.log excerpt)
+
+    list ResetX allocator=0x2643a238be0->0x26439f42a30 initial=0x0->0x0 flags=0 -> hr=0x0
+    list slot=0x20 off=0x100 rcx=0x263b31d80c0 rdx=0x2 r8=0xe6647ffaf0 r9=0x7ffada3955e8 ret=0x7ff73029cac9
+
+- ResetX now returns hr=0x0 via PC Reset (slot 10), not Close (slot 9).
+- List slots forward through LIST_PC_MAP (e.g. 0x20 SetDescriptorHeaps -> PC 28).
+- Many `list slot=0x9` (Close) calls forwarded to PC Close=9 before ResetX.
+
+## New wall (moved FORWARD, not backward)
+
+- Before P-0047: image stopped at list slots 0x47/0x48 E_NOTIMPL right after ResetX.
+- After P-0047: run reaches root signatures #23-32, MSAA committed 0x85 #2/#3, font-atlas
+  XGCreateTextureComputer, then crashes.
+- Fatal: 0xC0000005 / C++ throw 0xE06D7363 inside D3D12Core.dll, reached via d3d12_xs.dll
+  (gfx_x proxy) from IMG+0x247fe6d. This is the AGENTS §6 D3D12Core-throw hazard: a separate,
+  later wall for Phase C.
+
+## VEH summary (gfx_x)
+
+    0xE06D7363 (D3D12Core C++ throw) x40, then fatal 0xC0000005 at d3d12_xs.dll+0x23742f
+    stack: ... D3D12Core.dll+0xd896c <- d3d12_xs.dll+0x25ce9 <- IMG+0x247fe6d ...
