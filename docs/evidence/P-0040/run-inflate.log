@@ -1,0 +1,24 @@
+CRED factory 0x50 CreateQueue desc=source=0 capacity=4159 priority=2 name=fiDeviceDirectStorage options=0x1 iid={3C02CB0C-C050-4195-99A1-A1CE94BA33C5} [IDStorageQueueX1] obj=0x1f667564390 -> S_OK #13
+CRED factory 0x28 CreateStatusArray capacity=1 name="fiDeviceDirectStorage" iid={CD66D752-2786-44F7-9070-E2A6FDAD3F1B} [IDStorageStatusArrayX] obj=0x1f63ecdd1d0 -> S_OK #14
+CRED factory 0x50 CreateQueue desc=source=0 capacity=4159 priority=2 name=fiDeviceDirectStorage options=0x1 iid={3C02CB0C-C050-4195-99A1-A1CE94BA33C5} [IDStorageQueueX1] obj=0x1f667564470 -> S_OK #14
+CRED factory 0x28 CreateStatusArray capacity=1 name="fiDeviceDirectStorage" iid={CD66D752-2786-44F7-9070-E2A6FDAD3F1B} [IDStorageStatusArrayX] obj=0x1f63ecdcf30 -> S_OK #15
+CRED factory 0x50 CreateQueue desc=source=0 capacity=4159 priority=2 name=fiDeviceDirectStorage options=0x1 iid={3C02CB0C-C050-4195-99A1-A1CE94BA33C5} [IDStorageQueueX1] obj=0x1f667564010 -> S_OK #15
+CRED factory 0x28 CreateStatusArray capacity=1 name="fiDeviceDirectStorage" iid={CD66D752-2786-44F7-9070-E2A6FDAD3F1B} [IDStorageStatusArrayX] obj=0x1f63ecdd200 -> S_OK #16
+CRED factory 0x50 CreateQueue desc=source=0 capacity=4159 priority=2 name=fiDeviceDirectStorage options=0x1 iid={3C02CB0C-C050-4195-99A1-A1CE94BA33C5} [IDStorageQueueX1] obj=0x1f667564080 -> S_OK #16
+CRED factory 0x28 CreateStatusArray capacity=1 name="fiDeviceDirectStorage" iid={CD66D752-2786-44F7-9070-E2A6FDAD3F1B} [IDStorageStatusArrayX] obj=0x1f63ecdd0b0 -> S_OK #17
+CRED factory 0x50 CreateQueue desc=source=0 capacity=4159 priority=2 name=fiDeviceDirectStorage options=0x1 iid={3C02CB0C-C050-4195-99A1-A1CE94BA33C5} [IDStorageQueueX1] obj=0x1f667466e80 -> S_OK #17
+PHYS convert base=0x1e883870000 size=0x600000000 -> placeholder
+CALL typed XMemMapPhysicalPagesScatter a0=0x5351ef23a0 a1=0x1a40 a2=0x5351ee51a0 | va_array[0x1ec83870000,0x1ec83880000,0x1ec83890000,0x1ec838a0000,0x1ec838b0000,0x1ec838c0000,0x1ec838d0000,0x1ec838e0000 ... +6712 more] first_va in_region(base=0x1e883870000 off=0x400000000 size=0x600000000 xmem[CPU|MAPPABLE] orig_type=0x20402000) | pages[0x37f30,0x37f40,0x37f50,0x37f60,0x37f70,0x37f80,0x37f90,0x37fa0 ... +6712 more] | ret=1 gle=0 grade=MEASURED-MAPPING mapped=6720 | caller=PROXY+0xa505 <- PROXY+0x10223 <- IMG+0xf2cc43 <- IMG+0xe8905 <- IMG+0x194162 <- IMG+0x50498d1
+CRED queue EnqueueRequest #1 options=0x1 dst=0x1f48826d800 dst_size=0x10000 file=0x1f5a05ff670 off=0x1057d7c0 src_size=0x4594 tag=0x0
+CRED queue EnqueueRequest #2 options=0x1 dst=0x1f48827d800 dst_size=0x10000 file=0x1f5a05ff670 off=0x10581d60 src_size=0x4770 tag=0x0
+CRED queue Submit entries=43 failures=0
+CRED queue Submit entries=7 failures=0
+CRED queue Submit entries=2 failures=0
+CRED queue Submit entries=475 failures=0
+CRED queue Submit entries=3677 failures=0
+DEV slot=0x6c off=0x360 (#10172) rcx=0x5351efece0 rdx=0x1f62c5867b0 r8=0x1 r9=0x1 stk0=0x5351efede0 stk1=0x5351efecf0 stk2=0x7ff6976827c0 stk3=0x8 ret=0x7ff690f7fe0d ring=FirstSeen -> E_NOTIMPL (honest failure)
+VEH code=0x80000003 flags=0x0 at=IMG+0xabfe1b last_typed_call=XMemMapPhysicalPagesScatter veh_owner=alloc_shim tid=27872 class=BREAKPOINT(int3; ExceptionAddress = адрес int3, PRECEDENT) flag_names=[-] key=0x8644d4b2 n=1
+VEH regs rip=IMG+0xabfe1b rsp=0x5351efeca0 rax=0x80004001 rcx=0x1e881ac0000 rdx=0x0 r8=0x1e881971700 r9=0x18e rbx=0x1c rbp=0xffffffd6 rsi=0x5351efedc0 rdi=0x5351efece0 eflags=0x206 [rsp]=0x1(no-module) [rsp+8]=0x3(no-module) [rsp+0x70]=0x28 [rsp+0x78]=0x0
+VEH ledger[last 12]: dll=alloc_shim #14 XMemVirtualAlloc tid=27872 t=221906396258 ret=? | #15 XMemVirtualAlloc tid=27872 t=221906396315 ret=? | #16 XMemAllocatePhysicalPages tid=27872 t=221906396380 ret=0x1 | #17 XMemMapPhysicalPages tid=27872 t=221906397841 ret=0x1 | #18 XMemMapPhysicalPages tid=27872 t=221906399239 ret=0x1 | #19 XMemMapPhysicalPages tid=27872 t=221906401349 ret=0x1 | #20 XMemMapPhysicalPages tid=27872 t=221906401748 ret=0x1 | #21 XMemMapPhysicalPages tid=27872 t=221906401883 ret=0x1 | #22 XMemAllocatePhysicalPages tid=27872 t=221912498642 ret=0x1 | #23 XMemVirtualAlloc tid=27872 t=221912535388 ret=? | #24 XMemMapPhysicalPages tid=27872 t=221912535564 ret=0x1 | #25 XMemMapPhysicalPagesScatter tid=27872 t=221912811350 ret=0x1
+VEH code=0x80000003 flags=0x0 at=IMG+0xabfe1b last_typed_call=D3D12SerializeVersionedRootSignature veh_owner=gfx_x tid=27872 class=BREAKPOINT(int3; ExceptionAddress = адрес int3, PRECEDENT) flag_names=[-] key=0x7d522d8a n=1
+VEH regs rip=IMG+0xabfe1b rsp=0x5351efeca0 rax=0x80004001 rcx=0x1e881ac0000 rdx=0x0 r8=0x1e881971700 r9=0x18e rbx=0x1c rbp=0xffffffd6 rsi=0x5351efedc0 rdi=0x5351efece0 eflags=0x206 [rsp]=0x1(no-module) [rsp+8]=0x3(no-module) [rsp+0x70]=0x28 [rsp+0x78]=0x0

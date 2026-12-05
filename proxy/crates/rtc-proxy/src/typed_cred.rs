@@ -55,6 +55,8 @@ const E_DSTORAGE_END_OF_FILE: i32 = 0x8924_0007_u32 as i32;
 const E_DSTORAGE_ACCESS_VIOLATION: i32 = 0x8924_0009_u32 as i32;
 const E_DSTORAGE_FILE_NOT_OPEN: i32 = 0x8924_000B_u32 as i32;
 const E_DSTORAGE_QUEUE_CLOSED: i32 = 0x8924_0010_u32 as i32;
+const E_DSTORAGE_INVALID_DESTINATION_SIZE: i32 = 0x8924_000F_u32 as i32;
+const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 
 // ---------------------------------------------------------------- GUID (PRECEDENT: guiddef.h layout)
 #[repr(C)]
@@ -742,7 +744,12 @@ unsafe extern "system" fn s_release(this: *mut c_void) -> u32 {
         return 0;
     }
     let inst = this as *mut StatusArray;
-    let left = unsafe { (*inst).refs.fetch_sub(1, SeqCst) } - 1;
+    let prev = unsafe { (*inst).refs.fetch_sub(1, SeqCst) };
+    if prev == 0 {
+        unsafe { (*inst).refs.store(0, SeqCst) };
+        return 0;
+    }
+    let left = prev - 1;
     if left == 0 {
         unsafe { drop(Box::from_raw(inst)) };
     }
@@ -933,13 +940,24 @@ unsafe extern "system" fn q_release(this: *mut c_void) -> u32 {
         return 0;
     }
     let inst = this as *mut Queue;
-    let left = unsafe { (*inst).refs.fetch_sub(1, SeqCst) } - 1;
+    let prev = unsafe { (*inst).refs.fetch_sub(1, SeqCst) };
+    if prev == 0 {
+        // A Release past zero is a title bug; keep the counter at 0 and do not free twice.
+        unsafe { (*inst).refs.store(0, SeqCst) };
+        return 0;
+    }
+    let left = prev - 1;
     if left == 0 {
         unsafe {
             let ev = (*inst).error_event;
             if !ev.is_null() {
                 CloseHandle(ev);
             }
+            let mut st = (*inst).state.lock().unwrap_or_else(|e| e.into_inner());
+            for e in st.entries.drain(..) {
+                release_entry(&e);
+            }
+            drop(st);
             drop(Box::from_raw(inst));
         }
     }
@@ -960,6 +978,17 @@ unsafe extern "system" fn q_enqueue_request(this: *mut c_void, request: *const c
     };
     if n <= 64 || n % 256 == 0 {
         trace(&format!("CRED queue EnqueueRequest #{n} {}", req.text()));
+    }
+    // DirectStorage keeps the objects a request refers to alive until it completes. Take the
+    // reference here and release it in q_submit/q_cancel/q_close, otherwise a title Release
+    // between Enqueue and Submit frees the object under us (C3).
+    if file_is_ours(req.file) {
+        obj_addref(req.file as *mut c_void);
+    } else {
+        trace(&format!(
+            "CRED queue EnqueueRequest #{n} file={:#x} is not our IDStorageFileX -> no AddRef (execute will refuse)",
+            req.file
+        ));
     }
     let mut st = q.state.lock().unwrap_or_else(|e| e.into_inner());
     st.entries.push(Entry::Request(req));
@@ -989,6 +1018,12 @@ unsafe extern "system" fn q_enqueue_status(this: *mut c_void, array: *mut c_void
         trace("CRED queue EnqueueStatus -> not our IDStorageStatusArrayX, entry dropped");
         return;
     }
+    let cap = unsafe { (*sa).capacity };
+    if index >= cap {
+        trace(&format!("CRED queue EnqueueStatus index={index} >= capacity={cap} -> dropped (C1)"));
+        return;
+    }
+    obj_addref(array);
     q.state
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1002,6 +1037,9 @@ unsafe extern "system" fn q_enqueue_signal(this: *mut c_void, fence: *mut c_void
     }
     let q = &*(this as *const Queue);
     q_note(Q_SLOT_SIGNAL, &format!("EnqueueSignal fence={fence:p} value={value:#x}"));
+    if !obj_addref(fence) {
+        trace(&format!("CRED queue EnqueueSignal fence={fence:p} -> unreadable vtable, no AddRef (signal will refuse)"));
+    }
     q.state
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1037,15 +1075,20 @@ unsafe extern "system" fn q_submit(this: *mut c_void) {
                     }
                     failures += 1;
                 }
+                if file_is_ours(r.file) {
+                    obj_release(r.file as *mut c_void);
+                }
             }
             Entry::Status { array, index } => {
                 if !array.is_null() {
                     unsafe { (*array).set(index, first_error) };
                 }
+                obj_release(array as *mut c_void);
                 first_error = S_OK;
             }
             Entry::Signal { fence, value } => {
                 unsafe { signal_fence(fence, value) };
+                obj_release(fence);
                 first_error = S_OK;
             }
             Entry::SetEvent { handle } => {
@@ -1072,13 +1115,20 @@ unsafe extern "system" fn q_cancel(this: *mut c_void, mask: u64, value: u64) {
     }
     let q = &*(this as *const Queue);
     let mut st = q.state.lock().unwrap_or_else(|e| e.into_inner());
-    let before = st.entries.len();
-    st.entries.retain(|e| match e {
-        Entry::Request(r) => (r.tag & mask) != value,
-        _ => true,
-    });
-    let after = st.entries.len();
-    q_note(Q_SLOT_CANCEL, &format!("CancelRequestsWithTag mask={mask:#x} value={value:#x} cancelled={}", before - after));
+    let mut cancelled = 0usize;
+    let mut kept: Vec<Entry> = Vec::with_capacity(st.entries.len());
+    for e in st.entries.drain(..) {
+        match &e {
+            Entry::Request(r) if (r.tag & mask) == value => {
+                release_entry(&e);
+                cancelled += 1;
+            }
+            _ => kept.push(e),
+        }
+    }
+    st.entries = kept;
+    drop(st);
+    q_note(Q_SLOT_CANCEL, &format!("CancelRequestsWithTag mask={mask:#x} value={value:#x} cancelled={cancelled}"));
 }
 
 unsafe extern "system" fn q_close(this: *mut c_void) {
@@ -1089,7 +1139,10 @@ unsafe extern "system" fn q_close(this: *mut c_void) {
     q.closed.store(1, SeqCst);
     let mut st = q.state.lock().unwrap_or_else(|e| e.into_inner());
     let dropped = st.entries.len();
-    st.entries.clear();
+    for e in st.entries.drain(..) {
+        release_entry(&e);
+    }
+    drop(st);
     q_note(Q_SLOT_CLOSE, &format!("Close dropped={dropped} pending entries"));
 }
 
@@ -1187,8 +1240,8 @@ static QUEUE_VTBL: QueueVtbl = QueueVtbl {
 };
 
 /// Execute one request in enqueue order. Returns the HRESULT the status entry must carry.
-/// Only plain file/memory copies are performed; anything that needs console hardware
-/// (decompression, swizzle, physical-page arrays) is refused, not approximated.
+/// Plain file/memory copies and zlib decompression (P-0040) are performed; BCPack, swizzle and
+/// physical-page arrays are refused, never approximated.
 fn execute_request(r: &ConsoleRequest, queue_source: u64) -> i32 {
     let dest_phys = (r.options >> 21) & 1 != 0;
     let src_phys = (r.options >> 23) & 1 != 0;
@@ -1201,9 +1254,9 @@ fn execute_request(r: &ConsoleRequest, queue_source: u64) -> i32 {
         ));
         return E_NOTIMPL;
     }
-    if decomp || bcpack || swizzle != 0 {
+    if bcpack || swizzle != 0 {
         trace(&format!(
-            "CRED queue request zlib={decomp} bcpack={bcpack} swizzle=0x{swizzle:x} -> E_NOTIMPL (no console decompressor here)"
+            "CRED queue request bcpack={bcpack} swizzle=0x{swizzle:x} -> E_NOTIMPL (no console BCPack/swizzle here)"
         ));
         return E_NOTIMPL;
     }
@@ -1214,16 +1267,23 @@ fn execute_request(r: &ConsoleRequest, queue_source: u64) -> i32 {
         ));
         return E_INVALIDARG;
     }
-    let n = (r.dest_size as usize).min(r.source_size as usize);
-    if n == 0 {
+    if r.dest_size == 0 {
         return S_OK;
     }
-    if writable_len(r.dest.ptr, n) < n {
+    let dlen = r.dest_size as usize;
+    if writable_len(r.dest.ptr, dlen) < dlen {
         trace(&format!(
-            "CRED queue request dst={:#x} n={n:#x} -> E_DSTORAGE_ACCESS_VIOLATION (destination not writable)",
+            "CRED queue request dst={:#x} n={dlen:#x} -> E_DSTORAGE_ACCESS_VIOLATION (destination not writable)",
             r.dest.ptr
         ));
         return E_DSTORAGE_ACCESS_VIOLATION;
+    }
+    if decomp {
+        return inflate_request(r);
+    }
+    let n = dlen.min(r.source_size as usize);
+    if n == 0 {
+        return S_OK;
     }
     if r.source_type() == 1 {
         let src = r.file; // the same union slot holds Source for a memory-sourced request
@@ -1237,58 +1297,185 @@ fn execute_request(r: &ConsoleRequest, queue_source: u64) -> i32 {
     read_file(r, n)
 }
 
-fn read_file(r: &ConsoleRequest, n: usize) -> i32 {
+/// The file object's Win32 handle, or the honest error. Shared by plain reads and inflate.
+fn file_handle(p: usize) -> Result<*mut c_void, i32> {
     let size = core::mem::size_of::<FileInstance>();
-    if r.file == 0 || readable_len(r.file, size) < size {
-        trace(&format!("CRED queue read file={:#x} -> E_INVALIDARG (object unreadable)", r.file));
-        return E_INVALIDARG;
+    if p == 0 || readable_len(p, size) < size {
+        trace(&format!("CRED queue read file={p:#x} -> E_INVALIDARG (object unreadable)"));
+        return Err(E_INVALIDARG);
     }
-    let inst = r.file as *const FileInstance;
-    let vt = unsafe { core::ptr::read_unaligned(core::ptr::addr_of!((*inst).vtbl)) };
-    if vt as usize != core::ptr::addr_of!(FILE_VTBL) as usize {
-        trace(&format!("CRED queue read file={:#x} -> E_INVALIDARG (not our IDStorageFileX)", r.file));
-        return E_INVALIDARG;
+    if !file_is_ours(p) {
+        trace(&format!("CRED queue read file={p:#x} -> E_INVALIDARG (not our IDStorageFileX)"));
+        return Err(E_INVALIDARG);
     }
+    let inst = p as *const FileInstance;
     if unsafe { (*inst).closed.load(SeqCst) } != 0 {
         trace("CRED queue read -> E_DSTORAGE_FILE_NOT_OPEN (Close was called)");
-        return E_DSTORAGE_FILE_NOT_OPEN;
+        return Err(E_DSTORAGE_FILE_NOT_OPEN);
     }
     let handle = unsafe { (*inst).handle };
     if handle.is_null() || handle as usize == usize::MAX {
-        return E_DSTORAGE_FILE_NOT_OPEN;
+        return Err(E_DSTORAGE_FILE_NOT_OPEN);
     }
+    Ok(handle)
+}
+
+fn read_into(handle: *mut c_void, offset: u64, buf: *mut u8, n: usize) -> i32 {
     unsafe {
-        if SetFilePointerEx(handle, r.file_offset as i64, core::ptr::null_mut(), FILE_BEGIN) == 0 {
+        if SetFilePointerEx(handle, offset as i64, core::ptr::null_mut(), FILE_BEGIN) == 0 {
             let gle = GetLastError();
             let hr = (0x8007_0000u32 | (gle & 0xFFFF)) as i32;
-            trace(&format!("CRED queue read offset={:#x} -> SetFilePointerEx gle={gle} hr={hr:#010x}", r.file_offset));
+            trace(&format!("CRED queue read offset={offset:#x} -> SetFilePointerEx gle={gle} hr={hr:#010x}"));
             return hr;
         }
         let mut done = 0usize;
         while done < n {
             let want = (n - done).min(u32::MAX as usize) as u32;
             let mut got = 0u32;
-            let ok = ReadFile(handle, (r.dest.ptr + done) as *mut c_void, want, &mut got, core::ptr::null_mut());
+            let ok = ReadFile(handle, buf.add(done) as *mut c_void, want, &mut got, core::ptr::null_mut());
             if ok == 0 {
                 let gle = GetLastError();
                 let hr = (0x8007_0000u32 | (gle & 0xFFFF)) as i32;
-                trace(&format!("CRED queue read offset={:#x} done={done:#x} -> ReadFile gle={gle} hr={hr:#010x}", r.file_offset));
+                trace(&format!("CRED queue read offset={offset:#x} done={done:#x} -> ReadFile gle={gle} hr={hr:#010x}"));
                 return hr;
             }
             if got == 0 {
-                trace(&format!("CRED queue read offset={:#x} done={done:#x} of {n:#x} -> E_DSTORAGE_END_OF_FILE", r.file_offset));
+                trace(&format!("CRED queue read offset={offset:#x} done={done:#x} of {n:#x} -> E_DSTORAGE_END_OF_FILE"));
                 return E_DSTORAGE_END_OF_FILE;
             }
             done += got as usize;
         }
     }
-    trace(&format!("CRED queue read file={:#x} offset={:#x} n={n:#x} -> S_OK", r.file, r.file_offset));
     S_OK
 }
 
-/// `ID3D12Fence::Signal` is vtable slot 8 (d3d12.h: ID3D12Pageable -> GetCompletedValue,
-/// SetEventOnCompletion, Signal). The fence is the proxy's wrapper, whose slot 8 forwards to the
-/// real PC fence. A fence we cannot read is logged and skipped, never guessed.
+fn read_file(r: &ConsoleRequest, n: usize) -> i32 {
+    let handle = match file_handle(r.file) {
+        Ok(h) => h,
+        Err(hr) => return hr,
+    };
+    let hr = read_into(handle, r.file_offset, r.dest.ptr as *mut u8, n);
+    if hr == S_OK {
+        trace(&format!("CRED queue read file={:#x} offset={:#x} n={n:#x} -> S_OK", r.file, r.file_offset));
+    }
+    hr
+}
+
+/// zlib (RFC 1950) request: read the compressed bytes, inflate into the destination, verify that
+/// the output is exactly `DestinationSize`. No BCPack/swizzle (refused above).
+fn inflate_request(r: &ConsoleRequest) -> i32 {
+    let dlen = r.dest_size as usize;
+    let slen = r.source_size as usize;
+    if slen == 0 || slen > (64 << 20) {
+        trace(&format!("CRED queue inflate src_size={slen:#x} -> E_INVALIDARG"));
+        return E_INVALIDARG;
+    }
+    let dst = unsafe { core::slice::from_raw_parts_mut(r.dest.ptr as *mut u8, dlen) };
+    if r.source_type() == 1 {
+        if readable_len(r.file, slen) < slen {
+            trace(&format!("CRED queue inflate src={:#x} n={slen:#x} -> E_DSTORAGE_ACCESS_VIOLATION", r.file));
+            return E_DSTORAGE_ACCESS_VIOLATION;
+        }
+        let src = unsafe { core::slice::from_raw_parts(r.file as *const u8, slen) };
+        return finish_inflate(src, dst);
+    }
+    let handle = match file_handle(r.file) {
+        Ok(h) => h,
+        Err(hr) => return hr,
+    };
+    let mut buf = vec![0u8; slen];
+    let hr = read_into(handle, r.file_offset, buf.as_mut_ptr(), slen);
+    if hr != S_OK {
+        return hr;
+    }
+    finish_inflate(&buf, dst)
+}
+
+fn finish_inflate(src: &[u8], dst: &mut [u8]) -> i32 {
+    match crate::inflate::zlib_decompress(src, dst) {
+        Ok(n) if n == dst.len() => S_OK,
+        Ok(n) => {
+            trace(&format!(
+                "CRED queue inflate produced {n:#x} of {:#x} -> E_DSTORAGE_INVALID_DESTINATION_SIZE",
+                dst.len()
+            ));
+            E_DSTORAGE_INVALID_DESTINATION_SIZE
+        }
+        Err(e) => {
+            trace(&format!("CRED queue inflate failed: {e:?}"));
+            E_FAIL
+        }
+    }
+}
+
+// ---------------------------------------------------------------- COM references held by the queue
+/// A vtable slot of a foreign COM object, only if the object and the table are readable.
+/// Never guesses: an unreadable pointer yields `None` and the caller says so in the trace.
+fn vtbl_slot(p: *mut c_void, index: usize) -> Option<usize> {
+    if p.is_null() || readable_len(p as usize, 8) < 8 {
+        return None;
+    }
+    let vt = unsafe { core::ptr::read_unaligned(p as *const *const usize) };
+    let need = (index + 1) * 8;
+    if vt.is_null() || readable_len(vt as usize, need) < need {
+        return None;
+    }
+    let slot = unsafe { core::ptr::read_unaligned(vt.add(index)) };
+    if slot == 0 {
+        None
+    } else {
+        Some(slot)
+    }
+}
+
+fn obj_addref(p: *mut c_void) -> bool {
+    match vtbl_slot(p, 1) {
+        Some(slot) => {
+            let f: unsafe extern "system" fn(*mut c_void) -> u32 = unsafe { core::mem::transmute(slot) };
+            unsafe { f(p) };
+            true
+        }
+        None => false,
+    }
+}
+
+fn obj_release(p: *mut c_void) {
+    if let Some(slot) = vtbl_slot(p, 2) {
+        let f: unsafe extern "system" fn(*mut c_void) -> u32 = unsafe { core::mem::transmute(slot) };
+        unsafe { f(p) };
+    }
+}
+
+fn file_is_ours(p: usize) -> bool {
+    let size = core::mem::size_of::<FileInstance>();
+    if p == 0 || readable_len(p, size) < size {
+        return false;
+    }
+    let inst = p as *const FileInstance;
+    let vt = unsafe { core::ptr::read_unaligned(core::ptr::addr_of!((*inst).vtbl)) };
+    vt as usize == core::ptr::addr_of!(FILE_VTBL) as usize
+}
+
+/// Release the reference an `Entry` took when it was enqueued.
+fn release_entry(e: &Entry) {
+    match e {
+        Entry::Request(r) => {
+            if file_is_ours(r.file) {
+                obj_release(r.file as *mut c_void);
+            }
+        }
+        Entry::Status { array, .. } => obj_release((*array) as *mut c_void),
+        Entry::Signal { fence, .. } => obj_release(*fence),
+        Entry::SetEvent { .. } => {}
+    }
+}
+
+/// `ID3D12Fence::Signal` is vtable slot 10, not 8. MEASURED against d3d12.h (Win SDK 10.0.22621):
+/// IUnknown 0..2, ID3D12Object `GetPrivateData`/`SetPrivateData`/`SetPrivateDataInterface`/`SetName`
+/// 3..6, ID3D12DeviceChild `GetDevice` 7, ID3D12Fence `GetCompletedValue` 8,
+/// `SetEventOnCompletion` 9, `Signal` 10. Slot 8 returns u64 and would silently not signal.
+const FENCE_SIGNAL_SLOT: usize = 10;
+
 unsafe fn signal_fence(fence: *mut c_void, value: u64) {
     if fence.is_null() {
         return;
@@ -1298,11 +1485,12 @@ unsafe fn signal_fence(fence: *mut c_void, value: u64) {
         return;
     }
     let vt = core::ptr::read_unaligned(fence as *const *const usize);
-    if vt.is_null() || readable_len(vt as usize, 9 * 8) < 9 * 8 {
+    let need = (FENCE_SIGNAL_SLOT + 1) * 8;
+    if vt.is_null() || readable_len(vt as usize, need) < need {
         trace(&format!("CRED queue signal fence={fence:p} vtbl={vt:p} -> unreadable, skipped"));
         return;
     }
-    let slot = core::ptr::read_unaligned(vt.add(8));
+    let slot = core::ptr::read_unaligned(vt.add(FENCE_SIGNAL_SLOT));
     if slot == 0 {
         return;
     }
@@ -1407,7 +1595,12 @@ unsafe extern "system" fn f_release(this: *mut c_void) -> u32 {
         return 0;
     }
     let inst = this as *mut FileInstance;
-    let left = unsafe { (*inst).refs.fetch_sub(1, SeqCst) } - 1;
+    let prev = unsafe { (*inst).refs.fetch_sub(1, SeqCst) };
+    if prev == 0 {
+        unsafe { (*inst).refs.store(0, SeqCst) };
+        return 0;
+    }
+    let left = prev - 1;
     if left == 0 {
         unsafe {
             let h = (*inst).handle;
@@ -1575,6 +1768,43 @@ mod tests {
         assert_eq!((r.options >> 21) & 1, 1);
         assert_eq!(r.source_type(), 1);
         assert_eq!((r.options >> 23) & 1, 1);
+    }
+
+    #[test]
+    fn signal_uses_the_fence_signal_slot() {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        static SLOT8: AtomicU64 = AtomicU64::new(0);
+        static SLOT10: AtomicU64 = AtomicU64::new(0);
+        extern "system" fn s8(_this: *mut c_void) -> u64 {
+            SLOT8.fetch_add(1, SeqCst);
+            0
+        }
+        extern "system" fn s10(_this: *mut c_void, v: u64) -> i32 {
+            SLOT10.store(v, SeqCst);
+            0
+        }
+        #[repr(C)]
+        struct Obj {
+            vtbl: *const usize,
+        }
+        let mut vt = [s8 as usize; 11];
+        vt[FENCE_SIGNAL_SLOT] = s10 as usize;
+        let obj = Obj { vtbl: vt.as_ptr() };
+        unsafe { signal_fence(&obj as *const Obj as *mut c_void, 0x1234_5678) };
+        assert_eq!(SLOT10.load(SeqCst), 0x1234_5678, "Signal must receive the value");
+        assert_eq!(SLOT8.load(SeqCst), 0, "slot 8 is GetCompletedValue, it must not be called");
+    }
+
+    #[test]
+    fn status_set_ignores_out_of_range() {
+        let a = StatusArray::create(2);
+        unsafe {
+            (*a).set(0, 5);
+            (*a).set(2, 9);
+            assert_eq!((*a).entries[0].load(SeqCst), 5);
+            assert_eq!((*a).entries[1].load(SeqCst), E_PENDING);
+            s_release(a as *mut c_void);
+        }
     }
 
     #[test]

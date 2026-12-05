@@ -1,6 +1,6 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-05. This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-05 (P-0040). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
@@ -16,14 +16,16 @@ Twenty-seven walls are closed, one line each in `docs/HISTORY.md`. **E1k is not 
 | + CBV size rounded to 256 (P-0036) | `IMG+0x16f71fb`, `call [r10+0x40]` | NOT the allocator: the image calls `xg_xs.dll!XGCreateTextureComputer` at `IMG+0x16f7141` and ignores the HRESULT; our stub left the out-pointer untouched, so the image used a stale return address (P-0038) |
 | + linear `XGCreateTextureComputer` (`RTC_TEX_COMPUTER=linear`, P-0038) | `IMG+0x28c95ce`, `int3` | the image's DStorage factory (`IDStorageFactoryX2`) answered `E_NOTIMPL` to `CreateQueue1`; the image asserts on a failed queue creation |
 | + real queue and status-array objects (`RTC_CRED_FACTORY=object`, P-0039) | `IMG+0xf2cc4b`, `int3` | `XMemMapPhysicalPagesScatter` maps 6720 single pages into the 24 GiB `MAPPABLE` reservation and returns `FALSE`/487: the reservation is a plain `MEM_RESERVE`, so a section view cannot claim a 64 KiB page inside it |
+| + late placeholder conversion (`RTC_MAP_PLACEHOLDER=late`, P-0040) | `IMG+0xabfe1b`, `int3` | the scatter map succeeds (`ret=1`), 3677 zlib reads are inflated (`failures=0`), then the image calls device slot `0x360` = `GetResourceAllocationInfo2` and asserts on our `E_NOTIMPL` |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
 256x128 8-bpp font atlas through `XGCreateTextureComputer` (`row=0x100`, `copied=0x8000`), creates
 **17 `IDStorageQueueX1` objects and 17 `IDStorageStatusArrayX` objects** (`capacity=4159`,
-`priority=2`, `options=1` = auto-submit disabled, name `"fiDeviceDirectStorage"`), then asserts in the
-scatter mapping. No request has been enqueued yet at the stop. `RTC_PHYS_MAP_RUNS=1` does not move
-the stop.
+`priority=2`, `options=1` = auto-submit disabled, name `"fiDeviceDirectStorage"`), then scatter-maps
+6720 pages into the 24 GiB `MAPPABLE` reservation, enqueues **3677 zlib-compressed file reads**
+(`dst_size=0x10000`, `src_size` ~0x45xx) and inflates all of them (`failures=0`), then asserts on
+`GetResourceAllocationInfo2`. `RTC_PHYS_MAP_RUNS=1` does not move the stop.
 
 ## Reproduction
 
@@ -33,8 +35,8 @@ the stop.
     RTC_SPAN_SKIP_ASSERT=1 RTC_DIAG_CPP_THROW=1 RTC_DEV_COMPUTE_PSO=1 \
     RTC_DEV_COMPUTE_PSO_SUBSTITUTE=0x9568 RTC_DEV_CMDSIG_XLAT=1 RTC_DEV_PAGE_POOL=1 \
     RTC_DEV_SAMPLER_UNBOUNDED=1 RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1 \
-    RTC_DIAG_ROOT_SIG=1 RTC_DEV_CBV_RAW=1 RTC_TEX_COMPUTER=linear [RTC_PHYS_MAP_RUNS=1] \
-    [RTC_DIAG_ALLOC_TABLE=1] [RTC_D3D12_DEBUG=1|2]
+    RTC_DIAG_ROOT_SIG=1 RTC_DEV_CBV_RAW=1 RTC_TEX_COMPUTER=linear RTC_MAP_PLACEHOLDER=late \
+    [RTC_PHYS_MAP_RUNS=1] [RTC_DIAG_ALLOC_TABLE=1] [RTC_D3D12_DEBUG=1|2]
 
 Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops at `IMG+0x1e1cfe9` with `E_NOTIMPL` — a
 false wall. Run with `.workbuddy-ai/tmp/run2.ps1`; logs: `%LOCALAPPDATA%/rtc/logs` (`substitute.log` is
@@ -51,8 +53,8 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 ## What is true locally (MEASURED)
 
 - `target.exe` PE32+, base `0x140000000`, export `hook_export` at `0x6844380`, 587 imports from 68 DLLs.
-- `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 75/75, `alloc_shim` 60/60,
-  `gfx_extra` 29/29, `cred_x` 13/13, `rtc` 6/6 (`tools/verify.ps1` ALL PASS, 2026-12-05).
+- `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 75/75, `alloc_shim` 61/61,
+  `gfx_extra` 29/29, `cred_x` 21/21, `rtc` 6/6 (`tools/verify.ps1` ALL PASS, 2026-12-05).
 - All 49 dumped compute containers are `XboxBvhBuilder` DXIL (`dxcxbox 2504.2509.11601.10011`, `cs_6_5`);
   48 compile on the host, the 49th kills the NVIDIA compiler with `FAST_FAIL_INVALID_ARG` (P-0032). The
   `RTC_DEV_COMPUTE_PSO_SUBSTITUTE` placeholder is the only way past it: DIAG, OFF, RT-only, gone before E5.
@@ -80,22 +82,24 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. `XMemMapPhysicalPagesScatter` into the 24 GiB `MAPPABLE` reservation. A section view can only
-   replace a placeholder, so the reservation would have to be created with `MEM_RESERVE_PLACEHOLDER`
-   (`RTC_MAP_PLACEHOLDER=1`). MEASURED: with a placeholder the image's init at `IMG+0x2478440`
-   returns FALSE and asserts at `IMG+0x19f4f58` before the 6.1 GiB map, so the scatter call is never
-   reached and the mechanism is unverified. Without placeholders the same init passes and the scatter
-   call fails 487. The measured difference is the reservation's kind and its `PAGE_NOACCESS`
-   protection (`VirtualProtect` on a placeholder is refused, 487). Find what the init checks.
+1. Device slot `0x360` (`GetResourceAllocationInfo2`): the image asks with `visibleMask=1`,
+   `numDescs=1` and a DESC1 array. A blind forward to the real device's slot 108 crashed (AV at
+   `0x3`), so it needs the same console-DESC1 translation as slot `0xc8` (P-0023).
 2. Then E1k: `PFIRST`; then E2: present hook, `F` line, p50/p95/p99.
 
 ## Risks
 
-- The DStorage queue executes plain file/memory copies only. A request with zlib/BCPack/swizzle or a
-  physical-page array is refused with an honest error in the status entry (P-0039). If the engine
-  needs decompression through DStorage, it has not shown it yet — no request has been enqueued.
-- `RTC_MAP_PLACEHOLDER=1` is an experiment, not a fix: it makes the reservation a placeholder and
-  the image's init then fails at `IMG+0x19f4f58`, before the scatter call is reached. It stays OFF.
+- The DStorage queue does plain file/memory copies and zlib (RFC 1950) decompression. BCPack,
+  swizzle and physical-page arrays are refused with an honest error in the status entry.
+- The inflate is new code: verified against zlib-generated vectors and 3677 real requests with
+  `failures=0`, but a corrupt stream returns `E_FAIL` and the image asserts — there is no fallback.
+- The zlib path allocates a temporary buffer per request (capped at 64 MiB); a burst of large
+  requests costs memory.
+- `RTC_MAP_PLACEHOLDER=late` frees and re-reserves the whole 24 GiB reservation at its first map.
+  It refuses (`ERROR_BUSY`) if anything is already mapped inside or a recorded child region exists,
+  but a thread that grabs the VA between free and re-reserve makes the map fail honestly.
+- `RTC_MAP_PLACEHOLDER=1|head` stays an experiment: the image's init rejects a placeholder-backed
+  reservation at `IMG+0x19f4f58`, even with a committed RW head page.
 - Two console asserts are skipped (`RTC_DESC_HEAP_SKIP_ASSERT`, `RTC_SPAN_SKIP_ASSERT`); each skip is
   logged, but a later fault that depends on either invariant surfaces far from the skip.
 - `RTC_GFX_VM=precedent` writes third-party console GPU VA bounds (`0x80000000`..`0x27d8000000`).
@@ -120,6 +124,10 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 - P-0039: the storage queue is a Win32 `ReadFile` queue, not a wrapper over PC DirectStorage —
   `dstorage.dll` is absent on this host (MEASURED). `DSTORAGE_QUEUE_DESC1` is 0x20 bytes; the
   console request is 0x48 bytes (dstorage_xs.h, MEASURED layout).
+- P-0040: zlib inflate lives in the proxy (`inflate.rs`, std-only) because the engine's requests are
+  zlib and PC DirectStorage is absent. The 24 GiB `MAPPABLE` reservation is converted to a
+  placeholder at its first map (`RTC_MAP_PLACEHOLDER=late`), not at reserve time: the image's init
+  rejects placeholders.
 - MIT licence; the local repository is the source of truth and is published as-is. Real project,
   image and module names are tracked; only personal account paths and secrets stay out. The generated
   mirror and `tools/publish.py` are retired (owner decision, 2026-12-05).

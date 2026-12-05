@@ -15,10 +15,17 @@ const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
 const MEM_RELEASE: u32 = 0x8000;
 const ERROR_INVALID_PARAMETER: u32 = 87;
 const MEM_COMMIT: u32 = 0x1000;
+const MEM_RESERVE: u32 = 0x2000;
+const MEM_RESERVE_PLACEHOLDER: u32 = 0x0004_0000;
+const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_READWRITE: u32 = 0x04;
 const ERROR_NOT_SUPPORTED: u32 = 50;
+const ERROR_BUSY: u32 = 170;
+const ERROR_INVALID_ADDRESS: u32 = 487;
 /// winnt.h: `MEM_REPLACE_PLACEHOLDER` for `MapViewOfFile3` (same bit as MEM_DECOMMIT).
 const MEM_REPLACE_PLACEHOLDER: u32 = 0x0000_4000;
+/// winnt.h: split a placeholder without freeing the pages it describes.
+const MEM_PRESERVE_PLACEHOLDER: u32 = 0x0000_0002;
 
 /// Opt-in: map one view per contiguous run instead of one view per 64 KiB page (ADR-0003).
 /// Default OFF, so the behaviour that produced run 21252 stays reproducible.
@@ -60,6 +67,15 @@ unsafe extern "system" {
     fn GetCurrentProcess() -> *mut c_void;
     fn GetModuleHandleA(name: *const u8) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
+    fn CreateFileMappingW(
+        file: *mut c_void,
+        sa: *const c_void,
+        protect: u32,
+        high: u32,
+        low: u32,
+        name: *const u16,
+    ) -> *mut c_void;
+    fn CloseHandle(h: *mut c_void) -> i32;
 }
 
 type MapViewOfFile3Fn = unsafe extern "system" fn(
@@ -82,11 +98,17 @@ unsafe fn map_view_of_file3() -> Option<MapViewOfFile3Fn> {
     if p != 0 {
         return Some(unsafe { core::mem::transmute(p) });
     }
-    let module = unsafe { GetModuleHandleA(b"kernel32.dll\0".as_ptr()) };
-    if module.is_null() {
-        return None;
+    let mut f: *const c_void = core::ptr::null();
+    for dll in [b"kernelbase.dll\0".as_slice(), b"kernel32.dll\0".as_slice()] {
+        let module = unsafe { GetModuleHandleA(dll.as_ptr()) };
+        if module.is_null() {
+            continue;
+        }
+        f = unsafe { GetProcAddress(module, b"MapViewOfFile3\0".as_ptr()) };
+        if !f.is_null() {
+            break;
+        }
     }
-    let f = unsafe { GetProcAddress(module, b"MapViewOfFile3\0".as_ptr()) };
     if f.is_null() {
         return None;
     }
@@ -183,6 +205,61 @@ pub fn group_runs(resolved: &[(usize, usize)]) -> Vec<(usize, usize, usize)> {
     out
 }
 
+/// Regions already turned into placeholders by `convert_reservation_to_placeholder`.
+static CONVERTED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+fn was_converted(base: usize) -> bool {
+    CONVERTED.lock().map(|g| g.contains(&base)).unwrap_or(false)
+}
+
+fn mark_converted(base: usize) {
+    if let Ok(mut g) = CONVERTED.lock() {
+        g.push(base);
+    }
+}
+
+/// P-0039 path (B): the image's init accepts a plain reservation but not a placeholder, and the
+/// scatter map needs a placeholder. Convert at the first map into the region, after init has run.
+/// Refuses when anything is already mapped inside (freeing would lose it) or when the region has
+/// recorded children (their reservations would be destroyed).
+fn convert_reservation_to_placeholder(base: usize, size: usize) -> Result<(), u32> {
+    if base == 0 || size == 0 {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    if let Ok(g) = MAPPINGS.lock() {
+        if g.iter().any(|&(b, _, _)| b >= base && b < base + size) {
+            return Err(ERROR_BUSY);
+        }
+    }
+    let regions = crate::typed_alloc_xmem::regions_snapshot();
+    if regions.iter().any(|r| r.base > base && r.base < base + size) {
+        return Err(ERROR_BUSY);
+    }
+    unsafe {
+        if VirtualFree(base as *mut c_void, 0, MEM_RELEASE) == 0 {
+            return Err(GetLastError());
+        }
+        let f = crate::typed_alloc_xmem::virtual_alloc2().ok_or(ERROR_NOT_SUPPORTED)?;
+        let p = f(
+            -1isize,
+            base as *mut c_void,
+            size,
+            MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+            PAGE_NOACCESS,
+            core::ptr::null_mut(),
+            0,
+        );
+        if p.is_null() {
+            return Err(GetLastError());
+        }
+        if p as usize != base {
+            VirtualFree(p, 0, MEM_RELEASE);
+            return Err(ERROR_INVALID_ADDRESS);
+        }
+    }
+    Ok(())
+}
+
 /// Map `pages` consecutively at `base`. Each page number is a 4 KiB frame number from
 /// `page_pool`; one XMem page is 16 frames (64 KiB). Returns Win32 error on failure.
 pub fn map_contiguous(base: *mut c_void, pages: &[usize]) -> Result<usize, u32> {
@@ -202,6 +279,18 @@ pub fn map_contiguous(base: *mut c_void, pages: &[usize]) -> Result<usize, u32> 
     // The destination was reserved by VirtualAlloc2 (placeholder replaced with a normal
     // reservation). Release it so MapViewOfFileEx can claim the exact addresses.
     if crate::typed_alloc_xmem::placeholder_enabled() {
+        // P-0039 path (B): convert the enclosing plain reservation on the first map into it. The
+        // image's init rejects placeholders, so the conversion cannot happen at reserve time.
+        if let Some(rec) = crate::typed_alloc_xmem::enclosing_region_record(base as usize) {
+            if rec.host_type & MEM_RESERVE_PLACEHOLDER == 0 && !was_converted(rec.base) {
+                convert_reservation_to_placeholder(rec.base, rec.size)?;
+                mark_converted(rec.base);
+                crate::typed_common::trace(&format!(
+                    "PHYS convert base={:#x} size={:#x} -> placeholder",
+                    rec.base, rec.size
+                ));
+            }
+        }
         // P-0039: the reservation is a placeholder, so replace the target subranges with section
         // views. This is the only way to map a single 64 KiB page inside a 24 GiB reservation;
         // VirtualFree(MEM_RELEASE) on a subrange would fail and MapViewOfFileEx would get 487.
@@ -211,13 +300,17 @@ pub fn map_contiguous(base: *mut c_void, pages: &[usize]) -> Result<usize, u32> 
             for (first, section, count) in group_runs(&resolved) {
                 let (_, index) = resolved[first];
                 let target = unsafe { base.add(first * PAGE) };
+                let bytes = count * PAGE;
+                // The placeholder must be exactly the view size: split the subrange first
+                // (M1, P-0039). Freeing with MEM_PRESERVE_PLACEHOLDER keeps it a placeholder.
+                unsafe { VirtualFree(target, bytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) };
                 let view = unsafe {
                     f(
                         section as *mut c_void,
                         process,
                         target,
                         (index * PAGE) as u64,
-                        count * PAGE,
+                        bytes,
                         MEM_REPLACE_PLACEHOLDER,
                         PAGE_READWRITE,
                         core::ptr::null_mut(),
@@ -231,6 +324,7 @@ pub fn map_contiguous(base: *mut c_void, pages: &[usize]) -> Result<usize, u32> 
         } else {
             for (i, (section, index)) in resolved.iter().enumerate() {
                 let target = unsafe { base.add(i * PAGE) };
+                unsafe { VirtualFree(target, PAGE, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) };
                 let view = unsafe {
                     f(
                         *section as *mut c_void,
@@ -457,5 +551,82 @@ mod tests {
             assert_eq!(p.add(PAGE).read(), 0xa5, "second page did not keep its bytes");
         }
         unmap(base, 2).expect("unmap");
+    }
+
+    /// M1 (P-0039): `MapViewOfFile3(MEM_REPLACE_PLACEHOLDER)` replaces a placeholder of exactly
+    /// the view size, so a subrange must be split out first. The test records both outcomes and
+    /// requires the split path to work; the no-split path is a measurement, not an assertion.
+    #[cfg(windows)]
+    #[test]
+    fn placeholder_mapping_requires_the_split() {
+        unsafe {
+            let f = crate::typed_alloc_xmem::virtual_alloc2().expect("VirtualAlloc2");
+            let m3 = map_view_of_file3().expect("MapViewOfFile3");
+            let ph_size = 2 * PAGE;
+            let make_ph = || {
+                f(
+                    -1isize,
+                    core::ptr::null_mut(),
+                    ph_size,
+                    MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                    PAGE_NOACCESS,
+                    core::ptr::null_mut(),
+                    0,
+                )
+            };
+            let sec = CreateFileMappingW(
+                usize::MAX as *mut c_void,
+                core::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                PAGE as u32,
+                core::ptr::null(),
+            );
+            assert!(!sec.is_null(), "one-page section");
+
+            let ph1 = make_ph();
+            assert!(!ph1.is_null());
+            let without = m3(
+                sec,
+                GetCurrentProcess(),
+                ph1,
+                0,
+                PAGE,
+                MEM_REPLACE_PLACEHOLDER,
+                PAGE_READWRITE,
+                core::ptr::null_mut(),
+                0,
+            );
+            let err_without = if without.is_null() { GetLastError() } else { 0 };
+            if !without.is_null() {
+                UnmapViewOfFile(without);
+            }
+            VirtualFree(ph1, 0, MEM_RELEASE);
+
+            let ph2 = make_ph();
+            assert!(!ph2.is_null());
+            assert_ne!(
+                VirtualFree(ph2, PAGE, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER),
+                0,
+                "splitting the placeholder failed"
+            );
+            let with = m3(
+                sec,
+                GetCurrentProcess(),
+                ph2,
+                0,
+                PAGE,
+                MEM_REPLACE_PLACEHOLDER,
+                PAGE_READWRITE,
+                core::ptr::null_mut(),
+                0,
+            );
+            let err_with = if with.is_null() { GetLastError() } else { 0 };
+            println!("M1 probe: without split err={err_without}, with split err={err_with}");
+            assert!(!with.is_null(), "mapping after the split must succeed (err={err_with})");
+            UnmapViewOfFile(with);
+            VirtualFree(ph2, 0, MEM_RELEASE);
+            CloseHandle(sec);
+        }
     }
 }

@@ -74,7 +74,7 @@ not a success.
 | `RTC_D3D12_DEBUG` | enable the PC D3D12 debug layer before device creation; log info-queue messages on a failed placement |
 | `RTC_PHYS_MAP_RUNS` | one mapped view per contiguous page run instead of per 64 KiB page (ADR-0003) |
 | `RTC_PHYS_MAP_ALIGN` | `reservation`: lay each section out 1:1 with the VA reservation (ADR-0005), default allocation order |
-| `RTC_MAP_PLACEHOLDER` | `1`: reserve `MEM_RESERVE` regions as placeholders and map section views with `MapViewOfFile3(MEM_REPLACE_PLACEHOLDER)`, so a 64 KiB page can be mapped inside a 24 GiB reservation (P-0039); default OFF keeps plain reservations |
+| `RTC_MAP_PLACEHOLDER` | `late`: keep reservations plain at `XMemVirtualAlloc` (the image's init accepts them) and convert the enclosing region to a placeholder at its first section map, then `MapViewOfFile3(MEM_REPLACE_PLACEHOLDER)` (P-0040). `1`/`head` convert at reserve time and are experiments (init fails). Default OFF keeps plain reservations |
 | `RTC_LAYER_UEF` | `0` disables the layer's exception report (`EXC`/`VEH` lines) |
 | `RTC_GFX_VM` | `fail` (default) / `precedent` / `alloc_range` answer to `D3D12ConfigureVirtualMemoryX` |
 | `RTC_CRED_FACTORY` | `object` serves `DStorageGetFactory` from a logging object; default `off`. With `object`, `CreateStatusArray`/`CreateQueue1` return real objects and `Submit` performs Win32 file reads in enqueue order (P-0039); decompression, swizzle and physical-page requests are refused, not approximated |

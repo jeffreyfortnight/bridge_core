@@ -51,6 +51,8 @@ mod phys_map;
 mod typed_xmem_phys;
 #[cfg(rtc_module = "cred_x")]
 mod typed_cred;
+#[cfg(rtc_module = "cred_x")]
+mod inflate;
 
 /// NUL-terminated alias, read by rtc_layer.dll.
 const MODULE_C: &str = concat!(env!("RTC_PROXY_MODULE"), "\0");

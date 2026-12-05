@@ -46,6 +46,7 @@ pub const MEM_LARGE_PAGES: u32 = 0x2000_0000;
 pub const MEM_64K_PAGES: u32 = MEM_LARGE_PAGES | MEM_PHYSICAL;
 pub const PAGE_NOCACHE: u32 = 0x0000_0200;
 pub const PAGE_NOACCESS: u32 = 0x0000_0001;
+pub const PAGE_READWRITE: u32 = 0x0000_0004;
 
 const MEM_KNOWN: u32 = MEM_COMMIT
     | MEM_RESERVE
@@ -255,7 +256,7 @@ pub fn translate(size: usize, alloc_type: u32, xmem_flags: u64, protect_raw: u32
     // P-0039: a MAPPABLE reservation must be a placeholder on PC, otherwise MapViewOfFile3 cannot
     // replace a 64 KiB subrange of it (the image scatter-maps single pages into a 24 GiB reserve).
     // Opt-in: RTC_MAP_PLACEHOLDER=1. Off by default, so the old plain-reservation path is unchanged.
-    if placeholder_enabled()
+    if placeholder_at_reserve()
         && xmem_flags & XMEM_MAPPABLE != 0
         && host & (MEM_COMMIT | MEM_RESERVE) == MEM_RESERVE
         && host & (MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER) == 0
@@ -271,15 +272,53 @@ pub fn translate(size: usize, alloc_type: u32, xmem_flags: u64, protect_raw: u32
         );
     }
 
+    // DIAG probe (P-0039/Q1): override the protection of a plain reserve-only allocation to learn
+    // what the image's init checks. RTC_PROBE_PROT=ro|noaccess|rwx. Default: no override.
+    if let Ok(v) = std::env::var("RTC_PROBE_PROT") {
+        if host & (MEM_COMMIT | MEM_RESERVE) == MEM_RESERVE
+            && host & (MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER) == 0
+        {
+            let p = match v.as_str() {
+                "ro" => Some(0x02u32),
+                "noaccess" => Some(0x01u32),
+                "rwx" => Some(0x40u32),
+                _ => None,
+            };
+            if let Some(p) = p {
+                protect = p;
+                t.notes.push(format!("RTC_PROBE_PROT={v}: protection overridden to {p:#x} (DIAG)"));
+            }
+        }
+    }
+
     t.decision = Decision::Call { alloc_type: host, protect };
     t
 }
 
 /// `RTC_MAP_PLACEHOLDER=1`: reserve as a placeholder and map section views with
-/// `MapViewOfFile3(MEM_REPLACE_PLACEHOLDER)`. Default OFF keeps the pre-P-0039 behaviour.
+/// `MapViewOfFile3(MEM_REPLACE_PLACEHOLDER)`. `=head` additionally commits the first page as
+/// `PAGE_READWRITE` (P-0039/Q1 experiment: the image's init rejects a PAGE_NOACCESS placeholder).
+/// Default OFF keeps the pre-P-0039 behaviour.
 pub fn placeholder_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| matches!(std::env::var("RTC_MAP_PLACEHOLDER").ok().as_deref(), Some("1")))
+    *ON.get_or_init(|| {
+        matches!(
+            std::env::var("RTC_MAP_PLACEHOLDER").ok().as_deref(),
+            Some("1") | Some("head") | Some("late")
+        )
+    })
+}
+
+/// `=late` keeps the reservation plain at `XMemVirtualAlloc` (the image's init accepts it) and
+/// converts it to a placeholder at the first section map (P-0039 path B).
+fn placeholder_at_reserve() -> bool {
+    matches!(std::env::var("RTC_MAP_PLACEHOLDER").ok().as_deref(), Some("1") | Some("head"))
+}
+
+/// `RTC_MAP_PLACEHOLDER=head`: commit the first page of each new placeholder as RW so a
+/// protection probe at the base sees `MEM_COMMIT/PAGE_READWRITE`.
+fn head_page_enabled() -> bool {
+    matches!(std::env::var("RTC_MAP_PLACEHOLDER").ok().as_deref(), Some("head"))
 }
 
 // ---------------------------------------------------------------- реестр выданных регионов
@@ -326,6 +365,15 @@ pub fn enclosing_region(va: usize) -> Option<(usize, usize)> {
     largest_region_containing(va, &regions_snapshot())
 }
 
+/// The largest recorded region containing `va`, with its recorded host type (P-0039).
+pub fn enclosing_region_record(va: usize) -> Option<Region> {
+    let g = REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+    g.iter()
+        .filter(|r| r.base != 0 && r.size != 0 && va >= r.base && va - r.base < r.size)
+        .max_by_key(|r| r.size)
+        .copied()
+}
+
 /// (минимальный base, максимальный последний байт включительно) по всем записанным регионам.
 pub fn regions_span() -> Option<(u64, u64)> {
     let g = REGIONS.lock().unwrap_or_else(|e| e.into_inner());
@@ -367,7 +415,7 @@ static VIRTUAL_ALLOC2: AtomicUsize = AtomicUsize::new(0);
 
 /// Resolve VirtualAlloc2 lazily: avoids a hard import and works when the API is absent.
 #[cfg(windows)]
-unsafe fn virtual_alloc2() -> Option<VirtualAlloc2Fn> {
+pub(crate) unsafe fn virtual_alloc2() -> Option<VirtualAlloc2Fn> {
     let mut p = VIRTUAL_ALLOC2.load(Relaxed);
     if p == 0 {
         // MEASURED on this host: kernel32.dll does NOT export VirtualAlloc2;
@@ -450,6 +498,41 @@ pub unsafe extern "system" fn rtc_typed_xmem_virtual_alloc(
                 }
             };
             let gle = if r.is_null() { unsafe { GetLastError() } } else { 0 };
+            if !r.is_null() && head_page_enabled() && host_type & MEM_RESERVE_PLACEHOLDER != 0 && size >= 0x1000 {
+                // Split the first page out and replace it with a committed RW page. The rest of the
+                // reservation stays a placeholder for the scatter views.
+                unsafe {
+                    let split = VirtualFree(r, 0x1000, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
+                    let split_err = if split == 0 { GetLastError() } else { 0 };
+                    if let Some(f) = virtual_alloc2() {
+                        // Replace the placeholder with a normal reservation, then commit it:
+                        // MEM_REPLACE_PLACEHOLDER cannot be combined with MEM_COMMIT (gle=87).
+                        let head = f(
+                            -1,
+                            r,
+                            0x1000,
+                            MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
+                            PAGE_NOACCESS,
+                            core::ptr::null_mut(),
+                            0,
+                        );
+                        let rep_err = if head.is_null() { GetLastError() } else { 0 };
+                        let committed = if head.is_null() {
+                            core::ptr::null_mut()
+                        } else {
+                            VirtualAlloc(r, 0x1000, MEM_COMMIT, PAGE_READWRITE)
+                        };
+                        trace(&format!(
+                            "PROBE head page base={:#x} split={split} split_err={split_err} \
+                             replace={:#x} replace_err={rep_err} commit={:#x} commit_err={}",
+                            r as usize,
+                            head as usize,
+                            committed as usize,
+                            if committed.is_null() { GetLastError() } else { 0 }
+                        ));
+                    }
+                }
+            }
             let recorded = if r.is_null() {
                 false
             } else {
