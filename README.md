@@ -129,10 +129,11 @@ from the status file.
 
 ## Status
 
-REPORTED from `docs/STATUS.md`: phase E1k, twenty-six walls closed. The image reaches its streaming
-memory setup: it registers a 99776-page pool, reserves and maps 6.1 GiB, creates one CBV and a root
-signature, then stops at `IMG+0x16f71fb` inside its own allocation wrapper. No frame has been produced
-yet. Every new control is off by default.
+REPORTED from `docs/STATUS.md`: phase E1k, twenty-nine walls closed. The image boots through its
+streaming setup (99776-page pool, 6.1 GiB reserve+map, 17 storage queues, 3677 inflated reads),
+creates resources and root signatures, resets and records command lists, then faults at
+`IMG+0x2484133` (`mov rcx,[rbx]`, rbx=0x100000000) in its recorder path (P-0054). No frame yet.
+Every new control is off by default.
 
 ## Non-goals
 

@@ -5,7 +5,9 @@ Updated: 2026-12-05 (P-0054). This file wins over every other document. One line
 
 ## Phase
 
-E1k — the image must live past its first tick (`PFIRST` in the log). `IDENT` and `PATCH` are confirmed.
+E1k — the image must live past its first tick. A distinct first-tick marker in the log is the exit
+criterion (see Next); the per-export `PFIRST` line is NOT it — that line already appears in every
+crashing run. `IDENT` and `PATCH` are confirmed.
 Twenty-nine walls are closed, one line each in `docs/HISTORY.md`. **E1k is not closed.**
 
 ## Current wall
@@ -35,8 +37,9 @@ What the image does before the stop, all MEASURED: allocates 99776 pages, reserv
 6720 pages into the 24 GiB `MAPPABLE` reservation, enqueues **3677 zlib-compressed file reads**
 (`dst_size=0x10000`, `src_size` ~0x45xx) and inflates all of them (`failures=0`), asks
 `GetResourceAllocationInfo2` twice for 1x1 4x MSAA render-target/depth descriptions, creates both
-dummy targets (committed fallback), then asserts on slot `0x8b`. `RTC_PHYS_MAP_RUNS=1` does not move
-the stop.
+dummy targets (committed fallback), then resets and records command lists (`ResetX` S_OK, P-0047/48)
+and faults at `IMG+0x2484133` reading `0x100000000` (`mov rcx,[rbx]`, P-0054).
+`RTC_PHYS_MAP_RUNS=1` does not move the stop.
 
 ## Reproduction
 
@@ -65,7 +68,7 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## What is true locally (MEASURED)
 
-- `target.exe` PE32+, base `0x140000000`, export `hook_export` at `0x6844380`, 587 imports from 68 DLLs.
+- `target.exe` PE32+, base `0x140000000`, export `__XMemAllocationHooks__` at `0x6844380`, 587 imports from 68 DLLs.
 - `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 75/75, `alloc_shim` 61/61,
   `gfx_extra` 29/29, `cred_x` 21/21, `rtc` 6/6 (`tools/verify.ps1` ALL PASS, 2026-12-05).
 - All 49 dumped compute containers are `XboxBvhBuilder` DXIL (`dxcxbox 2504.2509.11601.10011`, `cs_6_5`);
@@ -111,6 +114,9 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
   `failures=0`, but a corrupt stream returns `E_FAIL` and the image asserts — there is no fallback.
 - The zlib path allocates a temporary buffer per request (capped at 64 MiB); a burst of large
   requests costs memory.
+- G-alt BOP flush (`objwrap.rs`) does a synchronous fence wait (≤5 s) after `ExecuteCommandLists`
+  when deferred writes exist; a submit-thread cost, irrelevant to the current wall (P-0053) but it
+  must be removed before E2/E3.
 - `RTC_MAP_PLACEHOLDER=late` frees and re-reserves the whole 24 GiB reservation at its first map.
   It refuses (`ERROR_BUSY`) if anything is already mapped inside or a recorded child region exists,
   but a thread that grabs the VA between free and re-reserve makes the map fail honestly.
