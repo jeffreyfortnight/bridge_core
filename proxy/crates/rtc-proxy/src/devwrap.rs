@@ -997,7 +997,11 @@ unsafe extern "system" fn create_allocator_base_x(
     dlog!("DEV CreateCommandAllocator type={} hr={:#x} raw={:p}", ty, hr as u32, raw);
     if hr >= 0 && !raw.is_null() {
         unsafe { objwrap::bind_from_header(Kind::Allocator, raw) };
-        unsafe { *out = objwrap::wrap(Kind::Allocator, raw) };
+        let wrapped = unsafe { objwrap::wrap(Kind::Allocator, raw) };
+        // The type is needed when a list finds this allocator busy and asks for a private one.
+        // Stored +1 so that type 0 (DIRECT) is distinguishable from "not a wrapper" (0).
+        unsafe { objwrap::set_aux(wrapped, ty as u64 + 1) };
+        unsafe { *out = wrapped };
     }
     hr
 }
@@ -2628,29 +2632,70 @@ unsafe extern "system" fn create_list_x(
     let vt = unsafe { *(w.real as *const *const usize) };
     let f: CreateListFn = unsafe { core::mem::transmute(*vt.add(12)) };
     // Child objects we handed out earlier must not reach the PC runtime.
+    let alloc_type = unsafe { objwrap::aux(allocator) };
     let allocator = unsafe { objwrap::unwrap(allocator) };
     let pipeline = unsafe { objwrap::unwrap(pipeline) };
 
     // Create with the highest PC interface the installed runtime accepts, so the
     // measured vtable is the real upper bound instead of a guessed one.
-    let mut raw: *mut c_void = null_mut();
-    let mut hr: i32 = E_FAIL;
-    let mut used_iid = "none".to_string();
-    for candidate_iid in objwrap::LIST_IIDS.iter() {
-        let pc_iid = candidate_iid as *const objwrap::Guid as *const Guid;
-        let mut candidate: *mut c_void = null_mut();
-        let h = unsafe { f(w.real, 1, kind, allocator, pipeline, pc_iid, &mut candidate) };
-        used_iid = fmt_guid(&*pc_iid);
-        if h >= 0 && !candidate.is_null() {
+    let mut try_all = |alloc: *mut c_void| -> (i32, *mut c_void, String) {
+        let mut raw: *mut c_void = null_mut();
+        let mut hr: i32 = E_FAIL;
+        let mut used_iid = String::from("none");
+        for candidate_iid in objwrap::LIST_IIDS.iter() {
+            let pc_iid = candidate_iid as *const objwrap::Guid as *const Guid;
+            let mut candidate: *mut c_void = null_mut();
+            let h = unsafe { f(w.real, 1, kind, alloc, pipeline, pc_iid, &mut candidate) };
+            used_iid = fmt_guid(&*pc_iid);
+            if h >= 0 && !candidate.is_null() {
+                return (h, candidate, used_iid);
+            }
             hr = h;
-            raw = candidate;
-            break;
+            if !candidate.is_null() {
+                let cvt = *(candidate as *const *const usize);
+                let rel: unsafe extern "system" fn(*mut c_void) -> u32 =
+                    core::mem::transmute(*cvt.add(2));
+                unsafe { rel(candidate) };
+            }
         }
-        hr = h;
-        if !candidate.is_null() {
-            let cvt = *(candidate as *const *const usize);
-            let rel: unsafe extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*cvt.add(2));
-            unsafe { rel(candidate) };
+        (hr, raw, used_iid)
+    };
+    let (mut hr, mut raw, mut used_iid) = try_all(allocator);
+    // MEASURED 2026-12-05 (`listprobe`): PC binds an allocator to a list until the list is
+    // released, so a second list from the same allocator is E_INVALIDARG even after Close. The
+    // console allows it. Give the list a private allocator of the same type and remember it for
+    // `ResetX`; it is released with the list.
+    let mut private_alloc: *mut c_void = null_mut();
+    if (hr < 0 || raw.is_null()) && alloc_type != 0 {
+        let alloc_ty = (alloc_type - 1) as u32;
+        let mk_alloc: unsafe extern "system" fn(*mut c_void, u32, *const Guid, *mut *mut c_void) -> i32 =
+            unsafe { core::mem::transmute(*vt.add(9)) };
+        let mut fresh: *mut c_void = null_mut();
+        let h = unsafe {
+            mk_alloc(
+                w.real,
+                alloc_ty,
+                &objwrap::IID_PC_ALLOCATOR as *const objwrap::Guid as *const Guid,
+                &mut fresh,
+            )
+        };
+        if h >= 0 && !fresh.is_null() {
+            let (h2, r2, u2) = try_all(fresh);
+            subst_log(&format!(
+                "list create: allocator {allocator:p} busy (hr={:#x}) -> private {fresh:p} hr={:#x}",
+                hr as u32, h2 as u32
+            ));
+            if h2 >= 0 && !r2.is_null() {
+                hr = h2;
+                raw = r2;
+                used_iid = u2;
+                private_alloc = fresh;
+            } else {
+                let fvt = *(fresh as *const *const usize);
+                let rel: unsafe extern "system" fn(*mut c_void) -> u32 =
+                    unsafe { core::mem::transmute(*fvt.add(2)) };
+                unsafe { rel(fresh) };
+            }
         }
     }
     dlog!(
@@ -2674,7 +2719,14 @@ unsafe extern "system" fn create_list_x(
             let g = unsafe { *iid };
             objwrap::Guid { d1: g.d1, d2: g.d2, d3: g.d3, d4: g.d4 }
         };
-        unsafe { *out = objwrap::wrap_with_iid(Kind::List, raw, asked_iid) };
+        let wrapped = unsafe { objwrap::wrap_with_iid(Kind::List, raw, asked_iid) };
+        // Non-zero only when the console allocator was busy and this list owns a private one.
+        unsafe { objwrap::set_aux(wrapped, private_alloc as u64) };
+        unsafe { *out = wrapped };
+    } else if !private_alloc.is_null() {
+        let fvt = *(private_alloc as *const *const usize);
+        let rel: unsafe extern "system" fn(*mut c_void) -> u32 = unsafe { core::mem::transmute(*fvt.add(2)) };
+        unsafe { rel(private_alloc) };
     }
     hr
 }
@@ -3132,6 +3184,20 @@ unsafe extern "system" fn create_placed_resource_x(
         // adapter does support it; the image's resources on this path are 1x1 dummy targets, so
         // the pool VA stays unused for them and no GPU-side use changes.
         let sample_count = unsafe { *(desc as *const u32).add(9) };
+        let width = unsafe { *(desc as *const u64).add(2) }; // D3D12_RESOURCE_DESC::Width @16
+        let height = unsafe { *(desc as *const u32).add(6) }; // Height @24
+        // The committed fallback is only honest for the 1x1 dummy targets measured here. A real
+        // MSAA target would live outside the pool VA — a silent change of the image's memory model
+        // and picture quality — so it is refused honestly instead (the wall must surface, not hide).
+        let dummy = width <= 1 && height <= 1;
+        if slot85_msaa_committed() && sample_count > 1 && !dummy {
+            subst_log(&format!(
+                "0x85 #{n} MSAA {sample_count}x {width}x{height} non-dummy -> E_NOTIMPL \
+                 (committed fallback refused: resource would live outside the pool VA)"
+            ));
+            release_com(heap);
+            return E_NOTIMPL;
+        }
         if slot85_msaa_committed() && sample_count > 1 {
             let mut committed = [0u64; RESOURCE_DESC_PC_BYTES / 8];
             unsafe {

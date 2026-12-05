@@ -1,0 +1,6 @@
+device hr=0x0
+allocator hr=0x0 p=0x2368a887330
+list1 hr=0x0 p=0x2368a8bdfe0
+close hr=0x0
+list2 (same allocator, first closed) hr=0x80070057 p=0x0
+list3 (after releasing list1 and list2) hr=0x0 p=0x23710c21970

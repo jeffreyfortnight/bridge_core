@@ -31,6 +31,11 @@ const E_POINTER: i32 = 0x8000_4003u32 as i32;
 
 const LIST_SYNC_TOP: usize = 0x418 / 8;    // 131
 const LIST_SYNC_BOTTOM: usize = 0x420 / 8; // 132
+/// Console `ID3D12GraphicsCommandList6::ResetX` — MEASURED 2026-12-05: the image calls
+/// `(list, allocator_wrapper, null, 0)` and checks the HRESULT; the GDKX signature is
+/// `HRESULT ResetX(ID3D12CommandAllocator*, ID3D12PipelineState*, D3D12XBOX_COMMAND_LIST_RESET_FLAGS)`.
+/// The project's own sync markers at 131/132 fix the table offset that puts `ResetX` at 139.
+const LIST_RESET_X: usize = 0x458 / 8; // 139
 
 const MAGIC_BASE: u64 = 0x5254_4F42_4A57_0000; // "RTCOBJW"
 const MAGIC_KIND_MASK: u64 = 0xFF;
@@ -60,7 +65,9 @@ impl Kind {
 // Counted from C:/Program Files (x86)/Windows Kits/10/Include/10.0.22621.0/um/d3d12.h
 // including IUnknown slots 0..2: GCL7=81, CommandQueue=16+3, Fence=8+3, Allocator=6+3.
 // MEASURED from the local SDK header. The live scan overcounts into adjacent tables.
-const HEADER_PC_SLOTS: [usize; 4] = [81, 19, 11, 9];
+// Lists use the console bound 62 (see `rebuild`): console slots 8..61 are the PC-aligned range
+// (console index - 1), 62+ are console-only methods.
+const HEADER_PC_SLOTS: [usize; 4] = [62, 19, 11, 9];
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -255,18 +262,70 @@ extern "system" fn log_call(slot: u32, a0: usize, a1: usize, a2: usize, a3: usiz
         // shared log is lost when the image exits through its own handler (P-0034).
         if k == Kind::List && list_trace() {
             crate::devwrap::diag_line(&format!(
-                "list slot={:#x} off={:#x} rcx={a0:#x} rdx={a1:#x} r8={a2:#x} r9={a3:#x}",
+                "list slot={:#x} off={:#x} rcx={a0:#x} rdx={a1:#x} r8={a2:#x} r9={a3:#x} ret={:#x}",
                 slot,
-                slot as usize * 8
+                slot as usize * 8,
+                LAST_RET.load(Relaxed)
             ));
         }
     }
 }
 
-/// Returns the value the high slot should put in EAX.
-extern "system" fn log_high(slot: u32, kind: u32) -> i32 {
+/// Console `ResetX` translated to the PC `ID3D12GraphicsCommandList::Reset` (slot 9): the
+/// allocator and the optional initial state are unwrapped, and the console-only reset flags are
+/// refused when non-zero instead of being dropped. Returns the real runtime's HRESULT.
+unsafe extern "system" fn list_reset_x(
+    this: *mut c_void,
+    allocator: *mut c_void,
+    initial: *mut c_void,
+    flags: u32,
+) -> i32 {
+    if this.is_null() {
+        return E_POINTER;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return E_POINTER;
+    }
+    if flags != 0 {
+        crate::devwrap::diag_line(&format!(
+            "list ResetX flags={flags:#x} -> E_NOTIMPL (console-only reset flags)"
+        ));
+        return E_NOTIMPL;
+    }
+    let real_alloc = {
+        // MEASURED 2026-12-05: the console lets one allocator back several lists (the device
+        // creation probe does exactly that); PC binds it until the list is released. A list that
+        // could not get the console allocator keeps a private one, recorded at creation.
+        let stored = aux(this);
+        if stored != 0 { stored as *mut c_void } else { unwrap(allocator) }
+    };
+    let real_initial = unwrap(initial);
+    let vt = *(w.real as *const *const usize);
+    let reset: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> i32 =
+        core::mem::transmute(*vt.add(9));
+    let hr = reset(w.real, real_alloc, real_initial);
+    crate::devwrap::diag_line(&format!(
+        "list ResetX allocator={allocator:p}->{real_alloc:p} initial={initial:p}->{real_initial:p} \
+         flags={flags} -> hr={:#x}",
+        hr as u32
+    ));
+    hr
+}
+
+/// Returns the value the high slot should put in EAX. `regs` points at the saved original
+/// rcx/rdx/r8/r9 (this, a1, a2, a3).
+extern "system" fn log_high(slot: u32, kind: u32, regs: *const usize) -> i32 {
     let Some(k) = decode_kind(kind) else { return E_NOTIMPL };
     let s = slot as usize;
+    let r = unsafe { core::slice::from_raw_parts(regs, 4) };
+    // Console-only allocator slot 9: dump the arguments, the name is not in the GDKX table.
+    if k == Kind::Allocator && s == 0x9 {
+        crate::devwrap::diag_line(&format!(
+            "0x9 ALLOCATOR this={:#x} a1={:#x} a2={:#x} a3={:#x}",
+            r[0], r[1], r[2], r[3]
+        ));
+    }
     if k == Kind::List && (s == LIST_SYNC_TOP || s == LIST_SYNC_BOTTOM) {
         olog!("OBJ {} slot={:#x} off={:#x} console sync marker -> S_OK (no-op)", k.name(), s, s * 8);
         S_OK
@@ -294,12 +353,21 @@ fn decode_kind(v: u32) -> Option<Kind> {
 
 // ---------------------------------------------------------------- naked forwarders
 
+/// DIAG: return address of the last forwarded child-object call, captured by the naked stub.
+/// It is read only by the file trace, which is a diagnostic, so a cross-thread race would
+/// misattribute one line and nothing else.
+static LAST_RET: AtomicUsize = AtomicUsize::new(0);
+
 // Frame: 0xA8 bytes = 8 (mod 16), so rsp is 16-aligned at the call.
 //   [rsp+0x00..0x20) shadow   [rsp+0x20) 5th arg   [rsp+0x28) 6th arg
 //   [rsp+0x30] rcx [0x38] rdx [0x40] r8 [0x48] r9 [0x50] r11 [0x58] r10
 //   [rsp+0x60] xmm0 [0x70] xmm1 [0x80] xmm2 [0x90] xmm3
+//   [rsp+0xA8] the caller's return address
 macro_rules! fwd_common {
     ($name:ident) => {
+        fwd_common!($name, 0);
+    };
+    ($name:ident, $shift:expr) => {
         #[unsafe(naked)]
         unsafe extern "system" fn $name() {
             core::arch::naked_asm!(
@@ -314,6 +382,8 @@ macro_rules! fwd_common {
                 "movups [rsp+0x70], xmm1",
                 "movups [rsp+0x80], xmm2",
                 "movups [rsp+0x90], xmm3",
+                "mov rax, [rsp+0xA8]",
+                "mov [rip + {ret}], rax",
                 "mov ecx, r11d",
                 "mov rdx, [rsp+0x30]",
                 "mov r8,  [rsp+0x38]",
@@ -334,9 +404,12 @@ macro_rules! fwd_common {
                 "movups xmm2, [rsp+0x80]",
                 "movups xmm3, [rsp+0x90]",
                 "add rsp, 0xA8",
+                "sub r11, {s}",
                 "mov rcx, [rcx + 8]",
                 "mov rax, [rcx]",
                 "jmp qword ptr [rax + r11*8]",
+                s = const $shift,
+                ret = sym LAST_RET,
                 log = sym log_call,
             );
         }
@@ -344,15 +417,24 @@ macro_rules! fwd_common {
 }
 
 fwd_common!(fwd_child);
+// Command lists: the console vtable has one entry more than the PC one before `GetType`
+// (console slot 8 = GetType, 9 = Close, 10 = Reset; MEASURED 2026-12-05 from the image's Close
+// call site). Every console slot from 8 up therefore forwards to PC slot N-1.
+fwd_common!(fwd_child_shift, 1);
 
 #[unsafe(naked)]
 unsafe extern "system" fn high_common() {
     core::arch::naked_asm!(
-        "sub rsp, 0x28",
+        "sub rsp, 0x48",
+        "mov [rsp+0x20], rcx",
+        "mov [rsp+0x28], rdx",
+        "mov [rsp+0x30], r8",
+        "mov [rsp+0x38], r9",
         "mov ecx, r11d",
         "mov edx, r10d",
+        "lea r8, [rsp+0x20]",
         "call {log}",
-        "add rsp, 0x28",
+        "add rsp, 0x48",
         "ret",
         log = sym log_high,
     );
@@ -389,6 +471,11 @@ static FWD_LIST: [Stub; MAX_SLOTS] = stub_array!(0; fwd_child;
     120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135
     136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151
     152 153 154 155 156 157 158 159);
+/// Command-list slots 8..61: the console index minus one is the PC index (see `fwd_child_shift`).
+static FWD_LIST_SHIFT: [Stub; 62] = stub_array!(0; fwd_child_shift;
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
+    44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61);
 static FWD_QUEUE: [Stub; MAX_SLOTS] = stub_array!(1; fwd_child;
     0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
     22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
@@ -504,6 +591,11 @@ fn rebuild(kind: Kind) {
             0 => w_query_interface as usize,
             1 => w_add_ref as usize,
             2 => w_release as usize,
+            LIST_RESET_X if kind == Kind::List => list_reset_x as usize,
+            // Console slot 7 is the extra entry the console vtable has before `GetType`; its
+            // meaning is UNKNOWN, so it stays an honest E_NOTIMPL.
+            7 if kind == Kind::List => hi[i] as usize,
+            i if kind == Kind::List && (8..=61).contains(&i) => FWD_LIST_SHIFT[i] as usize,
             i if i < pc => fwd[i] as usize,
             _ => hi[i] as usize,
         };
@@ -550,6 +642,30 @@ struct ObjWrap {
     /// The console IID the image asked for at creation. COM says `QueryInterface` for the IID an
     /// object was created with must succeed; the PC object answers only PC IIDs (P-0034).
     asked_iid: Guid,
+    /// Per-kind scratch: the allocator type (Kind::Allocator) or the real PC allocator a list was
+    /// created with (Kind::List). MEASURED 2026-12-05: the console lets one allocator back several
+    /// lists after Close; PC binds it until the list is released, so a list that finds its
+    /// allocator busy gets a private one and remembers it for `ResetX`.
+    aux: u64,
+}
+
+/// Wrapper-only accessors for `aux`. They do nothing when `p` is not one of our wrappers.
+pub unsafe fn set_aux(p: *mut c_void, v: u64) {
+    if p.is_null() || !readable(p as usize, size_of::<ObjWrap>()) {
+        return;
+    }
+    let w = &mut *(p as *mut ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK == MAGIC_BASE {
+        w.aux = v;
+    }
+}
+
+pub unsafe fn aux(p: *mut c_void) -> u64 {
+    if p.is_null() || !readable(p as usize, size_of::<ObjWrap>()) {
+        return 0;
+    }
+    let w = &*(p as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK == MAGIC_BASE { w.aux } else { 0 }
 }
 
 pub const ZERO_GUID: Guid = Guid { d1: 0, d2: 0, d3: 0, d4: [0; 8] };
@@ -579,6 +695,7 @@ pub unsafe fn wrap_with_iid(kind: Kind, real: *mut c_void, asked: Guid) -> *mut 
         freed: AtomicU32::new(0),
         magic: MAGIC_BASE | kind.idx() as u64,
         asked_iid: asked,
+        aux: 0,
     }));
     olog!("OBJ {} wrap={:p} real={:p} vtbl={:p} pc_slots={}", kind.name(), w, real, t.vtbl.as_ptr(), t.pc_slots.load(Relaxed));
     w as *mut c_void
@@ -623,6 +740,13 @@ unsafe extern "system" fn w_release(this: *mut c_void) -> u32 {
     }
     let now = prev - 1;
     if now == 0 && w.freed.swap(1, Relaxed) == 0 {
+        // A list that owns a private allocator (the console allocator was busy) releases it here.
+        if (w.magic & MAGIC_KIND_MASK) == Kind::List as u64 && w.aux != 0 {
+            let ap = w.aux as *mut c_void;
+            let avt = *(ap as *const *const usize);
+            let arel: unsafe extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*avt.add(2));
+            arel(ap);
+        }
         let vt = *(w.real as *const *const usize);
         let rel: unsafe extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*vt.add(2));
         rel(w.real);

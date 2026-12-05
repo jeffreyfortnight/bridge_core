@@ -1,0 +1,12 @@
+list create: allocator 0x238d5e9c0e0 busy (hr=0x80070057) -> private 0x238d8a598e0 hr=0x0
+list create: allocator 0x238d5e9c0e0 busy (hr=0x80070057) -> private 0x238d8a59e60 hr=0x0
+list create: allocator 0x238d5e9c0e0 busy (hr=0x80070057) -> private 0x238d8a5bf60 hr=0x0
+list create: allocator 0x238d5e9c0e0 busy (hr=0x80070057) -> private 0x238d8a5cbc0 hr=0x0
+list create: allocator 0x238d5e9c0e0 busy (hr=0x80070057) -> private 0x238d8a5b9e0 hr=0x0
+list create: allocator 0x238d5e9c0e0 busy (hr=0x80070057) -> private 0x238d8a59a40 hr=0x0
+list create: allocator 0x238d8d98740 busy (hr=0x80070057) -> private 0x238d8d98b60 hr=0x0
+list create: allocator 0x238d8d98740 busy (hr=0x80070057) -> private 0x238d8d99d40 hr=0x0
+list create: allocator 0x238d8d98740 busy (hr=0x80070057) -> private 0x238d8d9a160 hr=0x0
+list ResetX allocator=0x238d65b4b50->0x238d8a5a540 initial=0x0->0x0 flags=0 -> hr=0x0
+high_slot LIST slot=0x47 off=0x238 -> E_NOTIMPL
+high_slot LIST slot=0x48 off=0x240 -> E_NOTIMPL

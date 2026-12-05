@@ -1,12 +1,12 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-05 (P-0041). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-05 (P-0042). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
 
 E1k — the image must live past its first tick (`PFIRST` in the log). `IDENT` and `PATCH` are confirmed.
-Twenty-eight walls are closed, one line each in `docs/HISTORY.md`. **E1k is not closed.**
+Twenty-nine walls are closed, one line each in `docs/HISTORY.md`. **E1k is not closed.**
 
 ## Current wall
 
@@ -17,7 +17,7 @@ Twenty-eight walls are closed, one line each in `docs/HISTORY.md`. **E1k is not 
 | + linear `XGCreateTextureComputer` (`RTC_TEX_COMPUTER=linear`, P-0038) | `IMG+0x28c95ce`, `int3` | the image's DStorage factory (`IDStorageFactoryX2`) answered `E_NOTIMPL` to `CreateQueue1`; the image asserts on a failed queue creation |
 | + real queue and status-array objects (`RTC_CRED_FACTORY=object`, P-0039) | `IMG+0xf2cc4b`, `int3` | `XMemMapPhysicalPagesScatter` maps 6720 single pages into the 24 GiB `MAPPABLE` reservation and returns `FALSE`/487: the reservation is a plain `MEM_RESERVE`, so a section view cannot claim a 64 KiB page inside it |
 | + late placeholder conversion (`RTC_MAP_PLACEHOLDER=late`, P-0040) | `IMG+0xabfe1b`, `int3` | the scatter map succeeds (`ret=1`), 3677 zlib reads are inflated (`failures=0`), then the image calls device slot `0x360` = `GetResourceAllocationInfo2` and asserts on our `E_NOTIMPL` |
-| + real `GetResourceAllocationInfo2` (P-0041) | `IMG+0x2474ce1`, `int3` | slot `0x360` is answered by the real PC device's `ID3D12Device8` method (console 108 = PC 68, `RTC_DEV_ALLOC2=1`); the image passes `0xabfe1b`. Its two 1x1 4x MSAA dummy targets then fail to place in the tiled cross-adapter heap (tiled 4x MSAA depth is unsupported on this adapter); with `RTC_SLOT85_MSAA=committed` they exist, and the image calls **undocumented device slot `0x8b` (139)** with `(this, ?, 0, 0)` and asserts on `E_NOTIMPL` |
+| + `ResetX` translation (P-0042) | child-list slots `0x47` and `0x48` | Earlier attributed to device slot `0x8b`; P-0042 evidence identifies it as `ID3D12GraphicsCommandList6::ResetX`. The wrapper unwraps the allocator and initial PSO and translates to PC `Reset` (slot 9); measured `flags=0 -> S_OK`. The run then logs list slots `0x47` and `0x48` as `E_NOTIMPL`; exact method names and the image's assertion/return site are **UNKNOWN** pending a focused trace. |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -87,10 +87,10 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. Device slot `0x8b` (139): undocumented in the GDKX 10.0.26100 `d3d12_xs.h` tables (they end at
-   `QueryBVHStatsCPUX`, slot 138). The image calls it as `(this, ?, 0, 0)` at `IMG+0x2474cc0` and
-   breaks at `IMG+0x2474ce0` when the HRESULT is negative. Identify it before answering: dump the
-   arguments and the return address, then search the GDKX docs for a matching signature.
+1. Trace command-list slots `0x47` and `0x48` after P-0042. The P-0042 run proves `ResetX` now returns
+   `S_OK`, then emits these two `E_NOTIMPL` calls. Enable focused list tracing and capture the next
+   assertion/return site plus arguments and return addresses; identify one slot at a time from the GDKX
+   table before implementing it.
 2. Then E1k: `PFIRST`; then E2: present hook, `F` line, p50/p95/p99.
 
 ## Risks
