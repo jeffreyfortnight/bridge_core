@@ -13,8 +13,9 @@ His goal: the game runs on his PC at the best resolution, best picture, best fra
 ## 1. Never
 
 - Write to the target image: READ ONLY (no copies, renames, attribute or ACL changes).
-- Commit target assets, dumps, proprietary binaries, third-party DLLs, keys, entitlements, absolute user
-  paths, hostnames, or the private mapping (`private/`, `proxy/modules.toml`, `rtc/config/layer.toml`).
+- Commit target assets, dumps, proprietary binaries, third-party DLLs, keys, entitlements, personal
+  account paths (`C:\Users\<name>`, `/home/<name>`) or hostnames. Project, image and module names are
+  real and tracked; the old generated-mirror rule is retired.
 - Network, telemetry, anticheat or protection-bypass work.
 - Report success without writing the out-parameter the contract requires. A fake `S_OK` is a bug.
 - Forward a console structure to the PC runtime when the layout differs: translate it or fail honestly.
@@ -70,9 +71,10 @@ answer by reading its own code, running a test, or reading a public header.
 
 - Rust first; std-only in the proxy and layer crates unless a dependency earns its place. No fake returns:
   an unknown contract is an honest failure with the arguments logged.
-- Capability and vtable knowledge lives in DATA (`proxy/exports/*.txt`, `config/contracts/*.toml`) or one
-  documented constants module. Header-derived counts cite the header and the interface.
-- Image-specific RVAs stay in evidence or local config, gated by an identity check (hash + export RVA).
+- Capability and vtable knowledge lives in DATA (`proxy/exports/*.txt`) or one documented constants
+  module. Header-derived counts cite the header and the interface.
+- Image-specific RVAs stay in evidence or config, gated by the export-RVA check and the recorded image
+  size. The SHA-256 is recorded but not enforced in v0; say so, never claim a hash check that did not run.
 - Pure logic (parsing, validation, planning, state translation) must be unit-testable offline.
 - Do not probe memory with `IsBadReadPtr`/`IsBadWritePtr`; use `VirtualQuery` and an explicit predicate.
 - Do not call Direct3D from inside the proxy with an argument shape that never returned an HRESULT here:

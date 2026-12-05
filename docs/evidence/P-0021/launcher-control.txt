@@ -1,7 +1,7 @@
 #H rtc=0.0.1 mode=tick qpf=10000000 cyc_per_ms=4186906
 IDENT export_rva=0x6844380 expected=0x6844380 base=0x7ff641d30000 ok=true
 drive map: G: -> <TARGET_ROOT> define_ok=true err=0 resolved="<unresolved err 122>"
-temp dir C:\Users\<USER>\AppData\Local/rtc/tmp created=true; drive map: T: -> C:\Users\<USER>\AppData\Local\rtc\tmp define_ok=true err=0 resolved="\??\C:\Users\<USER>\AppData\Local\rtc\tmp"
+temp dir <LOCALAPPDATA>/rtc/tmp created=true; drive map: T: -> <LOCALAPPDATA>\rtc\tmp define_ok=true err=0 resolved="\??\<LOCALAPPDATA>\rtc\tmp"
 PATCH module=alloc_shim symbol=XMemAlloc slot_rva=0x6793a00 idx=0 orig=0x7ff8c64c9ad0 dry=false
 PATCH module=alloc_shim symbol=XMemAllocDefault slot_rva=0x6793a08 idx=1 orig=0x7ff8c64c9ae0 dry=false
 PATCH module=alloc_shim symbol=XMemAllocatePhysicalPages slot_rva=0x6793a10 idx=2 orig=0x7ff8c64c9ce0 dry=false

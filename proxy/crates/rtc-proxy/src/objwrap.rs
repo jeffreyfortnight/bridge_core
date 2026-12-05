@@ -125,7 +125,6 @@ fn accepted_guids(kind: Kind) -> &'static [Guid] {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn IsBadReadPtr(p: *const c_void, n: usize) -> i32;
     fn VirtualQuery(addr: *const c_void, buf: *mut MemoryBasicInformation, len: usize) -> usize;
     fn OutputDebugStringA(s: *const u8);
 }
@@ -145,10 +144,29 @@ struct MemoryBasicInformation {
 const _: () = assert!(size_of::<MemoryBasicInformation>() == 48);
 
 const MEM_COMMIT: u32 = 0x1000;
+const PAGE_NOACCESS: u32 = 0x01;
+const PAGE_GUARD: u32 = 0x100;
 const PAGE_EXECUTE: u32 = 0x10;
 const PAGE_EXECUTE_READ: u32 = 0x20;
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+
+/// VirtualQuery-based read check (AGENTS §6: no IsBadReadPtr probes).
+fn readable(addr: usize, len: usize) -> bool {
+    if addr == 0 || len == 0 {
+        return false;
+    }
+    let end = match addr.checked_add(len) {
+        Some(e) => e,
+        None => return false,
+    };
+    let mut mbi: MemoryBasicInformation = unsafe { core::mem::zeroed() };
+    let got = unsafe { VirtualQuery(addr as *const c_void, &mut mbi, size_of::<MemoryBasicInformation>()) };
+    got == size_of::<MemoryBasicInformation>()
+        && mbi.state == MEM_COMMIT
+        && mbi.protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
+        && end <= (mbi.base_address as usize).saturating_add(mbi.region_size)
+}
 
 unsafe fn is_executable(p: usize) -> bool {
     if p == 0 {
@@ -172,7 +190,7 @@ pub unsafe fn measure_exec_vtable(real: *mut c_void) -> Option<usize> {
         return None;
     }
     let vt = *(real as *const *const usize);
-    if vt.is_null() || unsafe { IsBadReadPtr(vt as *const c_void, MAX_SLOTS * 8) } != 0 {
+    if vt.is_null() || !readable(vt as usize, MAX_SLOTS * 8) {
         return None;
     }
     let mut n = 0;
@@ -539,7 +557,7 @@ pub const ZERO_GUID: Guid = Guid { d1: 0, d2: 0, d3: 0, d4: [0; 8] };
 /// If `p` is one of our wrappers, return the real PC object underneath.
 /// Otherwise return `p` unchanged.
 pub unsafe fn unwrap(p: *mut c_void) -> *mut c_void {
-    if p.is_null() || unsafe { IsBadReadPtr(p as *const c_void, size_of::<ObjWrap>()) } != 0 {
+    if p.is_null() || !readable(p as usize, size_of::<ObjWrap>()) {
         return p;
     }
     let w = &*(p as *const ObjWrap);

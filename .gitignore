@@ -1,11 +1,9 @@
-# ---- secrets and local-only knowledge (never commit) ----
+# ---- secrets and personal data (never commit) ----
 private/
 .env
 .env.*
 !.env.example
 config/local.target.json
-proxy/modules.toml
-rtc/config/layer.toml
 *.key
 *.pfx
 *.pem

@@ -48,13 +48,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: No host user paths in docs or config
+      - name: No personal account paths in tracked files
         run: |
-          # Rust test fixtures are excluded on purpose: they need a path literal to test path
-          # handling, and they use a generic C:\Users\x, not a real profile.
-          # AGENTS.md and this workflow are excluded because they quote the rule itself.
-          if git grep -nE '[A-Za-z]:\\Users\\|/home/|/Users/' -- '*.md' '*.toml' '*.txt' '*.json' '*.yml' ':!AGENTS.md' ':!.github/**'; then
-            echo "::error::host user path found"
+          # Project and image names are tracked on purpose. A personal profile path is not:
+          # Rust test fixtures and AGENTS.md are excluded because they use the rule itself
+          # with a generic placeholder.
+          if git grep -nE '[A-Za-z]:\\Users\\|/home/|/Users/' -- '*.md' '*.toml' '*.txt' '*.json' '*.yml' '*.ps1' '*.py' ':!AGENTS.md' ':!.github/**' ':!proxy/crates/**' ':!rtc/crates/**'; then
+            echo "::error::personal account path found"
             exit 1
           fi
 

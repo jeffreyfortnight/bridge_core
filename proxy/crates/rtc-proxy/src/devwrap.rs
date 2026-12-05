@@ -119,8 +119,6 @@ unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     fn OutputDebugStringA(s: *const u8);
-    fn IsBadReadPtr(p: *const c_void, n: usize) -> i32;
-    fn IsBadWritePtr(p: *mut c_void, n: usize) -> i32;
     fn VirtualQuery(addr: *const c_void, info: *mut MemoryBasicInformation, len: usize) -> usize;
 }
 
@@ -209,7 +207,7 @@ fn fmt_guid(g: &Guid) -> String {
 }
 
 unsafe fn guid_at(p: usize) -> Option<String> {
-    if p == 0 || IsBadReadPtr(p as *const c_void, 16) != 0 {
+    if p == 0 || !readable(p, 16) {
         return None;
     }
     Some(fmt_guid(&*(p as *const Guid)))
@@ -1028,7 +1026,7 @@ const MAX_DESCS: usize = 8;
 const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_GUARD: u32 = 0x100;
 
-/// VirtualQuery-based read check (AGENTS §7: no IsBadReadPtr probes).
+/// VirtualQuery-based read check (AGENTS §6: no IsBadReadPtr probes).
 pub(crate) fn readable(addr: usize, len: usize) -> bool {
     if addr == 0 || len == 0 {
         return false;
@@ -1043,6 +1041,26 @@ pub(crate) fn readable(addr: usize, len: usize) -> bool {
     };
     got == core::mem::size_of::<MemoryBasicInformation>()
         && mbi.state == MEM_COMMIT
+        && mbi.protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
+        && end <= mbi.base_address.saturating_add(mbi.region_size)
+}
+
+/// `readable` plus the page must accept writes (PAGE_READWRITE / WRITECOPY / EXECUTE_*).
+pub(crate) fn writable(addr: usize, len: usize) -> bool {
+    if addr == 0 || len == 0 {
+        return false;
+    }
+    let end = match addr.checked_add(len) {
+        Some(e) => e,
+        None => return false,
+    };
+    let mut mbi = MemoryBasicInformation::default();
+    let got = unsafe {
+        VirtualQuery(addr as *const c_void, &mut mbi, core::mem::size_of::<MemoryBasicInformation>())
+    };
+    got == core::mem::size_of::<MemoryBasicInformation>()
+        && mbi.state == MEM_COMMIT
+        && mbi.protect & 0xCC != 0
         && mbi.protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
         && end <= mbi.base_address.saturating_add(mbi.region_size)
 }
@@ -2670,7 +2688,7 @@ unsafe extern "system" fn create_placed_resource_x(
     subst_log(&format!("0x85 enter #{n} va={va:#x}"));
 
     // 1. Out-parameter discipline: validate, then null it, before anything can fail.
-    if out.is_null() || IsBadWritePtr(out as *mut c_void, core::mem::size_of::<*mut c_void>()) != 0 {
+    if out.is_null() || !writable(out as usize, core::mem::size_of::<*mut c_void>()) {
         dlog!("DEV slot=0x85 (#{}) out={:p} unusable -> E_POINTER", n, out);
         return E_POINTER;
     }
@@ -2690,7 +2708,7 @@ unsafe extern "system" fn create_placed_resource_x(
         dlog!("DEV slot=0x85 (#{}) va is NULL -> E_INVALIDARG", n);
         return E_INVALIDARG;
     }
-    if IsBadReadPtr(desc, RESOURCE_DESC_PC_BYTES) != 0 {
+    if !readable(desc as usize, RESOURCE_DESC_PC_BYTES) {
         dlog!("DEV slot=0x85 (#{}) desc not readable for {} bytes -> E_POINTER", n, RESOURCE_DESC_PC_BYTES);
         return E_POINTER;
     }
@@ -2763,6 +2781,8 @@ unsafe extern "system" fn create_placed_resource_x(
                         heap_offset = section_offset as u64;
                         opened = true;
                     } else {
+                        // Every return below the QueryInterface must drop the Device3 reference.
+                        release_com(dev3);
                         return if hr_section < 0 { hr_section } else { E_FAIL };
                     }
                 } else {

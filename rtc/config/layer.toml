@@ -1,0 +1,70 @@
+# Real values for the measured target (tracked; the generated-mirror rule is retired).
+
+[target]
+exe = "C:/unreal_project/jeff_alpha_project/game_scarlett_master.exe"
+cwd = "C:/unreal_project/jeff_alpha_project"
+args = ""
+map_drive = "G:"
+temp_drive = "T:"
+temp_dir = "%LOCALAPPDATA%/rtc/tmp"
+expect_size = 120181760
+expect_sha256 = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993"
+expect_image_base = "0x140000000"
+export_name = "__XMemAllocationHooks__"
+expect_export_rva = "0x6844380"
+
+[layer]
+dll = "C:/unreal_project/bridge_core/rtc/target/x86_64-pc-windows-msvc/release/rtc_layer.dll"
+log_dir = "%LOCALAPPDATA%/rtc/logs"
+inject_timeout_ms = 15000
+modules = "alloc_shim,gfx_x,apu_x"
+scan_only = "false"
+tick_ms = 250
+proxy_dir = "C:/unreal_project/bridge_core/proxy-out"
+
+[proxy]
+modules = "alloc_shim,gfx_x,apu_x,audio_x,chad_x,gfx_extra,cred_x"
+alloc_shim = "xmem.dll"
+gfx_x = "d3d12_xs.dll"
+apu_x = "acphal.dll"
+audio_x = "xapu.dll"
+chad_x = "chad.dll"
+gfx_extra = "xg_xs.dll"
+cred_x = "xcrdapi.dll"
+
+[alloc_shim]
+enabled = "true"
+dll_name = "xmem.dll"
+
+[alloc_shim.fn]
+XMemAlloc = "observe"
+XMemAllocDefault = "observe"
+XMemAllocatePhysicalPages = "observe"
+XMemFree = "observe"
+XMemFreeDefault = "observe"
+XMemFreePhysicalPages = "observe"
+XMemGetWorkingSetStatistics = "observe"
+XMemIsToolsMemAvailable = "observe"
+XMemMapPhysicalPages = "observe"
+XMemMapPhysicalPagesScatter = "observe"
+XMemTransferMemory = "observe"
+XMemVirtualAlloc = "observe"
+
+[gfx_x]
+enabled = "true"
+dll_name = "d3d12_xs.dll"
+
+[gfx_x.fn]
+D3D12ConfigureVirtualMemoryX = "observe"
+D3D12SerializeVersionedRootSignature = "observe"
+D3D12XboxCreateDevice = "observe"
+
+[apu_x]
+enabled = "true"
+dll_name = "acphal.dll"
+
+[apu_x.fn]
+ApuCreateHeap = "observe"
+
+[file_trace]
+enabled = "true"

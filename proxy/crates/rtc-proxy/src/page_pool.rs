@@ -46,6 +46,69 @@ unsafe extern "system" {
     ) -> *mut c_void;
     fn GetLastError() -> u32;
     fn GlobalMemoryStatusEx(out: *mut MemStatusEx) -> i32;
+    fn VirtualQuery(addr: *const c_void, out: *mut Mbi, len: usize) -> usize;
+}
+
+#[repr(C)]
+struct Mbi {
+    base: usize,
+    alloc_base: usize,
+    alloc_protect: u32,
+    partition_id: u16,
+    _pad1: u16,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    ty: u32,
+    _pad2: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<Mbi>() == 48);
+
+const MEM_COMMIT: u32 = 0x1000;
+const ERROR_INVALID_PARAMETER: u32 = 87;
+
+/// The caller hands us an array to fill. Check the whole range before writing a single number:
+/// a short or unreadable buffer must be refused, not faulted on (AGENTS §6, VirtualQuery only).
+fn writable(addr: usize, len: usize) -> bool {
+    if addr == 0 || len == 0 {
+        return false;
+    }
+    let mut got = 0usize;
+    let mut cur = addr;
+    while got < len {
+        let mut m = Mbi {
+            base: 0,
+            alloc_base: 0,
+            alloc_protect: 0,
+            partition_id: 0,
+            _pad1: 0,
+            region_size: 0,
+            state: 0,
+            protect: 0,
+            ty: 0,
+            _pad2: 0,
+        };
+        if unsafe { VirtualQuery(cur as *const c_void, &mut m, core::mem::size_of::<Mbi>()) } == 0 {
+            return false;
+        }
+        // PAGE_READWRITE / WRITECOPY / EXECUTE_READWRITE / EXECUTE_WRITECOPY, no guard, no
+        // PAGE_NOACCESS.
+        let ok = m.state == MEM_COMMIT
+            && (m.protect & 0xCC) != 0
+            && (m.protect & 0x101) == 0;
+        if !ok {
+            return false;
+        }
+        let end = m.base.saturating_add(m.region_size);
+        if end <= cur {
+            return false;
+        }
+        let take = (len - got).min(end - cur);
+        got += take;
+        cur = cur.saturating_add(take);
+    }
+    true
 }
 
 #[repr(C)]
@@ -128,18 +191,33 @@ pub struct Allocated {
 /// the image registers a 6.1 GiB pool it may not touch for a long time (see the module comment).
 pub fn allocate(pages: usize, out: *mut usize) -> Result<Allocated, u32> {
     if pages == 0 || out.is_null() {
-        return Err(87); // ERROR_INVALID_PARAMETER
+        return Err(ERROR_INVALID_PARAMETER);
     }
     let bytes = match pages.checked_mul(PAGE) {
         Some(b) => b,
-        None => return Err(87),
+        None => return Err(ERROR_INVALID_PARAMETER),
     };
+    let need = match pages.checked_mul(core::mem::size_of::<usize>()) {
+        Some(n) => n,
+        None => return Err(ERROR_INVALID_PARAMETER),
+    };
+    if !writable(out as usize, need) {
+        crate::typed_common::trace(&format!(
+            "page_pool reserve pages={pages} out={out:p} -> ERROR_INVALID_PARAMETER (destination not writable for {need} bytes)"
+        ));
+        return Err(ERROR_INVALID_PARAMETER);
+    }
 
     let mut pool = pool().lock().unwrap_or_else(|e| e.into_inner());
     let first = pool.next_page;
     let span = pages.saturating_mul(FRAMES);
     if first.saturating_add(span) > MAX_PAGE_NUMBER {
-        return Err(1455); // ERROR_NO_SYSTEM_RESOURCES
+        // Our page-number table is full; this is not a host commit failure, so 1455 would lie
+        // in the evidence. Refuse as an invalid size and say which bound was hit.
+        crate::typed_common::trace(&format!(
+            "page_pool reserve pages={pages} first={first:#x} -> ERROR_INVALID_PARAMETER (page table bound {MAX_PAGE_NUMBER:#x})"
+        ));
+        return Err(ERROR_INVALID_PARAMETER);
     }
     let index = pool.allocations.len();
     pool.allocations.push(pages);

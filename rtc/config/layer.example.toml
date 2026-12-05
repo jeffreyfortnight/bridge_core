@@ -1,8 +1,8 @@
-# layer.example.toml — neutral starter for rtc/config/layer.toml
+# layer.example.toml — neutral starter for a different target.
 #
-# Copy to rtc/config/layer.toml (git-ignored) and replace every placeholder with the real value
-# from private/target-map.json. Every key below is read by the code; a key that is missing changes
-# behaviour silently, so keep the whole set:
+# The measured target's real values live in the tracked rtc/config/layer.toml. Copy this file when
+# starting on another image and replace every placeholder. Every key below is read by the code; a
+# key that is missing changes behaviour silently, so keep the whole set:
 #   - without target.export_name / target.expect_export_rva the launcher refuses to start,
 #   - without [<module>] enabled = "true" the layer patches nothing,
 #   - without [<module>.fn] entries the module is loaded but no slot is intercepted.

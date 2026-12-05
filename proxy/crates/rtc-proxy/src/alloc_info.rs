@@ -93,37 +93,37 @@ pub const FAILED: AllocInfo = AllocInfo { size: FAIL, alignment: 0 };
 /// Bytes per block and block size for a DXGI format. `None` for a format this table does not know:
 /// the caller must answer the documented failure value rather than guess.
 pub fn texel_block(format: u32) -> Option<(u64, u64, u64)> {
-    // (bytes per block, block width, block height)
+    // (bytes per block, block width in pixels, block height in pixels), read from the
+    // `DXGI_FORMAT` enum in dxgiformat.h (Windows SDK 10.0.22621). A wrong entry here either
+    // under-allocates (the image places a bigger resource than it reserved) or wastes commit.
+    // Formats that are not one block (R1 is one bit per pixel, the video formats are planar or
+    // subsampled) answer None: the caller must return the documented failure value, not a guess.
     let block = match format {
-        // 32-bit packed
-        1 | 2 | 3 | 16 | 17 | 18 => (16, 1, 1),          // R32G32B32A32_*
-        4 | 5 | 6 => (12, 1, 1),                          // R32G32B32_*
-        7 | 8 | 9 => (8, 1, 1),                           // R16G16B16A16_UINT/SINT/UNORM
-        10 | 11 | 12 | 13 | 14 | 15 => (8, 1, 1),         // R16G16B16A16_*
-        19 | 20 | 21 | 22 => (8, 1, 1),                   // R32G32_*
-        23 | 24 | 25 => (4, 1, 1),                        // R10G10B10A2_*
-        26 => (4, 1, 1),                                  // R11G11B10_FLOAT
-        27 | 28 | 29 => (4, 1, 1),                        // R8G8B8A8_*
-        30 | 31 | 32 => (4, 1, 1),                        // R8G8B8A8 typeless family
-        33 | 34 | 35 => (8, 1, 1),                        // R32G32_ (UNORM/SINT/UINT)
-        36 | 37 | 38 | 39 => (4, 1, 1),                   // R16G16_*
-        40 | 41 | 42 => (4, 1, 1),                        // D32_FLOAT, R32_*
-        43 | 44 => (4, 1, 1),                             // R10G10B10_XR_BIAS_A2, R8G8_B8G8
-        45 | 46 | 47 => (4, 1, 1),                        // D24S8, R8G8_*
-        48 | 49 | 50 => (2, 1, 1),                        // R8G8_*
-        51 | 52 | 53 | 54 | 55 => (4, 1, 1),              // R16G16_* / R16_FLOAT
-        56 | 57 | 58 | 59 | 60 => (2, 1, 1),              // R16_*
-        61 | 62 | 63 => (1, 1, 1),                        // R8_*
-        64 | 65 => (8, 1, 1),                             // R9G9B9E5, R8G8_B8G8
-        66 | 67 => (4, 1, 1),                             // BC1-style 4-byte
-        68 | 69 => (4, 2, 1),                             // shared exponent pair
-        70 | 71 | 72 => (8, 4, 4),                        // BC1
-        73 | 74 | 75 => (16, 4, 4),                       // BC2
-        76 | 77 | 78 => (16, 4, 4),                       // BC3
-        79 | 80 | 81 => (8, 4, 4),                        // BC4
-        82 | 83 | 84 => (16, 4, 4),                       // BC5
-        94 | 95 | 96 => (16, 4, 4),                       // BC6H
-        97 | 98 | 99 => (16, 4, 4),                       // BC7
+        1..=4 => (16, 1, 1),     // R32G32B32A32_*
+        5..=8 => (12, 1, 1),     // R32G32B32_*
+        9..=14 => (8, 1, 1),     // R16G16B16A16_*
+        15..=22 => (8, 1, 1),    // R32G32_*, R32G8X24_*, D32_FLOAT_S8X24
+        23..=26 => (4, 1, 1),    // R10G10B10A2_*, R11G11B10_FLOAT
+        27..=32 => (4, 1, 1),    // R8G8B8A8_*
+        33..=38 => (4, 1, 1),    // R16G16_*
+        39..=43 => (4, 1, 1),    // R32_*, D32_FLOAT
+        44..=47 => (4, 1, 1),    // R24G8_*, D24_UNORM_S8_UINT
+        48..=52 => (2, 1, 1),    // R8G8_*
+        53..=59 => (2, 1, 1),    // R16_*, D16_UNORM
+        60..=65 => (1, 1, 1),    // R8_*, A8_UNORM
+        67 => (4, 1, 1),         // R9G9B9E5_SHAREDEXP
+        68 | 69 => (4, 2, 1),    // R8G8_B8G8 / G8R8_G8B8: 4 bytes per 2 pixels
+        70..=72 => (8, 4, 4),    // BC1_*
+        73..=75 => (16, 4, 4),   // BC2_*
+        76..=78 => (16, 4, 4),   // BC3_*
+        79..=81 => (8, 4, 4),    // BC4_*
+        82..=84 => (16, 4, 4),   // BC5_*
+        85 | 86 => (2, 1, 1),    // B5G6R5_UNORM, B5G5R5A1_UNORM
+        87..=93 => (4, 1, 1),    // B8G8R8A8 / B8G8R8X8 family, XR_BIAS_A2
+        94..=96 => (16, 4, 4),   // BC6H_*
+        97..=99 => (16, 4, 4),   // BC7_*
+        115 => (2, 1, 1),        // B4G4R4A4_UNORM
+        // 0 UNKNOWN, 66 R1_UNORM, 100..=114 and 130..=132 video formats: not one block.
         _ => return None,
     };
     Some(block)
@@ -146,11 +146,20 @@ pub fn for_desc(desc: &ResourceDesc) -> Option<AllocInfo> {
         };
         let height = u64::from(desc.height.max(1));
         let mut chain = 0u64;
-        for mip in 0..desc.mips().min(32) {
-            let w = (desc.width >> mip).max(1).div_ceil(block_w);
-            let h = (height >> mip).max(1).div_ceil(block_h);
-            let d = (depth >> mip).max(1);
-            chain = chain.checked_add(w.checked_mul(h)?.checked_mul(d)?.checked_mul(element)?)?;
+        let (mut w, mut h) = (desc.width.max(1), height);
+        let mut d = depth;
+        for _ in 0..desc.mips().min(32) {
+            let bw = w.div_ceil(block_w);
+            let bh = h.div_ceil(block_h);
+            chain = chain.checked_add(bw.checked_mul(bh)?.checked_mul(d)?.checked_mul(element)?)?;
+            // The chain ends at 1x1x1; further shifts would add phantom levels (a 1x1 BC block
+            // is still 8..16 bytes each) and only inflate the answer.
+            if w == 1 && h == 1 && d == 1 {
+                break;
+            }
+            w = (w >> 1).max(1);
+            h = (h >> 1).max(1);
+            d = (d >> 1).max(1);
         }
         chain
             .checked_mul(slices)?
@@ -254,6 +263,57 @@ mod tests {
         let one = for_desc(&desc(3, 1920, 1080, 28, 1, 4)).unwrap();
         assert_eq!(one.alignment, MIB_4);
         assert!(one.size >= 1920 * 1080 * 4 * 4);
+    }
+
+    #[test]
+    fn texture_formats_match_the_header() {
+        // dxgiformat.h 10.0.22621: four 32-bit channels are 16 bytes, three are 12, two are 8,
+        // one 32-bit is 4, R16 is 2, R8 is 1. These are the entries the old table shifted.
+        assert_eq!(texel_block(4), Some((16, 1, 1))); // R32G32B32A32_SINT
+        assert_eq!(texel_block(7), Some((12, 1, 1))); // R32G32B32_UINT
+        assert_eq!(texel_block(16), Some((8, 1, 1))); // R32G32_FLOAT
+        assert_eq!(texel_block(34), Some((4, 1, 1))); // R16G16_FLOAT
+        assert_eq!(texel_block(54), Some((2, 1, 1))); // R16_FLOAT
+        assert_eq!(texel_block(60), Some((1, 1, 1))); // R8_TYPELESS
+        assert_eq!(texel_block(87), Some((4, 1, 1))); // B8G8R8A8_UNORM
+        assert_eq!(texel_block(115), Some((2, 1, 1))); // B4G4R4A4_UNORM
+        // Not one block: R1 is one bit per pixel, video formats are planar/subsampled.
+        assert_eq!(texel_block(66), None);
+        assert_eq!(texel_block(103), None); // NV12
+    }
+
+    #[test]
+    fn block_compressed_formats_match_the_header() {
+        assert_eq!(texel_block(71), Some((8, 4, 4))); // BC1_UNORM
+        assert_eq!(texel_block(74), Some((16, 4, 4))); // BC2_UNORM
+        assert_eq!(texel_block(77), Some((16, 4, 4))); // BC3_UNORM
+        assert_eq!(texel_block(80), Some((8, 4, 4))); // BC4_UNORM
+        assert_eq!(texel_block(83), Some((16, 4, 4))); // BC5_UNORM
+        assert_eq!(texel_block(95), Some((16, 4, 4))); // BC6H_UF16
+        assert_eq!(texel_block(98), Some((16, 4, 4))); // BC7_UNORM
+    }
+
+    #[test]
+    fn a_bc_texture_counts_bytes_per_block() {
+        // 1024x1024 BC1 = 256x256 blocks x 8 = 512 KiB, already 64 KiB aligned.
+        assert_eq!(for_desc(&desc(3, 1024, 1024, 71, 1, 1)).unwrap().size, 512 * 1024);
+        // BC7 is 16 bytes per block: twice that.
+        assert_eq!(for_desc(&desc(3, 1024, 1024, 98, 1, 1)).unwrap().size, 1024 * 1024);
+    }
+
+    #[test]
+    fn a_1024_texture_uses_its_texel_size() {
+        assert_eq!(for_desc(&desc(3, 1024, 1024, 34, 1, 1)).unwrap().size, 4 * 1024 * 1024);
+        assert_eq!(for_desc(&desc(3, 1024, 1024, 61, 1, 1)).unwrap().size, 1024 * 1024);
+    }
+
+    #[test]
+    fn a_full_mip_chain_stops_at_one_pixel() {
+        // 8x8 BC1 with mip_levels=0: 4x4 + 2x2 + 1x1 blocks = 4+1+1 blocks * 8 bytes = 48,
+        // rounded to one 64 KiB block. Phantom levels would not change this answer, but the
+        // chain itself must end at 1x1x1.
+        let one = for_desc(&desc(3, 8, 8, 71, 0, 1)).unwrap();
+        assert_eq!(one.size, KIB_64);
     }
 
     #[test]

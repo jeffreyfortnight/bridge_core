@@ -141,19 +141,24 @@ unsafe extern "system" fn hook_create_file_w(
 ) -> *mut c_void {
     let orig = ORIG_CREATE_FILE_W.load(Acquire);
     if orig == 0 {
-        return core::ptr::null_mut();
+        // CreateFileW reports failure as INVALID_HANDLE_VALUE, not NULL.
+        return usize::MAX as *mut c_void;
     }
     let f: CreateFileWFn = unsafe { std::mem::transmute(orig) };
     let ret = unsafe { f(path, access, share, sa, creation, flags, tmpl) };
-    let gle = if ret.is_null() { unsafe { GetLastError() } } else { 0 };
-    unsafe { SetLastError(gle) };
+    // The original call's last-error is part of what the image observes. Our own probes
+    // (VirtualQuery, formatting) can change it, so take it immediately and put it back after
+    // logging. Never zero it: a diagnostic must not change behaviour.
+    let gle = unsafe { GetLastError() };
+    let failed = ret as usize == usize::MAX;
     record(
         "CreateFileW",
         path,
         ret as usize,
-        gle,
+        if failed { gle } else { 0 },
         &format!(" access={access:#x} creation={creation}"),
     );
+    unsafe { SetLastError(gle) };
     ret
 }
 
@@ -164,9 +169,9 @@ unsafe extern "system" fn hook_get_attributes_w(path: *const u16) -> u32 {
     }
     let f: GetFileAttributesWFn = unsafe { std::mem::transmute(orig) };
     let ret = unsafe { f(path) };
-    let gle = if ret == 0xFFFF_FFFF { unsafe { GetLastError() } } else { 0 };
+    let gle = unsafe { GetLastError() };
+    record("GetFileAttributesW", path, ret as usize, if ret == 0xFFFF_FFFF { gle } else { 0 }, "");
     unsafe { SetLastError(gle) };
-    record("GetFileAttributesW", path, ret as usize, gle, "");
     ret
 }
 
@@ -182,23 +187,23 @@ unsafe extern "system" fn hook_get_attributes_ex_w(
     }
     let f: GetFileAttributesExWFn = unsafe { std::mem::transmute(orig) };
     let ret = unsafe { f(path, level, info, size) };
-    let gle = if ret == 0 { unsafe { GetLastError() } } else { 0 };
+    let gle = unsafe { GetLastError() };
+    record("GetFileAttributesExW", path, ret as usize, if ret == 0 { gle } else { 0 }, "");
     unsafe { SetLastError(gle) };
-    record("GetFileAttributesExW", path, ret as usize, gle, "");
     ret
 }
 
 unsafe extern "system" fn hook_find_first_file_w(path: *const u16, data: *mut c_void) -> *mut c_void {
     let orig = ORIG_FIND_FIRST_W.load(Acquire);
     if orig == 0 {
-        return core::ptr::null_mut();
+        return usize::MAX as *mut c_void;
     }
     let f: FindFirstFileWFn = unsafe { std::mem::transmute(orig) };
     let ret = unsafe { f(path, data) };
+    let gle = unsafe { GetLastError() };
     let invalid = ret as usize == usize::MAX;
-    let gle = if invalid || ret.is_null() { unsafe { GetLastError() } } else { 0 };
+    record("FindFirstFileW", path, ret as usize, if invalid { gle } else { 0 }, "");
     unsafe { SetLastError(gle) };
-    record("FindFirstFileW", path, ret as usize, gle, "");
     ret
 }
 
@@ -209,9 +214,15 @@ unsafe extern "system" fn hook_wfopen(path: *const u16, mode: *const u16) -> *mu
     }
     let f: WfopenFn = unsafe { std::mem::transmute(orig) };
     let ret = unsafe { f(path, mode) };
-    let gle = if ret.is_null() { unsafe { GetLastError() } } else { 0 };
+    let gle = unsafe { GetLastError() };
+    record(
+        "_wfopen",
+        path,
+        ret as usize,
+        if ret.is_null() { gle } else { 0 },
+        &format!(" mode=\"{}\"", wide_to_string(mode)),
+    );
     unsafe { SetLastError(gle) };
-    record("_wfopen", path, ret as usize, gle, &format!(" mode=\"{}\"", wide_to_string(mode)));
     ret
 }
 

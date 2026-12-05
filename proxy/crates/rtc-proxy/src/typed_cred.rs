@@ -366,13 +366,11 @@ unsafe extern "system" fn set_staging_buffer_size(_this: *mut c_void, size: u32)
 }
 
 unsafe extern "system" fn get_stats(_this: *mut c_void, out: *mut u8) {
-    // Zeroed stats = "no counters", which is true: this object does no I/O.
+    // Declared "hint only" in the module header. The size of
+    // D3D12XBOX_STORAGE_FACTORY_STATS is not measured here, so writing a guessed 0x100 bytes
+    // would zero whatever follows the caller's struct. Leave the buffer untouched and say so.
     if !out.is_null() {
-        let n = readable_len(out as usize, 0x100);
-        if n > 0 {
-            unsafe { core::ptr::write_bytes(out, 0, n) };
-        }
-        note(9, "0x48", &format!("GetStats out={} zeroed={n} -> void", hex(out as usize)));
+        note(9, "0x48", &format!("GetStats out={} -> void (layout UNKNOWN; out untouched)", hex(out as usize)));
     } else {
         note(9, "0x48", "GetStats out=null -> void");
     }

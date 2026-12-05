@@ -10,24 +10,18 @@ in place, without copying or modifying it.
 - No network, telemetry, keys, entitlements, anticheat work, or third-party binaries in the repo.
 - External answers are UNTRUSTED until reproduced locally.
 - No success value without the required out-parameter. Unknown contract => honest failure, flag off.
-- External materials use neutral aliases only; the real mapping stays local and git-ignored.
+- Real project, image and module names are tracked; only personal account paths and secrets stay out.
 
 ## Layout
 
     AGENTS.md                     operating contract for an AI agent or a human
     README.md                     this file
-    config/target.aliases.json    external alias catalog
-    config/contracts/             data-only contract tables: slot -> meaning -> return policy
-    docs/STATE.md                 single source of truth: phase, wall, next action
-    docs/HANDOFF.md               <= 40 lines pointer for a new session
-    docs/JOURNAL.md               append-only history
-    docs/ROADMAP.md               phases and exit criteria
+    docs/STATUS.md                single source of truth: phase, wall, next action
+    docs/HISTORY.md               one line per closed wall
     docs/REFERENCES.md            sources we learn from and what we take
-    docs/evidence/                committed, redacted text evidence
-    docs/outbox/                  self-contained external requests (RQ-####)
+    docs/evidence/                committed text evidence
+    docs/outbox/                  self-contained external requests (BRIEF-####)
     docs/inbox/                   external answers, UNTRUSTED (RA-####)
-    docs/patches/                 one file per landed change: intent, commit, rollback, evidence
-    docs/adr/                     decisions with alternatives and consequences
     proxy/                        proxy-DLL workspace: one source tree, seven modules
     proxy/exports/*.txt           data-only export lists and return policy (grammar in build.rs)
     rtc/                          launcher + layer workspace (in-process IAT hooks, frame log)
@@ -59,11 +53,12 @@ about the compute-PSO wall (P-0032):
 
 ## Runtime
 
-Copy `rtc/config/layer.example.toml` to `rtc/config/layer.toml` (git-ignored) and fill in the real
-values. The example carries every key the parser reads, with neutral placeholders: `target.exe`,
-`target.export_name`, `target.expect_export_rva`, `layer.tick_ms`, per-module `[<module>]` and
-`[<module>.fn]` sections, `file_trace.enabled`. A config that lacks them starts the layer with no
-hooks and skips the image identity check — a silent no-op, not a success.
+`rtc/config/layer.toml` carries the real values for the measured target and is tracked.
+`rtc/config/layer.example.toml` is the neutral starter for a different target. The config carries
+every key the parser reads: `target.exe`, `target.export_name`, `target.expect_export_rva`,
+`layer.tick_ms`, per-module `[<module>]` and `[<module>.fn]` sections, `file_trace.enabled`. A config
+that lacks them starts the layer with no hooks and skips the image identity check — a silent no-op,
+not a success.
 
 ## Opt-in flags (all default OFF)
 
@@ -119,35 +114,17 @@ hooks and skips the image identity check — a silent no-op, not a success.
 | `RTC_DIAG_VEH_BYTES` | `1` prints the 128 code bytes around the faulting address |
 | `RTC_DIAG_UEF` | `1` reports the unhandled-exception filter (`UEF reached` lines) |
 
-### Reaching the descriptor-heap path
+### Reaching the current wall
 
-The phase below needs more than one flag; this is the measured combination (see
-`docs/evidence/P-0022/README.md`):
-
-    RTC_FRAMEPACE_X=1 RTC_GFX_DEVICE=real RTC_GFX_VM=precedent RTC_CRED_FACTORY=object \
-    RTC_DEV_SLOT85_IMPL=1 RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation \
-    [RTC_DESC_HEAP_ABI=1] [RTC_DESC_HEAP_SKIP_ASSERT=1] [RTC_SLOT25_ARGS=1] [RTC_DEV_COMMITTED3=1] \
-    [RTC_SPAN_SKIP_ASSERT=1] [RTC_DIAG_CPP_THROW=1] \
-    [RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1]
-
-The last line is what carries the image past the root-signature wall (P-0028): without it the serialiser
-answers `E_NOTIMPL`; with it the console flag bits are dropped and the host `d3d12.dll` returns `S_OK`.
-
-Drop `RTC_GFX_DEVICE=real` and the image stops at `IMG+0x1e1cfe9` with `E_NOTIMPL` in `RAX`.
+The measured flag stack is in `docs/STATUS.md` under "Reproduction" — one place, so it cannot drift
+from the status file.
 
 ## Status
 
-REPORTED from `docs/STATE.md`: offline builds are green, the proxy pack loads, the layer runs in
-observe mode, and the image reaches the descriptor-heap path with the opt-in flag stack below.
-
-MEASURED 2026-12-03: the 174 MiB buffer of device slot `0x85` is created (`hr=0`) once the section
-follows the reservation (`RTC_PHYS_MAP_ALIGN=reservation`, ADR-0005), and the next wall is the
-descriptor-heap console ABI — the image reads the heap handle from `RAX`, the PC runtime writes it
-through a hidden pointer in `RDX`. `RTC_DESC_HEAP_ABI` translates that shape, and slot 0xc8 answers with computed console allocation
-rules (P-0023). The current stop is `IMG+0x247af2d` (a 64 MiB span where the image allows 2 MiB); it is a range
-from 0 to 64 MiB (`docs/adr/ADR-0006-*.md` records the refuted descriptor-arena guess).
-No frame has been produced yet. Every new control is off by
-default.
+REPORTED from `docs/STATUS.md`: phase E1k, twenty-six walls closed. The image reaches its streaming
+memory setup: it registers a 99776-page pool, reserves and maps 6.1 GiB, creates one CBV and a root
+signature, then stops at `IMG+0x16f71fb` inside its own allocation wrapper. No frame has been produced
+yet. Every new control is off by default.
 
 ## Non-goals
 
@@ -156,6 +133,4 @@ its assets; no performance claims without a local frame log with p50/p95/p99.
 
 ## License
 
-No license file exists yet, so no rights are granted to third parties. See
-`docs/adr/ADR-0001-license.md`; the choice belongs to the repository owner. Do not copy third-party
-code until that decision exists.
+MIT — see `LICENSE`.

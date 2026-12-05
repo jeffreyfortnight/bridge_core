@@ -37,6 +37,8 @@ struct HeapWrap {
     vtbl: *const usize,
     real: *mut c_void,
     refs: AtomicU32,
+    /// Set once the real PC heap has been released, so a second zero cannot release it twice.
+    freed: AtomicU32,
 }
 
 fn fmt_guid(g: &Guid) -> String {
@@ -88,12 +90,21 @@ unsafe extern "system" fn heap_release(this: *mut c_void) -> u32 {
         return 0;
     }
     let w = unsafe { &*(this as *const HeapWrap) };
-    let left = w.refs.fetch_sub(1, Relaxed) - 1;
-    if left == 0 {
+    let prev = w.refs.fetch_sub(1, Relaxed);
+    if prev == 0 {
+        // A release without a reference is a caller bug; report zero instead of wrapping to
+        // u32::MAX and never release the real heap twice.
+        w.refs.store(0, Relaxed);
+        return 0;
+    }
+    let left = prev - 1;
+    if left == 0 && w.freed.swap(1, Relaxed) == 0 {
         let vt = unsafe { *(w.real as *const *const usize) };
         let rel: unsafe extern "system" fn(*mut c_void) -> u32 = unsafe { core::mem::transmute(*vt.add(2)) };
         unsafe { rel(w.real) };
-        unsafe { drop(Box::from_raw(this as *mut HeapWrap)) };
+        // The wrapper itself is leaked on purpose, like devwrap/objwrap: a stale pointer inside
+        // the image must not become a use-after-free. Freeing it here was the only place in the
+        // proxy that did that.
     }
     left
 }
@@ -164,26 +175,23 @@ unsafe extern "system" fn heap_unknown(this: *mut c_void) -> i32 {
 }
 
 fn vtbl() -> *const usize {
-    static V: OnceLock<[usize; 16]> = OnceLock::new();
+    // The PC interface ends at slot 10; the console one may be longer, and a slot read past the
+    // end of this array is an out-of-bounds read. Fill the tail with an honest E_NOTIMPL.
+    static V: OnceLock<[usize; 160]> = OnceLock::new();
     V.get_or_init(|| {
-        [
-            heap_query_interface as usize,
-            heap_add_ref as usize,
-            heap_release as usize,
-            fwd_get_private_data as usize,
-            fwd_set_private_data as usize,
-            fwd_set_private_data_interface as usize,
-            fwd_set_name as usize,
-            fwd_get_device as usize,
-            heap_get_desc as usize,
-            heap_get_cpu_handle as usize,
-            heap_get_gpu_handle as usize,
-            heap_unknown as usize,
-            heap_unknown as usize,
-            heap_unknown as usize,
-            heap_unknown as usize,
-            heap_unknown as usize,
-        ]
+        let mut a = [heap_unknown as usize; 160];
+        a[0] = heap_query_interface as usize;
+        a[1] = heap_add_ref as usize;
+        a[2] = heap_release as usize;
+        a[3] = fwd_get_private_data as usize;
+        a[4] = fwd_set_private_data as usize;
+        a[5] = fwd_set_private_data_interface as usize;
+        a[6] = fwd_set_name as usize;
+        a[7] = fwd_get_device as usize;
+        a[8] = heap_get_desc as usize;
+        a[9] = heap_get_cpu_handle as usize;
+        a[10] = heap_get_gpu_handle as usize;
+        a
     })
     .as_ptr()
 }
@@ -193,6 +201,7 @@ pub unsafe fn wrap(real: *mut c_void) -> *mut c_void {
         vtbl: vtbl(),
         real,
         refs: AtomicU32::new(1),
+        freed: AtomicU32::new(0),
     }));
     log(&format!("HEAP wrap={:p} real={:p} vtbl={:p} pc_slots=11", w, real, vtbl()));
     w as *mut c_void
