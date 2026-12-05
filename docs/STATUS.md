@@ -81,11 +81,12 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 ## Next
 
 1. `XMemMapPhysicalPagesScatter` into the 24 GiB `MAPPABLE` reservation. A section view can only
-   replace a placeholder, so the reservation must be created with `MEM_RESERVE_PLACEHOLDER`
-   (`RTC_MAP_PLACEHOLDER=1` does that and the scatter call is then accepted), but with a placeholder
-   the image's init at `IMG+0x2478440` returns FALSE and asserts at `IMG+0x19f4f58` before the
-   6.1 GiB map. The measured difference is the reservation's kind and its `PAGE_NOACCESS` protection
-   (`VirtualProtect` on a placeholder is refused, 487). Find what the init checks.
+   replace a placeholder, so the reservation would have to be created with `MEM_RESERVE_PLACEHOLDER`
+   (`RTC_MAP_PLACEHOLDER=1`). MEASURED: with a placeholder the image's init at `IMG+0x2478440`
+   returns FALSE and asserts at `IMG+0x19f4f58` before the 6.1 GiB map, so the scatter call is never
+   reached and the mechanism is unverified. Without placeholders the same init passes and the scatter
+   call fails 487. The measured difference is the reservation's kind and its `PAGE_NOACCESS`
+   protection (`VirtualProtect` on a placeholder is refused, 487). Find what the init checks.
 2. Then E1k: `PFIRST`; then E2: present hook, `F` line, p50/p95/p99.
 
 ## Risks
@@ -93,8 +94,8 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 - The DStorage queue executes plain file/memory copies only. A request with zlib/BCPack/swizzle or a
   physical-page array is refused with an honest error in the status entry (P-0039). If the engine
   needs decompression through DStorage, it has not shown it yet — no request has been enqueued.
-- `RTC_MAP_PLACEHOLDER=1` is an experiment, not a fix: it passes the scatter call but regresses the
-  image's init to `IMG+0x19f4f58`. It stays OFF by default.
+- `RTC_MAP_PLACEHOLDER=1` is an experiment, not a fix: it makes the reservation a placeholder and
+  the image's init then fails at `IMG+0x19f4f58`, before the scatter call is reached. It stays OFF.
 - Two console asserts are skipped (`RTC_DESC_HEAP_SKIP_ASSERT`, `RTC_SPAN_SKIP_ASSERT`); each skip is
   logged, but a later fault that depends on either invariant surfaces far from the skip.
 - `RTC_GFX_VM=precedent` writes third-party console GPU VA bounds (`0x80000000`..`0x27d8000000`).
