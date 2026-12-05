@@ -79,8 +79,21 @@ struct Huff {
     symbols: Vec<u16>,
 }
 
+/// Which alphabet a code is built for. zlib's `inflate_table` (`inftrees.c`) rejects an
+/// incomplete code for the 19-symbol code-length alphabet, and for a literal/length or distance
+/// alphabet accepts it only in the RFC 1951 §3.2.7 single-code case (one symbol of length 1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tree {
+    CodeLengths,
+    Data,
+    /// The fixed tables of RFC 1951 §3.2.6. The fixed distance alphabet is 30 codes of 5 bits out
+    /// of 32 — incomplete by construction, with two invalid codes; zlib ships it precomputed
+    /// (`inffixed.h`) and never runs the completeness check on it.
+    Fixed,
+}
+
 impl Huff {
-    fn build(lengths: &[u8]) -> Result<Self, InflateError> {
+    fn build(lengths: &[u8], tree: Tree) -> Result<Self, InflateError> {
         let mut counts = [0u16; MAX_BITS + 1];
         for &l in lengths {
             if l as usize > MAX_BITS {
@@ -89,6 +102,29 @@ impl Huff {
             counts[l as usize] += 1;
         }
         counts[0] = 0;
+        let max = (1..=MAX_BITS).rev().find(|&i| counts[i] != 0).unwrap_or(0);
+        // zlib's checks: an over-subscribed set always fails; an incomplete one only when it is
+        // not the single one-bit symbol of a data tree. An empty tree (max == 0) is accepted and
+        // fails at the first decode, which is zlib's `max == 0` branch.
+        if max != 0 {
+            let mut left: i32 = 1;
+            for len in 1..=MAX_BITS {
+                left = (left << 1) - i32::from(counts[len]);
+                if left < 0 {
+                    return Err(InflateError::BadHuffman);
+                }
+            }
+            if left > 0 {
+                let allowed = match tree {
+                    Tree::Fixed => true,
+                    Tree::Data => max == 1,
+                    Tree::CodeLengths => false,
+                };
+                if !allowed {
+                    return Err(InflateError::BadHuffman);
+                }
+            }
+        }
         let mut offs = [0u16; MAX_BITS + 1];
         for i in 1..=MAX_BITS {
             offs[i] = offs[i - 1] + counts[i - 1];
@@ -133,7 +169,10 @@ fn fixed_tables() -> (Huff, Huff) {
         };
     }
     let dist = [5u8; 30];
-    (Huff::build(&lit).expect("fixed literal table"), Huff::build(&dist).expect("fixed distance table"))
+    (
+        Huff::build(&lit, Tree::Fixed).expect("fixed literal table"),
+        Huff::build(&dist, Tree::Fixed).expect("fixed distance table"),
+    )
 }
 
 fn inflate_block(
@@ -176,11 +215,20 @@ fn inflate_block(
 }
 
 fn adler32(data: &[u8]) -> u32 {
+    // zlib's NMAX: the largest n for which 255*n*(n+1)/2 + (n+1)*(MOD-1) fits in u32, so the
+    // sums cannot overflow between reductions. Reduces twice per 5552 bytes instead of twice
+    // per byte.
+    const MOD: u32 = 65521;
+    const NMAX: usize = 5552;
     let mut a: u32 = 1;
     let mut b: u32 = 0;
-    for &x in data {
-        a = (a + x as u32) % 65521;
-        b = (b + a) % 65521;
+    for chunk in data.chunks(NMAX) {
+        for &x in chunk {
+            a += u32::from(x);
+            b += a;
+        }
+        a %= MOD;
+        b %= MOD;
     }
     (b << 16) | a
 }
@@ -234,7 +282,7 @@ pub fn zlib_decompress(src: &[u8], out: &mut [u8]) -> Result<usize, InflateError
                 for i in 0..hclen {
                     cl[CL_ORDER[i]] = br.get(3)? as u8;
                 }
-                let clh = Huff::build(&cl)?;
+                let clh = Huff::build(&cl, Tree::CodeLengths)?;
                 let mut lengths = vec![0u8; hlit + hdist];
                 let mut i = 0usize;
                 while i < lengths.len() {
@@ -275,8 +323,8 @@ pub fn zlib_decompress(src: &[u8], out: &mut [u8]) -> Result<usize, InflateError
                         _ => return Err(InflateError::BadHuffman),
                     }
                 }
-                let lit = Huff::build(&lengths[..hlit])?;
-                let dist = Huff::build(&lengths[hlit..])?;
+                let lit = Huff::build(&lengths[..hlit], Tree::Data)?;
+                let dist = Huff::build(&lengths[hlit..], Tree::Data)?;
                 inflate_block(&lit, &dist, &mut br, out, &mut out_len)?;
             }
             _ => return Err(InflateError::BadBlockType),
@@ -367,5 +415,66 @@ mod tests {
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap()).collect()
+    }
+
+    // The two vectors below are hand-built dynamic blocks. Both were checked against zlib 1.2.x
+    // (Python `zlib.decompress`): the first decodes to zero bytes, the second is rejected with
+    // "invalid literal/length code". RFC 1951 §3.2.7: a single code is written with one bit.
+    const SINGLE_SYMBOL_EOB: &str = "780105c081000000000090ff6b0000000001";
+    const SINGLE_SYMBOL_UNUSED_BIT: &str = "780105c081000000000090ff6b0200000001";
+
+    #[test]
+    fn a_single_symbol_literal_tree_uses_its_one_bit() {
+        let src = hex(SINGLE_SYMBOL_EOB);
+        let mut out = [0u8; 16];
+        assert_eq!(zlib_decompress(&src, &mut out), Ok(0));
+    }
+
+    #[test]
+    fn the_unused_code_of_a_single_symbol_tree_is_rejected() {
+        let src = hex(SINGLE_SYMBOL_UNUSED_BIT);
+        let mut out = [0u8; 16];
+        assert_eq!(zlib_decompress(&src, &mut out), Err(InflateError::BadHuffman));
+    }
+
+    #[test]
+    fn a_literal_decodes_with_an_empty_distance_tree() {
+        // Lit tree: 'A' and EOB, both length 1. Distance tree: every length zero.
+        let src = hex("780105c0010500000000a06dfd3f150100420042");
+        let mut out = [0u8; 16];
+        assert_eq!(zlib_decompress(&src, &mut out), Ok(1));
+        assert_eq!(out[0], b'A');
+    }
+
+    #[test]
+    fn an_over_subscribed_tree_is_rejected_at_build() {
+        // Three codes of length 1 do not fit in one bit.
+        assert!(Huff::build(&[1, 1, 1], Tree::Data).is_err());
+        assert!(Huff::build(&[1, 1, 1], Tree::CodeLengths).is_err());
+    }
+
+    #[test]
+    fn an_incomplete_data_tree_is_rejected_beyond_the_single_code_case() {
+        // One code of length 2 leaves three of the four two-bit words unassigned; zlib refuses
+        // the code, and so do we.
+        assert!(Huff::build(&[2], Tree::Data).is_err());
+        // One code of length 1 is the RFC 1951 single-code case and must build.
+        assert!(Huff::build(&[1], Tree::Data).is_ok());
+        // An empty distance tree builds (it fails only if a distance is decoded).
+        assert!(Huff::build(&[0, 0, 0], Tree::Data).is_ok());
+    }
+
+    #[test]
+    fn the_code_length_tree_must_be_complete() {
+        // Three codes of length 2 leave one word unassigned: zlib refuses a CODES tree like this.
+        assert!(Huff::build(&[2, 2, 2], Tree::CodeLengths).is_err());
+    }
+
+    #[test]
+    fn adler32_matches_zlib_on_a_long_input() {
+        // zlib.adler32(bytes(range(256)) * 391 first 100000 bytes) == 0x61657a0f.
+        let data: Vec<u8> = (0..100_000).map(|i| (i % 256) as u8).collect();
+        assert_eq!(adler32(&data), 0x6165_7a0f);
+        assert_eq!(adler32(&[]), 1);
     }
 }

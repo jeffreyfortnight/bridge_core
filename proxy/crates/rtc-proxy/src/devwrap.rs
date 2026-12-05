@@ -1027,7 +1027,7 @@ unsafe extern "system" fn create_fence_x(
     hr
 }
 
-const MAX_DESCS: usize = 8;
+const MAX_DESCS: usize = crate::alloc_info::MAX_DESCS;
 const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_GUARD: u32 = 0x100;
 
@@ -1138,6 +1138,213 @@ unsafe extern "system" fn get_resource_allocation_info_x(
             parsed[0], answer.size, answer.alignment
         ))
     };
+    out
+}
+
+/// Device slot 0x360 (index 108): the console `GetResourceAllocationInfo2`.
+///
+/// Identity is now measured from the GDKX header (`d3d12_xs.h`, 10.0.26100.9661): its device
+/// function tables give the whole console vtable. The 7 `IUnknown`/`ID3D12Object` entries, then
+/// 37 base methods (PC slots 0..43 agree field for field), then 39 Xbox base methods (slots
+/// 44..82), `ID3D12Device1..7`, and `GetResourceAllocationInfo2` is the **first** `ID3D12Device8`
+/// entry = console slot 108. The measured call agrees with the header's signature: `rcx = &ret`,
+/// `rdx = this`, `r8 = visibleMask`, `r9 = numDescs`, stack: `descs`, `info1`
+/// (`docs/evidence/P-0040/run-inflate.log`).
+///
+/// A raw forward to the real device's slot 108 called a different PC method and faulted (MEASURED,
+/// AV at 0x3). The correct translation is a call to the real device's **PC slot 68**, which is
+/// `ID3D12Device8::GetResourceAllocationInfo2` on a PC device (base 44 + Device1 3 + Device2 1 +
+/// Device3 3 + Device4 6 + Device5 8 + Device6 1 + Device7 2 = 68; MEASURED 2026-12-05 with
+/// `alloc2probe`: the real runtime answers the image's 1x1 4x MSAA descriptions with 4 MiB).
+///
+/// `D3D12_RESOURCE_DESC1` is field for field identical on both sides (GDKX header, 64 bytes
+/// including the `D3D12_MIP_REGION` tail), so the descriptions are passed through unchanged.
+///
+/// Modes (`RTC_DEV_ALLOC2`): `1`/`pc` (default when set) asks the real PC device, whose answer is
+/// the one a placed resource on this host must satisfy; `model` uses the computed `alloc_info`
+/// answer, kept for comparison and used when the real device is unavailable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alloc2Mode {
+    Off,
+    Pc,
+    Model,
+}
+
+fn alloc2_mode() -> Alloc2Mode {
+    static MODE: OnceLock<Alloc2Mode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        if !env_flag(&["RTC_DEV_ALLOC2"]) {
+            return Alloc2Mode::Off;
+        }
+        match std::env::var("RTC_DEV_ALLOC2") {
+            Ok(v) if v.eq_ignore_ascii_case("model") => Alloc2Mode::Model,
+            _ => Alloc2Mode::Pc,
+        }
+    })
+}
+
+fn alloc2_enabled() -> bool {
+    alloc2_mode() != Alloc2Mode::Off
+}
+
+/// PC vtable slot of `ID3D12Device8::GetResourceAllocationInfo2` (MEASURED with `alloc2probe`).
+const PC_SLOT_ALLOC2: usize = 68;
+
+type Alloc2Fn = unsafe extern "system" fn(
+    *mut c_void,
+    *mut [u64; 2],
+    u32,
+    u32,
+    *const u8,
+    *mut u8,
+) -> *mut [u64; 2];
+
+/// Caller return address of the current slot-0x360 call, captured by the naked entry.
+static ALLOC2_RET: AtomicUsize = AtomicUsize::new(0);
+
+#[unsafe(naked)]
+unsafe extern "system" fn alloc2_entry() {
+    core::arch::naked_asm!(
+        "mov r10, [rsp]",
+        "mov [rip + {slot}], r10",
+        "jmp {f}",
+        slot = sym ALLOC2_RET,
+        f = sym get_resource_allocation_info2_x,
+    );
+}
+
+/// `RTC_DEV_ALLOC2_TRACE=1`: append every slot-0x360 call to `alloc2.log` with its own file
+/// handle, so the record survives a fault inside the same call (the shared logger buffers).
+fn trace_alloc2(line: &str) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| env_flag(&["RTC_DEV_ALLOC2_TRACE"])) {
+        return;
+    }
+    use std::io::Write as _;
+    let dir = std::env::var("RTC_PROXY_TRACE_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .or_else(|| std::env::var("LOCALAPPDATA").ok().map(|d| format!("{d}\\rtc\\logs")));
+    let Some(dir) = dir else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{dir}\\alloc2.log"))
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+unsafe extern "system" fn get_resource_allocation_info2_x(
+    out: *mut [u64; 2],
+    this: *mut c_void,
+    visible_mask: u32,
+    count: u32,
+    descs: *const u8,
+    info1: *mut u8,
+) -> *mut [u64; 2] {
+    if out.is_null() {
+        return out;
+    }
+    trace_alloc2(&format!(
+        "enter ret={:#x} out={out:p} this={this:p} visible={visible_mask:#x} count={count} \
+         descs={descs:p} info1={info1:p}",
+        ALLOC2_RET.load(Relaxed)
+    ));
+    // Never let the real runtime read a description array this process cannot read.
+    let array_ok = count > 0
+        && count as usize <= MAX_DESCS
+        && readable(descs as usize, count as usize * 64);
+    if !array_ok {
+        unsafe { out.write([u64::MAX, 0]) };
+        dlog!("DEV slot=0x6c alloc2 count={count} descs={descs:p} -> documented failure (array)");
+        trace_alloc2("answer u64::MAX (description array refused)");
+        return out;
+    }
+    // The console tail is what the header predicts; the dump is the measurement behind it.
+    let raw = hex(unsafe { core::slice::from_raw_parts(descs, 64) });
+
+    if alloc2_mode() == Alloc2Mode::Pc && !this.is_null() {
+        let w = unsafe { &*(this as *const DevWrap) };
+        if !w.real.is_null() {
+            let vt = unsafe { *(w.real as *const *const usize) };
+            let f: Alloc2Fn = unsafe { core::mem::transmute(*vt.add(PC_SLOT_ALLOC2)) };
+            let r = unsafe { f(w.real, out, visible_mask, count, descs, info1) };
+            let answer = unsafe { *out };
+            dlog!(
+                "DEV slot=0x6c alloc2 pc visible={visible_mask:#x} count={count} raw={raw} \
+                 -> size={:#x} align={:#x} info1={info1:p}",
+                answer[0], answer[1]
+            );
+            trace_alloc2(&format!(
+                "answer pc size={:#x} align={:#x} raw={raw}",
+                answer[0], answer[1]
+            ));
+            return r;
+        }
+    }
+
+    // Model fallback: the console rules computed in `alloc_info`, never a forward.
+    let n = count as usize;
+    let zero = crate::alloc_info::ResourceDesc1::from_bytes(&[0; 64]);
+    let mut parsed = [zero; MAX_DESCS];
+    for i in 0..n {
+        match unsafe { crate::alloc_info::ResourceDesc1::read(descs.add(i * 64)) } {
+            Some(d) => parsed[i] = d,
+            None => {
+                unsafe { out.write([u64::MAX, 0]) };
+                trace_alloc2("answer u64::MAX (unreadable description)");
+                return out;
+            }
+        }
+    }
+    // A non-null output array must be writable, or the contract cannot be satisfied.
+    if !info1.is_null() && !writable(info1 as usize, n * 24) {
+        unsafe { out.write([u64::MAX, 0]) };
+        dlog!("DEV slot=0x6c alloc2 count={count} info1={info1:p} -> documented failure (info1)");
+        trace_alloc2("answer u64::MAX (info1 not writable)");
+        return out;
+    }
+    let mut bases = [zero.base(); MAX_DESCS];
+    for i in 0..n {
+        bases[i] = parsed[i].base();
+    }
+    let mut places = [crate::alloc_info::Placement::default(); MAX_DESCS];
+    match crate::alloc_info::place_descs(&bases[..n], &mut places[..n]) {
+        Some(total) => {
+            unsafe { out.write([total.size, total.alignment]) };
+            if !info1.is_null() {
+                for i in 0..n {
+                    let p = places[i];
+                    let at = unsafe { info1.add(i * 24) } as *mut u64;
+                    unsafe {
+                        at.write(p.offset);
+                        at.add(1).write(p.alignment);
+                        at.add(2).write(p.size);
+                    }
+                }
+            }
+            dlog!(
+                "DEV slot=0x6c alloc2 model visible={visible_mask:#x} count={count} raw={raw} \
+                 -> size={:#x} align={:#x} info1={info1:p}",
+                total.size, total.alignment
+            );
+            trace_alloc2(&format!(
+                "answer model size={:#x} align={:#x} raw={raw}",
+                total.size, total.alignment
+            ));
+        }
+        None => {
+            // The documented failure value for the whole answer; the array is left alone.
+            unsafe { out.write([u64::MAX, 0]) };
+            dlog!(
+                "DEV slot=0x6c alloc2 model visible={visible_mask:#x} count={count} raw={raw} \
+                 -> documented failure {{u64::MAX, 0}}"
+            );
+            trace_alloc2("answer u64::MAX (documented failure)");
+        }
+    }
     out
 }
 
@@ -2366,6 +2573,11 @@ pub fn install_overrides() {
     if committed3_enabled() {
         set_override(0x7f, create_committed3_x as usize);
     }
+    // Console `GetResourceAllocationInfo2` (slot 0x360, index 108): computed by `alloc_info`.
+    // Off, the slot keeps the logging `E_NOTIMPL` stub the image asserts on (P-0040).
+    if alloc2_enabled() {
+        set_override(0x6c, alloc2_entry as usize);
+    }
     // Console `CreateComputePipelineStateX` (slot 0x1f0): opt-in. Off, the slot keeps the logging
     // E_NOTIMPL stub and the BVH builder throws on it (P-0028). On, the console head is mapped to a
     // PC `D3D12_COMPUTE_PIPELINE_STATE_DESC` and submitted to the real device (P-0029).
@@ -2546,9 +2758,37 @@ const PC_RESOURCE_FLAGS_MASK: u32 = 0x1FF;
 const RESOURCE_FLAG_ALLOW_CROSS_ADAPTER: u32 = 0x10;
 const HEAP_FLAG_SHARED_CROSS_ADAPTER: u32 = 0x20;
 
+/// `RTC_SLOT85_LAYOUT=swizzle`: declare `64KB_STANDARD_SWIZZLE` for a texture placed in a
+/// cross-adapter heap when the console description says UNKNOWN. Opt-in; default OFF.
+fn slot85_layout_swizzle() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| {
+        matches!(std::env::var("RTC_SLOT85_LAYOUT").ok().as_deref(), Some("swizzle"))
+    })
+}
+
+/// `RTC_SLOT85_MSAA=committed`: answer a multisampled placed resource that the tiled
+/// (cross-adapter) heap refuses with a committed resource instead. Opt-in; default OFF.
+fn slot85_msaa_committed() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| {
+        matches!(std::env::var("RTC_SLOT85_MSAA").ok().as_deref(), Some("committed"))
+    })
+}
+
 static SLOT85_CALLS: AtomicU32 = AtomicU32::new(0);
 
 type OpenHeapFn = unsafe extern "system" fn(*mut c_void, *const c_void, *const Guid, *mut *mut c_void) -> i32;
+type CommitFn = unsafe extern "system" fn(
+    *mut c_void,
+    *const u8,
+    u32,
+    *const u8,
+    u32,
+    *const c_void,
+    *const Guid,
+    *mut *mut c_void,
+) -> i32;
 type PlacedFn = unsafe extern "system" fn(
     *mut c_void,   // real device
     *mut c_void,   // heap
@@ -2721,6 +2961,7 @@ unsafe extern "system" fn create_placed_resource_x(
         // Raw view only (PC layout offsets; a console layout is UNKNOWN so nothing is interpreted).
         let w = core::slice::from_raw_parts(desc as *const u32, RESOURCE_DESC_PC_BYTES / 4);
         dlog!("DEV slot=0x85 (#{}) desc words={:x?}", n, w);
+        subst_log(&format!("0x85 #{n} desc words={:x?}", w));
     }
 
     // 2. Which committed region holds `va`?
@@ -2827,6 +3068,10 @@ unsafe extern "system" fn create_placed_resource_x(
             "DEV slot=0x85 (#{}) heap desc size={} bytes ({:#x}) align={:#x} flags={:#x}",
             n, heap_words[0], heap_words[0], heap_words[4], heap_flags
         );
+        subst_log(&format!(
+            "0x85 #{n} heap size={:#x} align={:#x} flags={:#x}",
+            heap_words[0], heap_words[4], heap_flags
+        ));
     }
 
     // 4. Placed resource on a translated copy of the description: game memory is never patched.
@@ -2848,6 +3093,21 @@ unsafe extern "system" fn create_placed_resource_x(
             n, old_flags, pc_flags, heap_flags, dropped
         );
     }
+    // A cross-adapter heap (one opened from an address) only accepts textures with a declared
+    // layout: the PC runtime refuses UNKNOWN with E_INVALIDARG (MEASURED 2026-12-05, the debug
+    // layer names the rule). `RTC_SLOT85_LAYOUT=swizzle` answers 64KB_STANDARD_SWIZZLE for such a
+    // texture; the image's resources on this path are 1x1 1-mip render targets, so the layout is
+    // not observable, but a larger texture would be.
+    let old_layout = unsafe { *(desc as *const u32).add(11) };
+    if slot85_layout_swizzle()
+        && heap_flags & HEAP_FLAG_SHARED_CROSS_ADAPTER != 0
+        && old_layout == 0
+        && desc_copy[0] & 0xffff_ffff != 1
+    {
+        desc_copy[5] = (desc_copy[5] & 0xffff_ffff) | (2u64 << 32); // 64KB_STANDARD_SWIZZLE
+        dlog!("DEV slot=0x85 (#{}) desc layout UNKNOWN -> 64KB_STANDARD_SWIZZLE (cross-adapter heap)", n);
+        subst_log(&format!("0x85 #{n} layout UNKNOWN -> 64KB_STANDARD_SWIZZLE"));
+    }
     let place: PlacedFn = core::mem::transmute(*rvt.add(PC_CREATE_PLACED_RESOURCE));
     let mut res: *mut c_void = null_mut();
     let hr = place(real, heap, heap_offset, desc_copy.as_ptr() as *const c_void, st, clear, iid, &mut res);
@@ -2863,6 +3123,57 @@ unsafe extern "system" fn create_placed_resource_x(
         // because no resource depends on it.)
         if debug_layer_enabled() {
             log_info_queue(real, &format!("0x85 (#{n})"));
+        }
+        // `RTC_SLOT85_MSAA=committed`: a cross-adapter heap is a tiled resource, and this adapter
+        // does not support 4x MSAA for a tiled depth format (MEASURED 2026-12-05:
+        // CheckFeatureSupport MULTISAMPLE_QUALITY_LEVELS with the TILED_RESOURCE flag answers
+        // NumQualityLevels=0 for R32G8X24_TYPELESS at 4x, while the non-tiled query answers 1).
+        // The console accepts it. A committed resource lives in an ordinary heap, where the
+        // adapter does support it; the image's resources on this path are 1x1 dummy targets, so
+        // the pool VA stays unused for them and no GPU-side use changes.
+        let sample_count = unsafe { *(desc as *const u32).add(9) };
+        if slot85_msaa_committed() && sample_count > 1 {
+            let mut committed = [0u64; RESOURCE_DESC_PC_BYTES / 8];
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    desc as *const u8,
+                    committed.as_mut_ptr() as *mut u8,
+                    RESOURCE_DESC_PC_BYTES,
+                );
+            }
+            // Not a cross-adapter heap: drop ALLOW_CROSS_ADAPTER, keep the console layout.
+            committed[6] = (committed[6] & !0xffff_ffff)
+                | (pc_flags & !RESOURCE_FLAG_ALLOW_CROSS_ADAPTER) as u64;
+            let heap_props: [u32; 5] = [1, 0, 0, 0, 0]; // D3D12_HEAP_TYPE_DEFAULT
+            let commit: CommitFn = core::mem::transmute(*rvt.add(27));
+            // The console's 4th argument is a barrier layout, not a PC state bitmask; the raw
+            // value is what the placed call received, and the committed call refuses a
+            // combination of bits (MEASURED: the debug layer names D3D12_RESOURCE_STATES).
+            let committed_state = state_for_layout(state);
+            let mut res2: *mut c_void = null_mut();
+            let hr2 = commit(
+                real,
+                heap_props.as_ptr() as *const u8,
+                0,
+                committed.as_ptr() as *const u8,
+                committed_state,
+                clear,
+                iid,
+                &mut res2,
+            );
+            dlog!(
+                "DEV slot=0x85 (#{}) MSAA {sample_count}x placed failed -> committed state={committed_state:#x} hr={:#x} res={:p}",
+                n, hr2 as u32, res2
+            );
+            subst_log(&format!(
+                "0x85 #{n} MSAA {sample_count}x -> committed state={committed_state:#x} hr={:#x} res={res2:p}",
+                hr2 as u32
+            ));
+            if hr2 >= 0 && !res2.is_null() {
+                release_com(heap);
+                *out = res2;
+                return S_OK;
+            }
         }
         release_com(heap);
         return if hr < 0 { hr } else { E_FAIL };

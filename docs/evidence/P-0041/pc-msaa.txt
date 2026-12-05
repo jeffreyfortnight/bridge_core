@@ -1,0 +1,7 @@
+device hr=0x0
+R8G8B8A8_UNORM samples=4 flags=0 -> hr=0x0 levels=1
+R8G8B8A8_UNORM samples=4 flags=1 -> hr=0x0 levels=1
+R32G8X24_TYPELESS samples=4 flags=0 -> hr=0x0 levels=1
+R32G8X24_TYPELESS samples=4 flags=1 -> hr=0x0 levels=0
+D32_FLOAT_S8X24_UINT samples=4 flags=0 -> hr=0x0 levels=1
+D32_FLOAT_S8X24_UINT samples=4 flags=1 -> hr=0x0 levels=0

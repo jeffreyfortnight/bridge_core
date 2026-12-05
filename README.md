@@ -79,6 +79,10 @@ not a success.
 | `RTC_GFX_VM` | `fail` (default) / `precedent` / `alloc_range` answer to `D3D12ConfigureVirtualMemoryX` |
 | `RTC_CRED_FACTORY` | `object` serves `DStorageGetFactory` from a logging object; default `off`. With `object`, `CreateStatusArray`/`CreateQueue1` return real objects and `Submit` performs Win32 file reads in enqueue order (P-0039); decompression, swizzle and physical-page requests are refused, not approximated |
 | `RTC_SLOT85_HEAP` | `section` opens the heap from the mapped section instead of the VA region |
+| `RTC_SLOT85_LAYOUT` | `swizzle`: a texture placed in a cross-adapter (address-opened) heap with layout UNKNOWN is given `64KB_STANDARD_SWIZZLE`; the PC runtime refuses UNKNOWN there (P-0041) |
+| `RTC_SLOT85_MSAA` | `committed`: a multisampled placed resource that the tiled cross-adapter heap refuses is created as a committed resource instead (the adapter has no tiled 4x MSAA for depth formats); the pool VA stays unused for it (P-0041) |
+| `RTC_DEV_ALLOC2` | `1`/`pc` answers device slot 0x360 (`GetResourceAllocationInfo2`) from the real PC device's `ID3D12Device8` method (PC vtable slot 68; the GDKX header declares both `D3D12_RESOURCE_DESC1` layouts identical); `model` uses the computed `alloc_info` rules instead (P-0041) |
+| `RTC_DEV_ALLOC2_TRACE` | log every slot 0x360 call and answer to `alloc2.log` in the trace directory (survives a fault inside the call) |
 | `RTC_DESC_HEAP_ABI` | translate the descriptor-heap console ABI: slot 14 wrapper and heap handle getters returned in RAX |
 | `RTC_DEV_COMMITTED3` | translate device slot 0x3f8 (`CreateCommittedResource3`) to the PC call (P-0024) |
 | `RTC_SLOT25_ARGS` | answer device slot 0xc8 (`GetResourceAllocationInfo`) with the computed console rules instead of forwarding (P-0023) |

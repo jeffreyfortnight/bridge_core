@@ -1,4 +1,5 @@
-//! alloc_info.rs — the console answer to `GetResourceAllocationInfo` (device slot 0xc8).
+//! alloc_info.rs — the console answer to `GetResourceAllocationInfo` (device slot 0xc8) and
+//! `GetResourceAllocationInfo2` (device slot 0x360).
 //!
 //! Why not forward it: the console method returns `D3D12_RESOURCE_ALLOCATION_INFO` by value
 //! through a hidden first argument and takes `(out, device, visibleMask, count, descs)`
@@ -11,8 +12,8 @@
 //!
 //!   * a buffer takes `Width` bytes;
 //!   * a texture takes whole mip levels over its array slices and sample count;
-//!   * the size is rounded up to 64 KiB, the alignment is `max(desc.Alignment, 64 KiB)`,
-//!     or 4 MiB for a multisampled texture;
+//!   * the size is rounded up to the resource's alignment — 64 KiB, or 4 MiB for a multisampled
+//!     texture (MEASURED on the PC runtime: a 1x1 4x MSAA texture is a whole 4 MiB);
 //!   * an input we cannot classify answers `{ size: u64::MAX, alignment: 0 }` — the documented
 //!     failure value, never a plausible-looking number.
 //!
@@ -24,6 +25,10 @@
 const KIB_64: u64 = 64 << 10;
 const MIB_4: u64 = 4 << 20;
 const FAIL: u64 = u64::MAX;
+
+/// The largest description array either slot answers. The image asks with one; a larger array is
+/// refused honestly instead of being truncated.
+pub const MAX_DESCS: usize = 8;
 
 const DIMENSION_BUFFER: u32 = 1;
 
@@ -80,6 +85,84 @@ impl ResourceDesc {
         // 0 means "the full chain" in D3D12; cap it the way the runtime does.
         if self.mip_levels == 0 { 32 } else { u32::from(self.mip_levels) }
     }
+}
+
+/// `D3D12_RESOURCE_DESC1`, 64 bytes. GDKX `d3d12_xs.h` (10.0.26100.9661) declares exactly the PC
+/// fields, including the `D3D12_MIP_REGION SamplerFeedbackMipRegion` tail: 52 + 12 = 64
+/// (MEASURED-reading, `docs/evidence/P-0041/`). The first 56 bytes are the base description, so
+/// every rule in `for_desc` applies unchanged; the tail is carried but not interpreted.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ResourceDesc1 {
+    pub dimension: u32,
+    pub alignment: u64,
+    pub width: u64,
+    pub height: u32,
+    pub depth_or_array_size: u16,
+    pub mip_levels: u16,
+    pub format: u32,
+    pub sample_count: u32,
+    pub sample_quality: u32,
+    pub layout: u32,
+    pub flags: u32,
+    pub sampler_feedback_mip_region: [u32; 3],
+}
+
+const _: () = assert!(core::mem::size_of::<ResourceDesc1>() == 64);
+
+impl ResourceDesc1 {
+    pub unsafe fn read(at: *const u8) -> Option<Self> {
+        if at.is_null() || !crate::devwrap::readable(at as usize, 64) {
+            return None;
+        }
+        let mut bytes = [0u8; 64];
+        unsafe { core::ptr::copy_nonoverlapping(at, bytes.as_mut_ptr(), 64) };
+        Some(Self::from_bytes(&bytes))
+    }
+
+    pub fn from_bytes(bytes: &[u8; 64]) -> Self {
+        let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let u64_at = |o: usize| u64::from_le_bytes(bytes[o..o + 8].try_into().unwrap());
+        let u16_at = |o: usize| u16::from_le_bytes(bytes[o..o + 2].try_into().unwrap());
+        Self {
+            dimension: u32_at(0),
+            alignment: u64_at(8),
+            width: u64_at(16),
+            height: u32_at(24),
+            depth_or_array_size: u16_at(28),
+            mip_levels: u16_at(30),
+            format: u32_at(32),
+            sample_count: u32_at(36),
+            sample_quality: u32_at(40),
+            layout: u32_at(44),
+            flags: u32_at(48),
+            sampler_feedback_mip_region: [u32_at(52), u32_at(56), u32_at(60)],
+        }
+    }
+
+    pub fn base(&self) -> ResourceDesc {
+        ResourceDesc {
+            dimension: self.dimension,
+            alignment: self.alignment,
+            width: self.width,
+            height: self.height,
+            depth_or_array_size: self.depth_or_array_size,
+            mip_levels: self.mip_levels,
+            format: self.format,
+            sample_count: self.sample_count,
+            sample_quality: self.sample_quality,
+            layout: self.layout,
+            flags: self.flags,
+        }
+    }
+}
+
+/// One resource's place in the combined allocation (`D3D12_RESOURCE_ALLOCATION_INFO1`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Placement {
+    pub offset: u64,
+    pub alignment: u64,
+    pub size: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -173,27 +256,43 @@ pub fn for_desc(desc: &ResourceDesc) -> Option<AllocInfo> {
     if !alignment.is_power_of_two() {
         return None;
     }
-    Some(AllocInfo { size: round_up(bytes, KIB_64)?, alignment })
+    // The allocation is rounded to the resource's own alignment, not merely to 64 KiB: the PC
+    // runtime answers a 1x1 4x MSAA texture with 4 MiB (MEASURED 2026-12-05, `alloc2probe`),
+    // and a placed resource cannot live in a smaller heap.
+    Some(AllocInfo { size: round_up(bytes, alignment)?, alignment })
 }
 
 /// The console's answer for an array of descriptions: one allocation holding all of them,
-/// each starting at a multiple of its own alignment.
-pub fn for_descs(descs: &[ResourceDesc]) -> AllocInfo {
+/// each starting at a multiple of its own alignment. `out[i]` receives resource `i`'s place;
+/// `None` (and a caller-visible failure) when a description cannot be classified or the array
+/// does not fit the caller's slice.
+pub fn place_descs(descs: &[ResourceDesc], out: &mut [Placement]) -> Option<AllocInfo> {
+    if out.len() < descs.len() {
+        return None;
+    }
     let mut total = 0u64;
     let mut alignment = 1u64;
-    for desc in descs {
-        let Some(one) = for_desc(desc) else { return FAILED };
-        let offset = match round_up(total, one.alignment) {
-            Some(v) => v,
-            None => return FAILED,
-        };
-        total = match offset.checked_add(one.size) {
-            Some(v) => v,
-            None => return FAILED,
-        };
+    for (i, desc) in descs.iter().enumerate() {
+        let one = for_desc(desc)?;
+        let offset = round_up(total, one.alignment)?;
+        out[i] = Placement { offset, alignment: one.alignment, size: one.size };
+        total = offset.checked_add(one.size)?;
         alignment = alignment.max(one.alignment);
     }
-    if total == 0 { FAILED } else { AllocInfo { size: total, alignment } }
+    let size = round_up(total, KIB_64)?;
+    if size == 0 { None } else { Some(AllocInfo { size, alignment }) }
+}
+
+/// The same answer without the per-resource offsets (slot `0xc8` does not ask for them).
+pub fn for_descs(descs: &[ResourceDesc]) -> AllocInfo {
+    let mut places = [Placement::default(); MAX_DESCS];
+    if descs.len() > MAX_DESCS {
+        return FAILED;
+    }
+    match place_descs(descs, &mut places[..descs.len()]) {
+        Some(answer) => answer,
+        None => FAILED,
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +362,14 @@ mod tests {
         let one = for_desc(&desc(3, 1920, 1080, 28, 1, 4)).unwrap();
         assert_eq!(one.alignment, MIB_4);
         assert!(one.size >= 1920 * 1080 * 4 * 4);
+    }
+
+    #[test]
+    fn a_tiny_multisampled_texture_takes_a_whole_4_mib() {
+        // MEASURED 2026-12-05 (`alloc2probe`, real PC device): 1x1 R8G8B8A8 4x MSAA answers
+        // { size: 0x400000, alignment: 0x400000 }, not 64 KiB.
+        let one = for_desc(&desc(3, 1, 1, 28, 1, 4)).unwrap();
+        assert_eq!(one, AllocInfo { size: MIB_4, alignment: MIB_4 });
     }
 
     #[test]
@@ -342,5 +449,60 @@ mod tests {
     fn the_failure_sentinel_has_a_nonzero_high_word() {
         // The image breaks when the high dword is zero (IMG+0x344196), so the sentinel passes it.
         assert_ne!((FAILED.size >> 32) as u32, 0);
+    }
+
+    #[test]
+    fn desc1_layout_matches_the_gdkx_header() {
+        // GDKX d3d12_xs.h: Dimension, Alignment, Width, Height, DepthOrArraySize, MipLevels,
+        // Format, SampleDesc, Layout, Flags, D3D12_MIP_REGION — 52 + 12 = 64.
+        assert_eq!(core::mem::size_of::<ResourceDesc1>(), 64);
+        assert_eq!(core::mem::offset_of!(ResourceDesc1, flags), 48);
+        assert_eq!(core::mem::offset_of!(ResourceDesc1, sampler_feedback_mip_region), 52);
+        let mut bytes = [0u8; 64];
+        bytes[0..4].copy_from_slice(&3u32.to_le_bytes());
+        bytes[16..24].copy_from_slice(&3840u64.to_le_bytes());
+        bytes[24..28].copy_from_slice(&2160u32.to_le_bytes());
+        bytes[32..36].copy_from_slice(&28u32.to_le_bytes());
+        bytes[52..56].copy_from_slice(&7u32.to_le_bytes());
+        let d = ResourceDesc1::from_bytes(&bytes);
+        assert_eq!(d.base().dimension, 3);
+        assert_eq!(d.base().width, 3840);
+        assert_eq!(d.base().height, 2160);
+        assert_eq!(d.base().format, 28);
+        assert_eq!(d.sampler_feedback_mip_region[0], 7);
+    }
+
+    #[test]
+    fn a_single_description_starts_at_zero() {
+        let mut places = [Placement::default(); 1];
+        let total = place_descs(&[desc(1, 4096, 1, 0, 0, 1)], &mut places).unwrap();
+        assert_eq!(places[0], Placement { offset: 0, alignment: KIB_64, size: KIB_64 });
+        assert_eq!(total, AllocInfo { size: KIB_64, alignment: KIB_64 });
+    }
+
+    #[test]
+    fn each_placement_lands_on_its_own_alignment() {
+        let a = desc(3, 3840, 2160, 28, 1, 1); // 64 KiB aligned
+        let b = desc(3, 1920, 1080, 28, 1, 4); // 4 MiB aligned
+        let mut places = [Placement::default(); 2];
+        let total = place_descs(&[a, b], &mut places).unwrap();
+        assert_eq!(places[0].offset, 0);
+        assert_eq!(places[0].size % KIB_64, 0);
+        assert_eq!(places[1].offset % MIB_4, 0);
+        assert!(places[1].offset >= places[0].size);
+        assert_eq!(total.size, places[1].offset + places[1].size);
+        assert_eq!(total.alignment, MIB_4);
+    }
+
+    #[test]
+    fn a_short_placement_slice_is_refused() {
+        let mut places = [Placement::default(); 1];
+        assert!(place_descs(&[desc(1, 64, 1, 0, 0, 1); 2], &mut places).is_none());
+    }
+
+    #[test]
+    fn more_descriptions_than_the_slot_answers_are_refused() {
+        let one = desc(1, 64, 1, 0, 0, 1);
+        assert_eq!(for_descs(&[one; MAX_DESCS + 1]), FAILED);
     }
 }

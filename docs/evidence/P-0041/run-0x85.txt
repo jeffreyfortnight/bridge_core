@@ -1,0 +1,16 @@
+0x85 #1 heap size=0xb900000 align=0x10000 flags=0x421
+0x85 #1 CreatePlacedResource hr=0x0 res=0x250d5671050 off=0xb00000 device_reason=0x0
+0x85 #2 desc words=[3, 0, 0, 0, 1, 0, 1, 10001, 1c, 4, 0, 0, 1, 0]
+0x85 #2 section lookup found=0 section=0x0 off=0x0
+0x85 #2 OpenExistingHeapFromAddress hr=0x0 heap=0x250dba318c0
+0x85 #2 heap size=0x89700000 align=0x10000 flags=0x421
+0x85 #2 layout UNKNOWN -> 64KB_STANDARD_SWIZZLE
+0x85 #2 CreatePlacedResource hr=0x80070057 res=0x0 off=0xe800000 device_reason=0x0
+0x85 #2 MSAA 4x -> committed state=0xc0 hr=0x0 res=0x250ff4c9e50
+0x85 #3 desc words=[3, 0, 0, 0, 1, 0, 1, 10001, 13, 4, 0, 0, 2, 0]
+0x85 #3 section lookup found=0 section=0x0 off=0x0
+0x85 #3 OpenExistingHeapFromAddress hr=0x0 heap=0x250dba2ebc0
+0x85 #3 heap size=0x89700000 align=0x10000 flags=0x421
+0x85 #3 layout UNKNOWN -> 64KB_STANDARD_SWIZZLE
+0x85 #3 CreatePlacedResource hr=0x80070057 res=0x0 off=0xec00000 device_reason=0x0
+0x85 #3 MSAA 4x -> committed state=0xc0 hr=0x0 res=0x250ff4caaa0

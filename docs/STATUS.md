@@ -1,12 +1,12 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-05 (P-0040). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-05 (P-0041). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
 
 E1k — the image must live past its first tick (`PFIRST` in the log). `IDENT` and `PATCH` are confirmed.
-Twenty-seven walls are closed, one line each in `docs/HISTORY.md`. **E1k is not closed.**
+Twenty-eight walls are closed, one line each in `docs/HISTORY.md`. **E1k is not closed.**
 
 ## Current wall
 
@@ -17,6 +17,7 @@ Twenty-seven walls are closed, one line each in `docs/HISTORY.md`. **E1k is not 
 | + linear `XGCreateTextureComputer` (`RTC_TEX_COMPUTER=linear`, P-0038) | `IMG+0x28c95ce`, `int3` | the image's DStorage factory (`IDStorageFactoryX2`) answered `E_NOTIMPL` to `CreateQueue1`; the image asserts on a failed queue creation |
 | + real queue and status-array objects (`RTC_CRED_FACTORY=object`, P-0039) | `IMG+0xf2cc4b`, `int3` | `XMemMapPhysicalPagesScatter` maps 6720 single pages into the 24 GiB `MAPPABLE` reservation and returns `FALSE`/487: the reservation is a plain `MEM_RESERVE`, so a section view cannot claim a 64 KiB page inside it |
 | + late placeholder conversion (`RTC_MAP_PLACEHOLDER=late`, P-0040) | `IMG+0xabfe1b`, `int3` | the scatter map succeeds (`ret=1`), 3677 zlib reads are inflated (`failures=0`), then the image calls device slot `0x360` = `GetResourceAllocationInfo2` and asserts on our `E_NOTIMPL` |
+| + real `GetResourceAllocationInfo2` (P-0041) | `IMG+0x2474ce1`, `int3` | slot `0x360` is answered by the real PC device's `ID3D12Device8` method (console 108 = PC 68, `RTC_DEV_ALLOC2=1`); the image passes `0xabfe1b`. Its two 1x1 4x MSAA dummy targets then fail to place in the tiled cross-adapter heap (tiled 4x MSAA depth is unsupported on this adapter); with `RTC_SLOT85_MSAA=committed` they exist, and the image calls **undocumented device slot `0x8b` (139)** with `(this, ?, 0, 0)` and asserts on `E_NOTIMPL` |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -24,19 +25,23 @@ What the image does before the stop, all MEASURED: allocates 99776 pages, reserv
 **17 `IDStorageQueueX1` objects and 17 `IDStorageStatusArrayX` objects** (`capacity=4159`,
 `priority=2`, `options=1` = auto-submit disabled, name `"fiDeviceDirectStorage"`), then scatter-maps
 6720 pages into the 24 GiB `MAPPABLE` reservation, enqueues **3677 zlib-compressed file reads**
-(`dst_size=0x10000`, `src_size` ~0x45xx) and inflates all of them (`failures=0`), then asserts on
-`GetResourceAllocationInfo2`. `RTC_PHYS_MAP_RUNS=1` does not move the stop.
+(`dst_size=0x10000`, `src_size` ~0x45xx) and inflates all of them (`failures=0`), asks
+`GetResourceAllocationInfo2` twice for 1x1 4x MSAA render-target/depth descriptions, creates both
+dummy targets (committed fallback), then asserts on slot `0x8b`. `RTC_PHYS_MAP_RUNS=1` does not move
+the stop.
 
 ## Reproduction
 
     RTC_FRAMEPACE_X=1 RTC_GFX_DEVICE=real RTC_GFX_VM=precedent RTC_CRED_FACTORY=object \
-    RTC_DEV_SLOT85_IMPL=1 RTC_SLOT85_HEAP=section RTC_PHYS_MAP_ALIGN=reservation \
+    RTC_DEV_SLOT85_IMPL=1 RTC_SLOT85_HEAP=section RTC_SLOT85_LAYOUT=swizzle \
+    RTC_SLOT85_MSAA=committed RTC_PHYS_MAP_ALIGN=reservation RTC_DEV_ALLOC2=1 \
     RTC_DESC_HEAP_ABI=1 RTC_DESC_HEAP_SKIP_ASSERT=1 RTC_SLOT25_ARGS=1 RTC_DEV_COMMITTED3=1 \
     RTC_SPAN_SKIP_ASSERT=1 RTC_DIAG_CPP_THROW=1 RTC_DEV_COMPUTE_PSO=1 \
     RTC_DEV_COMPUTE_PSO_SUBSTITUTE=0x9568 RTC_DEV_CMDSIG_XLAT=1 RTC_DEV_PAGE_POOL=1 \
     RTC_DEV_SAMPLER_UNBOUNDED=1 RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1 \
     RTC_DIAG_ROOT_SIG=1 RTC_DEV_CBV_RAW=1 RTC_TEX_COMPUTER=linear RTC_MAP_PLACEHOLDER=late \
-    [RTC_PHYS_MAP_RUNS=1] [RTC_DIAG_ALLOC_TABLE=1] [RTC_D3D12_DEBUG=1|2]
+    [RTC_DEV_ALLOC2=model] [RTC_DEV_ALLOC2_TRACE=1] [RTC_PHYS_MAP_RUNS=1] [RTC_DIAG_ALLOC_TABLE=1] \
+    [RTC_D3D12_DEBUG=1|2]
 
 Dropping `RTC_GFX_DEVICE=real` or `RTC_GFX_VM=precedent` stops at `IMG+0x1e1cfe9` with `E_NOTIMPL` — a
 false wall. Run with `.workbuddy-ai/tmp/run2.ps1`; logs: `%LOCALAPPDATA%/rtc/logs` (`substitute.log` is
@@ -82,9 +87,10 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. Device slot `0x360` (`GetResourceAllocationInfo2`): the image asks with `visibleMask=1`,
-   `numDescs=1` and a DESC1 array. A blind forward to the real device's slot 108 crashed (AV at
-   `0x3`), so it needs the same console-DESC1 translation as slot `0xc8` (P-0023).
+1. Device slot `0x8b` (139): undocumented in the GDKX 10.0.26100 `d3d12_xs.h` tables (they end at
+   `QueryBVHStatsCPUX`, slot 138). The image calls it as `(this, ?, 0, 0)` at `IMG+0x2474cc0` and
+   breaks at `IMG+0x2474ce0` when the HRESULT is negative. Identify it before answering: dump the
+   arguments and the return address, then search the GDKX docs for a matching signature.
 2. Then E1k: `PFIRST`; then E2: present hook, `F` line, p50/p95/p99.
 
 ## Risks
@@ -100,6 +106,19 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
   but a thread that grabs the VA between free and re-reserve makes the map fail honestly.
 - `RTC_MAP_PLACEHOLDER=1|head` stays an experiment: the image's init rejects a placeholder-backed
   reservation at `IMG+0x19f4f58`, even with a committed RW head page.
+- `RTC_SLOT85_MSAA=committed` answers a multisampled placed resource with a committed resource: the
+  pool VA stays unused for it, so a title that later reads that VA on the CPU would see nothing. The
+  resources measured on this path are 1x1 dummy render targets, not pool data.
+- `RTC_SLOT85_LAYOUT=swizzle` declares `64KB_STANDARD_SWIZZLE` where the console description says
+  UNKNOWN, only in a cross-adapter heap. On the 1x1 1-mip targets measured the layout is not
+  observable; a larger texture filled through the pool would be.
+- `RTC_DEV_ALLOC2=1` asks the real PC device for the allocation answer. That is the answer a placed
+  resource on this host must satisfy, but it is adapter-specific: the console may answer differently,
+  and the image's own heap arithmetic would then differ (it is the image's only source, so it stays
+  self-consistent).
+- The computed allocation model (`RTC_DEV_ALLOC2=model`) rounds MSAA sizes to 4 MiB (MEASURED on the
+  PC runtime) but does not reproduce the PC runtime's texture padding for odd heights
+  (`1920x1080` -> `0x870000`, the model -> `0x7F0000`). Do not use it to size a heap on this host.
 - Two console asserts are skipped (`RTC_DESC_HEAP_SKIP_ASSERT`, `RTC_SPAN_SKIP_ASSERT`); each skip is
   logged, but a later fault that depends on either invariant surfaces far from the skip.
 - `RTC_GFX_VM=precedent` writes third-party console GPU VA bounds (`0x80000000`..`0x27d8000000`).
@@ -128,6 +147,14 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
   zlib and PC DirectStorage is absent. The 24 GiB `MAPPABLE` reservation is converted to a
   placeholder at its first map (`RTC_MAP_PLACEHOLDER=late`), not at reserve time: the image's init
   rejects placeholders.
+- P-0041: the console device vtable is exactly the GDKX `d3d12_xs.h` function tables after the 7
+  `IUnknown`/`ID3D12Object` entries. Console slot 108 = `GetResourceAllocationInfo2`; its PC
+  counterpart is slot 68. `D3D12_RESOURCE_DESC1` and `D3D12_RESOURCE_ALLOCATION_INFO1` are identical
+  on both sides, so the call is forwarded with unchanged arguments to PC slot 68, not to PC slot 108
+  (that raw forward was the AV). The computed model stays as `RTC_DEV_ALLOC2=model`.
+- P-0041: a cross-adapter heap is a tiled resource; this adapter has no tiled 4x MSAA for
+  `R32G8X24_TYPELESS` (MEASURED: quality levels 0 with the tiled flag, 1 without). Multisampled
+  placed resources that the heap refuses are created as committed resources (`RTC_SLOT85_MSAA`).
 - MIT licence; the local repository is the source of truth and is published as-is. Real project,
   image and module names are tracked; only personal account paths and secrets stay out. The generated
   mirror and `tools/publish.py` are retired (owner decision, 2026-12-05).
