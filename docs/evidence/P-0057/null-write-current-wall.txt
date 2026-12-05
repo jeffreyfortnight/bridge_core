@@ -1,0 +1,19 @@
+# P-0057 MEASURED: fence fix clears the fence thread; next wall is a NULL write
+# Dump: a435f4c2-3c6f-4600-8dd0-d47185027683.dmp (22:40 run, after fence+texture fix)
+
+fault (thread 0:028): game_scarlett_master+0x2215c35
+  0x2215c35  c7042500000000 00000000  mov dword ptr [0],0   ; WRITE to NULL -> AV
+  rcx=0x004189374bc6a7f0 (handle-like), rbx=0
+
+# substitute.log tail: a long `list slot=0x9 off=0x48` descriptor loop (rcx=this, rdx=0,
+# r8=heap, r9=0), interspersed with `descriptor increment type=0 -> 32`, then the NULL write.
+
+# Reading: this is a DIFFERENT thread from the fence crash (0:042). The P-0057 fence fix
+# (GetGpuAddressX mirror) cleared the fence thread; the texture-fallback refinement cleared the
+# RT-texture assert thread; this descriptor-loop thread still writes to a NULL base. E1k needs
+# ALL threads to live past the first tick, so the phase stays open.
+
+# Progression this session (each fix reveals the next wall):
+#   pre-P-0057 : fence slot 0xc GetGpuAddressX -> E_NOTIMPL deref (thread 0:042)
+#   +fence fix : RT texture refused (patch B) -> int3 +0xcc2936 (texture thread)
+#   +tex refine: NULL write in list slot 0x9 descriptor loop (thread 0:028)  <-- current

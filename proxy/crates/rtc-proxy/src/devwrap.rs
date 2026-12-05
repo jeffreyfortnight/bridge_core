@@ -3253,10 +3253,14 @@ unsafe extern "system" fn create_placed_resource_x(
         let sample_count = unsafe { *(desc as *const u32).add(9) };
         let width = unsafe { *(desc as *const u64).add(2) }; // D3D12_RESOURCE_DESC::Width @16
         let height = unsafe { *(desc as *const u32).add(6) }; // Height @24
-        // Only the MEASURED safe case: multisampled RT/DS the tiled heap refuses (1x1 dummies today).
-        // A non-MSAA refused texture may be CPU-uploaded through the pool VA; committing it would
-        // silently decouple the pool VA and blank the texture (owner: no picture-quality loss).
-        if slot85_msaa_committed() && dimension != 1 && sample_count > 1 {
+        let res_flags = unsafe { *(desc as *const u32).add(12) }; // Flags @48
+        // MEASURED (P-0057 run): the cross-adapter heap refuses the title's real RT targets
+        // (3840x2160, 2560x1440, flags 0x300001/0x300005 = RENDER_TARGET + console bits). A
+        // GPU-rendered texture (RT/UAV/DS) is pixel-identical when committed, so committing it is
+        // quality-safe. Only a PLAIN texture (no RT/UAV/DS flag) may be CPU-uploaded through the
+        // pool VA; committing that would decouple the pool VA and blank it -> honest refusal.
+        let gpu_rendered = res_flags & 0x7 != 0; // D3D12_RESOURCE_FLAG RT|UAV|DEPTH_STENCIL
+        if slot85_msaa_committed() && dimension != 1 && (sample_count > 1 || gpu_rendered) {
             let mut committed = [0u64; RESOURCE_DESC_PC_BYTES / 8];
             unsafe {
                 core::ptr::copy_nonoverlapping(
@@ -3310,7 +3314,7 @@ unsafe extern "system" fn create_placed_resource_x(
         }
         // A refused non-MSAA texture (or committed fallback failed): fail honestly and log the full
         // desc so the next such refusal is measured, not guessed (owner: no silent quality loss).
-        if dimension != 1 && !(slot85_msaa_committed() && sample_count > 1) {
+        if dimension != 1 && !(slot85_msaa_committed() && (sample_count > 1 || gpu_rendered)) {
             let fmt = unsafe { *(desc as *const u32).add(8) }; // Format @32
             let flags = unsafe { *(desc as *const u32).add(12) }; // Flags @48
             crate::devwrap::diag_line(&format!(

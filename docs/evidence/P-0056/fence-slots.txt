@@ -1,7 +1,7 @@
-# Console (GDKX d3d12_xs.h) ID3D12Fence function-table slot map
+# Console (GDKX d3d12_xs.h) ID3D12Fence / ID3D12Fence1 function-table slot map
 
 Source: C:\unreal_project\bridge_core\.workbuddy-ai\tmp\gdkx\d3d12_xs.h (extracted from
-Xbox-DEV-2026-10-Microsoft-GDKX-10.0.26100.9661.zip, MarkdownDocsOnly/header).
+Xbox-DEV-2026-10-Microsoft-GDKX-10.0.26100.9661.zip).
 MEASURED by reading the header struct chain (line numbers cited).
 
 ## Slot chain (each struct appends after the previous)
@@ -14,19 +14,19 @@ MEASURED by reading the header struct chain (line numbers cited).
     slot 8  (0x8)  = GetCompletedValue(pFence) -> UINT64
     slot 9  (0x9)  = SetEventOnCompletion(pFence, Value, hEvent) -> HRESULT
     slot 10 (0xa)  = Signal(pFence, Value) -> HRESULT
+- D3D12Fence1_Function_Table (line 18196) — ID3D12Fence1 : ID3D12Fence:
+    slot 11 (0xb)  = GetCreationFlags(pFence) -> D3D12_FENCE_FLAGS
+    slot 12 (0xc)  = GetGpuAddressX(pFence) -> D3D12_GPU_VIRTUAL_ADDRESS
 
-## Consequence for the P-0055 post-tick wall
-- The console fence vtable has ONLY slots 0..10. Slot 0xc (12) is OUT OF BOUNDS.
-- The run logs show `high_slot FENCE slot=0xc off=0x60 -> E_NOTIMPL` with this=0xc0007.
-  0xc0007 is a SMALL HANDLE, not one of our Box wrappers (those are 0x1e.../0x1c... heap
-  addresses). So the image is NOT calling a method on our wrapped ID3D12Fence: it is
-  indexing a vtable at/through the handle 0xc0007 and reaching our high stub by accident,
-  then the AV reads [0xc0007] in d3d12_xs.dll.
-- This is a fence-MODEL mismatch (handle vs COM pointer), not a single missing slot forward.
-  Fixing it needs the image's fence-creation path measured (does it call device CreateFence
-  slot 36 / a console CreateFenceX, and what do we return?), then a handle<->object
-  translation like the queue/list object unwrap — NOT a 1:1 slot forward.
+## CORRECTION (2026-12-05, P-0057)
+The earlier P-0056 note "console fence table has ONLY slots 0..10, slot 0xc is OOB" was WRONG:
+it read only the base D3D12Fence_Function_Table and missed the ID3D12Fence1 extension. Slot 0xc
+(12) is `GetGpuAddressX` — it returns the GPU virtual address of the fence's value word. On the
+console (unified memory) that GPU address is also CPU-readable, so a title can spin on it directly
+(like the larp contract, REPORTED/UNTRUSTED, now corroborated by our own GDKX header). The
+post-tick crash is the title calling GetGpuAddressX (slot 0xc) and our stub answering E_NOTIMPL,
+so the title never gets a valid value-word address to monitor.
 
-## PC ID3D12Fence vtable (d3d12.h) for comparison
-  0..2 IUnknown, 3..6 ID3D12Object, 7 GetDevice, 8 GetCompletedValue,
-  9 SetEventOnCompletion, 10 Signal  (identical shape to console for 8/9/10).
+## Fix direction (clean-room, P-0057, pending image measurement)
+Keep the real PC fence for GPU sync; add a per-fence CPU-readable value mirror; slot 0xc returns
+the mirror's GPU VA; update the mirror as the value advances. NOT a GPL port — our own code.

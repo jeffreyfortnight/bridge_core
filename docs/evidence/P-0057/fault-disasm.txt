@@ -1,0 +1,25 @@
+# P-0057 MEASURED: image dereferences GetGpuAddressX result as a CPU pointer
+# Dump: bdbc22c2-6d0e-42dd-a5d6-2f3ea37ab094.dmp (21:44 run), image base 0x7ff6`269e0000
+# cdb: .ecxr; u 0x00007ff62b990ad0
+
+fault: game_scarlett_master+0x4fb0b03  488b17   mov rdx,qword ptr [rdi]
+  rdi=0x0000000080004001  (= E_NOTIMPL)  -> AV reading 0x80004001
+
+image code around the fault:
+0x4fb0ad0  push r15,r14,r13,r12,rsi,rdi,rbp,rbx; sub rsp,58h
+0x4fb0ae0  mov  rax,[rcx]            ; rcx = fence object, rax = its vtable
+0x4fb0ae9  mov  rsi,rdx
+0x4fb0aec  call qword ptr [rax+60h]  ; CALL fence vtable slot 0xc (0x60/8 = 12) = GetGpuAddressX
+0x4fb0aef  mov  r14,[r15]
+0x4fb0af2  mov  r12,[r15+8]
+0x4fb0afb  mov  rdi,rax              ; rdi = GetGpuAddressX return = E_NOTIMPL (our stub)
+0x4fb0afe  call 0x10a2a0
+0x4fb0b03  mov  rdx,[rdi]            ; deref the "GPU address" as CPU memory -> crash
+
+# Reading: the title calls fence slot 0xc (GetGpuAddressX, GDKX d3d12_xs.h line 18203) and
+# dereferences the returned value as a CPU pointer (console unified memory). Our E_NOTIMPL
+# return (0x80004001) is treated as the value-word address. Fix: return a CPU-readable mirror.
+
+# Fix (P-0057, clean-room): objwrap fence_get_gpu_address returns a per-fence CPU mirror (aux);
+# fence_get_creation_flags (slot 0xb) forwards; fence_signal (0xa) + queue_signal (0x10) update
+# the mirror. No GPL code copied.

@@ -556,6 +556,9 @@ unsafe extern "system" fn queue_signal(this: *mut c_void, fence: *mut c_void, va
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> i32 =
         core::mem::transmute(*vt.add(14));
     let hr = f(w.real, unwrap(fence), value);
+    // Mirror the signalled value into the fence's CPU word so a title spinning on the
+    // GetGpuAddressX address observes it (the GPU will also write the real fence).
+    set_fence_mirror(fence, value);
     crate::devwrap::diag_line(&format!(
         "queue slot=0x10 Signal fence={fence:p} value={value:#x} -> hr={:#x} (PC slot 14)",
         hr as u32
@@ -621,6 +624,77 @@ unsafe extern "system" fn queue_get_desc(this: *mut c_void, out: *mut u8) {
     let f: unsafe extern "system" fn(*mut c_void, *mut u8) =
         core::mem::transmute(*vt.add(18));
     f(w.real, out);
+}
+
+/// Console ID3D12Fence1 slot 0xb = `GetCreationFlags`; PC has the same shape (slot 11). The
+/// console fences we create use flags=0x1; report NONE so the title's capability check passes.
+unsafe extern "system" fn fence_get_creation_flags(this: *mut c_void) -> u32 {
+    if this.is_null() {
+        return 0;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return 0;
+    }
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*vt.add(11));
+    f(w.real)
+}
+
+/// Console ID3D12Fence1 slot 0xc = `GetGpuAddressX`: returns the GPU virtual address of the
+/// fence's value word. On the console (unified memory) that address is CPU-readable and the
+/// title spins on it (MEASURED: image `call [rax+0x60]` then `mov rdx,[rdi]`). PC fences have
+/// no such word, so we back it with a per-fence CPU mirror (stored in `aux`); the title reads
+/// the mirror and sees the value advance. Clean-room, not a GPL port.
+unsafe extern "system" fn fence_get_gpu_address(this: *mut c_void) -> u64 {
+    if this.is_null() {
+        return 0;
+    }
+    let w = &mut *(this as *mut ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE {
+        return 0;
+    }
+    if w.aux == 0 {
+        let mirror = Box::into_raw(Box::new(0u64));
+        w.aux = mirror as u64;
+    }
+    w.aux
+}
+
+/// Update a fence's CPU value mirror from a known signalled value (CPU Signal path). No-op if
+/// the fence has no mirror yet (the title has not asked for the GPU address).
+pub unsafe fn set_fence_mirror(this: *mut c_void, value: u64) {
+    if this.is_null() {
+        return;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.aux == 0 {
+        return;
+    }
+    if readable(w.aux as usize, 8) {
+        *(w.aux as *mut u64) = value;
+    }
+}
+
+/// Console fence slot 0xa = `Signal(value)`; PC 10. Update the CPU mirror first so a title
+/// spinning on the GPU-address word sees the value, then forward to the real PC fence.
+unsafe extern "system" fn fence_signal(this: *mut c_void, value: u64) -> i32 {
+    if this.is_null() {
+        return E_POINTER;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return E_POINTER;
+    }
+    set_fence_mirror(this, value);
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void, u64) -> i32 = core::mem::transmute(*vt.add(10));
+    let hr = f(w.real, value);
+    crate::devwrap::diag_line(&format!(
+        "fence slot=0xa Signal value={value:#x} -> hr={:#x} (PC slot 10)",
+        hr as u32
+    ));
+    hr
 }
 
 unsafe extern "system" fn queue_execute_command_lists(
@@ -1005,6 +1079,10 @@ fn rebuild(kind: Kind) {
             0x12 if kind == Kind::Queue => queue_timestamp_frequency as usize,
             0x13 if kind == Kind::Queue => queue_clock_calibration as usize,
             0x1c if kind == Kind::Queue => queue_get_desc as usize,
+            // Console ID3D12Fence1: 0xb GetCreationFlags, 0xc GetGpuAddressX (value-word VA).
+            0x0b if kind == Kind::Fence => fence_get_creation_flags as usize,
+            0x0c if kind == Kind::Fence => fence_get_gpu_address as usize,
+            0x0a if kind == Kind::Fence => fence_signal as usize,
             // List: forward through the per-slot name map (docs/evidence/P-0046/gcl-map.md).
             // A console-only slot (-1) or the sync markers fall through to the high stub, which
             // answers E_NOTIMPL (sync markers 131/132 -> S_OK in log_high).
@@ -1231,5 +1309,30 @@ mod gcl_map_tests {
         assert_eq!(LIST_PC_MAP[0x1b], 27); // ExecuteBundle -> PC 27
         // rebuild() routes these to the object-arg-unwrapping wrappers, not FWD_LIST_MAP.
         // (Verified by the run: the D3D12Core C++ throw disappears.)
+    }
+
+    #[test]
+    fn fence_gpu_address_mirror_is_stable_and_updates() {
+        use core::sync::atomic::AtomicU32;
+        let mut w = ObjWrap {
+            vtbl: core::ptr::null(),
+            real: core::ptr::null_mut(),
+            refs: AtomicU32::new(1),
+            freed: AtomicU32::new(0),
+            magic: MAGIC_BASE | Kind::Fence as u64,
+            asked_iid: ZERO_GUID,
+            aux: 0,
+        };
+        let p = &mut w as *mut ObjWrap as *mut c_void;
+        let a = unsafe { fence_get_gpu_address(p) };
+        assert!(a != 0, "GetGpuAddressX must return a non-null value-word address");
+        assert_eq!(unsafe { fence_get_gpu_address(p) }, a, "address must be stable");
+        assert_eq!(unsafe { *(a as *const u64) }, 0, "mirror starts at 0");
+        unsafe { set_fence_mirror(p, 0x1234) };
+        assert_eq!(unsafe { *(a as *const u64) }, 0x1234, "mirror tracks the signalled value");
+        // A wrapper with no mirror (aux==0, e.g. a queue) must not be touched.
+        w.aux = 0;
+        unsafe { set_fence_mirror(p, 0x9999) };
+        assert_eq!(unsafe { *(a as *const u64) }, 0x1234);
     }
 }
