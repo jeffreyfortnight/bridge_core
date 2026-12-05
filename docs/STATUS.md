@@ -1,6 +1,6 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-05 (P-0053). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-05 (P-0054). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
@@ -24,7 +24,8 @@ Twenty-nine walls are closed, one line each in `docs/HISTORY.md`. **E1k is not c
 | + G2 probe (P-0050) | no pool GPU-VA | A placed BUFFER on the pool (file-mapping / cross-adapter, flags 0x421) heap is REFUSED (E_INVALIDARG) even with ALLOW_UNORDERED_ACCESS (docs/evidence/P-0050). So the pool page has no GPU-VA via a placed buffer → G3 blocked. |
 | + G-alt (P-0051) | image asserts (int3) at `IMG+0x2482b37` before submit | Deferring the marker value + flushing after the queue fence does NOT satisfy the image: it asserts BEFORE ExecuteCommandLists. |
 | + G-fix-1 + M2 (P-0052) | image asserts (int3) in tail-called `0xf77e4f` | d3d12_xs.h declares Write*BottomOfPipeX `void` (header refutes "HRESULT"); the wrapper now returns 0 in EAX (defensive). MEASURED: still asserts. Full disasm: after `call [rax+0x240]` the image does NOT test EAX — it tail-calls `0xf77e4f`. init=0=value=0, so not a value check. |
-| + red herring (P-0053) | real wall is `0xf77e4f` (unconditional tail-call) | M2 shows `0x2482b37..52` is a STRAIGHT-LINE unconditional `jmp 0xf77e4f` (no branch on the marker). P-0049 (E_NOTIMPL) and P-0052 (S_OK) BOTH assert -> the 0x47/0x48 markers do NOT cause the assert. The real wall is the invariant inside the image's recorder `0xf77e4f` (AVX-512), reached unconditionally after the markers. The 0x47/0x48 translation line is closed as a red herring. |
+| + red herring (P-0053) | real wall is the recorder path (imprecise) | M2 showed `0x2482b37..52` is a straight-line unconditional `jmp 0xf77e4f` (no branch on the marker). P-0049 (E_NOTIMPL) and P-0052 (S_OK) both exit 0x80000003 -> the 0x47/0x48 markers do NOT cause the exit. The 0x47/0x48 translation line is closed as a red herring. |
+| + real fault (P-0054) | 0xC0000005 at `IMG+0x2484133`, rbx=0x100000000 | The exit code 0x80000003 is the image crash-handler's code, NOT an int3. The image's own dump (dmp_exc.py): 0xC0000005 reading 0x100000000 at `IMG+0x2484133` (`mov rcx,[rbx]`, rbx=0x100000000). Preceded by `call 0xf77e60` (recorder). rbx (callee-saved) = 0x100000000 was set by earlier image code / an earlier translation that returned 0x100000000 where the image expects a CPU pointer. R-candidate-1 (descriptor clamp 0xF4240) does NOT match 0x100000000 -> deprioritized. Next: trace the producer of rbx=0x100000000. |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -94,11 +95,10 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. The real wall is `0xf77e4f` (P-0053): the image unconditionally tail-calls its recorder
-   `0xf77e4f` after the markers and asserts inside it; the 0x47/0x48 markers are a red herring.
-   Diagnose `0xf77e4f`: find the __debugbreak condition (what recorder invariant fails) — capture
-   the int3 location via the image crash.log / a focused VEH, and disassemble the conditional jump
-   that leads to it. Do NOT chase the marker translation further.
+1. The real wall (P-0054): 0xC0000005 at `IMG+0x2484133` (`mov rcx,[rbx]`, rbx=0x100000000). Trace
+   the PRODUCER of rbx=0x100000000 — a value (GPU VA / size / handle) the image dereferences as a CPU
+   pointer. Log the return values of the typed calls in the window 0x221552c -> 0x3647140 -> 0x2484133,
+   or breakpoint the write to rbx. R-candidate-1 (descriptor clamp) is deprioritized (0xF4240 != 0x100000000).
 2. The 32x 0xE06D7363 D3D12Core throws are non-fatal but unexplained — likely root-signature
    nested-bits (RTC_ROOT_SIG_DUMP) or another caught exception; investigate separately (Phase H).
 3. Then E1k: `PFIRST`; then E2: present hook, `F` line, p50/p95/p99.

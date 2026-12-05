@@ -1,0 +1,43 @@
+# P-0054 — REAL fault: 0xC0000005 at IMG+0x2484133, rbx=0x100000000 (MEASURED 2026-12-05)
+
+Corrects P-0053: the process exit code 0x80000003 is the image's crash-handler code, NOT an int3.
+The actual fault (from the image's own dump, tools/dmp_exc.py) is 0xC0000005.
+
+## Dump (docs/evidence/P-0054)
+
+    code     0xc0000005
+    address  IMG+0x2484133
+    access   read 0x100000000
+    rax      0x1
+    rbx      0x100000000      <-- bad pointer
+    rcx      0x7ffb7b216524
+    rdx      0x0
+    rbp      0x1
+    rip      0x7ff72d8d4133  (base 0x7ff72b450000 -> RVA 0x2484133)
+    stack    game_scarlett_master.exe+0x221552c, +0xce03df, ucrtbase+0x37bd0, +0xce039d, ...
+
+## Disasm (pe_rva.py)
+
+    0002484129  e8 52 00 00 00     call 0x2484180
+    0002484132  e8 2d 3d af ff     call 0xf77e60        ; recorder (0xf77e4f area)
+    0002484133  48 8b 0b           mov rcx, [rbx]       ; FAULT: read [0x100000000]
+
+- The recorder (0xf77e60) IS called and returns; the fault is the NEXT instruction `mov rcx,[rbx]`
+  with rbx=0x100000000 (4 GiB) — a bad pointer the image dereferences.
+- rbx is callee-saved, so rbx=0x100000000 was set BEFORE the recorder call, by earlier image code
+  (or by an earlier translation that returned 0x100000000 as a value the image treats as a pointer).
+
+## R-candidate-1 (descriptor heap clamp) — INCONSISTENT, deprioritized
+
+- create_descriptor_heap_x clamps type-0 count to 1,000,000 (0xF4240). rbx=0x100000000 is NOT
+  0xF4240 and not a clean (index * increment) descriptor handle for 0x130000 descriptors. So the
+  clamp does not explain rbx=0x100000000. Not pursued blindly (clamp removal needs a measured full-heap
+  probe first; the value here points elsewhere).
+
+## Next (rbx origin)
+
+- Trace what sets rbx=0x100000000: it is a value (GPU VA / size / handle) the image dereferences as a
+  CPU pointer. Likely an earlier translation returned 0x100000000 (e.g. a resource GPU VA or a size)
+  where the image expects a CPU VA. Set a breakpoint / log on the instruction that writes rbx in the
+  caller chain (0x221552c -> 0x3647140 -> ... -> 0x2484133), or log the return values of the typed
+  calls in that window. Do NOT guess — measure the producer of 0x100000000.
