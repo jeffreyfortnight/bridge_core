@@ -1464,6 +1464,13 @@ unsafe extern "system" fn create_committed3_x(
         dw[0], dw[1], dw[2], dw[3], dw[4], dw[5], dw[6],
         dw[7], dw[8], dw[9], dw[10], dw[11], dw[12], dw[13]
     );
+    if hr >= 0 && !(*out).is_null() {
+        subst_log(&format!(
+            "res_va committed3 res={:p} gpu={:#x}",
+            unsafe { *out },
+            unsafe { resource_gpu_va(*out) }
+        ));
+    }
     hr
 }
 
@@ -1953,6 +1960,13 @@ unsafe extern "system" fn create_committed_resource_x(
         hr as u32,
         if out.is_null() { 0usize } else { unsafe { *out as usize } }
     ));
+    if hr >= 0 && !out.is_null() && !(*out).is_null() {
+        subst_log(&format!(
+            "res_va committed res={:p} gpu={:#x}",
+            unsafe { *out },
+            unsafe { resource_gpu_va(*out) }
+        ));
+    }
     hr
 }
 
@@ -2889,6 +2903,16 @@ unsafe fn release_com(p: *mut c_void) {
     }
 }
 
+/// ID3D12Resource::GetGPUVirtualAddress (PC vtable slot 11). Read-only, zero-arg, documented.
+unsafe fn resource_gpu_va(res: *mut c_void) -> u64 {
+    if res.is_null() {
+        return 0;
+    }
+    let vt = *(res as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void) -> u64 = core::mem::transmute(*vt.add(11));
+    f(res)
+}
+
 /// The debug layer breaks (`0x87D`) on CORRUPTION by default, killing this process before the
 /// message can be read. Clear the break so the offending call returns and a later checkpoint can
 /// dump the queue.
@@ -3237,6 +3261,10 @@ unsafe extern "system" fn create_placed_resource_x(
                 hr2 as u32
             ));
             if hr2 >= 0 && !res2.is_null() {
+                subst_log(&format!(
+                    "res_va msaa res={res2:p} gpu={:#x}",
+                    unsafe { resource_gpu_va(res2) }
+                ));
                 release_com(heap);
                 *out = res2;
                 return S_OK;

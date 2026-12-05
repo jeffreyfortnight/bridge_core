@@ -66,6 +66,31 @@ class Pe:
             raise SystemExit(f"rva {rva:#x} is not inside any section")
         return self.data[off : off + n]
 
+    def function_range(self, rva: int):
+        """Enclosing [Begin,End) RVA via .pdata (exception directory), PE32+ only."""
+        if self.magic != 0x20B:
+            return None
+        d = self.data
+        opt = struct.unpack_from("<I", d, 0x3C)[0] + 4 + 20
+        exc_rva, exc_size = struct.unpack_from("<II", d, opt + 112 + 3 * 8)
+        if exc_rva == 0:
+            return None
+        off = self.offset(exc_rva)
+        if off is None:
+            return None
+        n = exc_size // 12
+        lo, hi = 0, n
+        while lo < hi:
+            mid = (lo + hi) // 2
+            begin, end, _ = struct.unpack_from("<III", d, off + mid * 12)
+            if rva < begin:
+                hi = mid
+            elif rva >= end:
+                lo = mid + 1
+            else:
+                return begin, end
+        return None
+
 
 def hexdump(rva: int, buf: bytes) -> str:
     out = []
@@ -134,6 +159,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--calls", action="store_true")
     ap.add_argument("--sections", action="store_true")
     ap.add_argument("--xref", action="store_true", help="scan .text for RIP-relative operands to this RVA")
+    ap.add_argument("--func", action="store_true", help="resolve enclosing function via .pdata and dump it")
     a = ap.parse_args(argv)
 
     pe = Pe(a.image)
@@ -141,6 +167,18 @@ def main(argv: list[str]) -> int:
         print(pe.describe())
     if a.xref:
         print(xrefs(pe, a.rva))
+        return 0
+    if a.func:
+        fr = pe.function_range(a.rva)
+        if fr is None:
+            print(f"no .pdata function contains rva {a.rva:#x}")
+            return 1
+        begin, end = fr
+        print(f"function [{begin:#x}, {end:#x}) size={end-begin:#x} contains {a.rva:#x}")
+        buf = pe.read(begin, end - begin)
+        print(hexdump(begin, buf))
+        print("E8 candidates (verify boundaries):")
+        print(calls(begin, buf))
         return 0
     buf = pe.read(a.rva, a.len)
     print(hexdump(a.rva, buf))
