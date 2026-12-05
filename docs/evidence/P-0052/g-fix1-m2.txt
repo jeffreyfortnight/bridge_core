@@ -1,0 +1,37 @@
+# P-0052 — G-fix-1 (return S_OK) + M2 disasm: assert is NOT an HRESULT check (MEASURED 2026-12-05)
+
+## G-fix-1
+
+- d3d12_xs.h:18970/18977 declare Write32/64BitValueBottomOfPipeX as `void` (header > review: the
+  brief's "returns HRESULT" premise is refuted by the header).
+- BUT P-0049 showed the image reads EAX after the call (E_NOTIMPL in EAX -> assert). So the wrapper
+  now returns 0 (S_OK) in EAX (defensive; not a fake out-param — the method is void).
+- run2: `list Write32BOP ... init=0x0 -> deferred S_OK`, `list Write64BOP ... init=0x0 -> deferred
+  S_OK`. The image STILL asserts (int3, 0x80000003). So the assert is NOT an EAX/HRESULT check.
+
+## M2 — full disasm around the assert (pe_rva.py)
+
+    0002482b31  ff 90 40 02 00 00   call qword ptr [rax+0x240]   ; 0x48 Write64BitValueBottomOfPipeX
+    0002482b37  48 8b 8f f0 21 01 00  mov rcx, [rdi+0x121f0]
+    0002482b3e  48 81 c7 b0 21 01 00  add rdi, 0x121b0
+    0002482b45  41 89 f0            mov r8d, esi
+    0002482b48  48 89 fa            mov rdx, rdi
+    0002482b4b  48 83 c4 28         add rsp, 0x28
+    0002482b4e..51 5b 5d 5f 5e      pop rbx/rbp/rdi/rsi
+    0002482b52  e9 f8 52 af ff      jmp 0xf77e4f                ; tail-call
+
+- The image does NOT test EAX after Write64BOP. It loads [rdi+0x121f0] (a function pointer in the
+  image's own data; rdi is the image's recorder struct, NOT our wrapper), sets rdx=rdi+0x121b0,
+  r8d=esi, and TAIL-CALLS 0xf77e4f. The __debugbreak is inside 0xf77e4f (a large AVX-512 function).
+- init=0x0 (pool page is zero) and value=0x0, so a [dst]==value check would pass. The invariant
+  that fails is inside 0xf77e4f — i.e. the image's command-recording / put-pointer state, not the
+  marker value or HRESULT.
+
+## Conclusion
+
+- G-fix-1 (EAX=0) is kept (harmless, defensive) but does NOT close the wall.
+- The invariant is in the image's tail-called recorder (0xf77e4f): the image needs the marker
+  RECORDED as a real GPU command (put pointer advanced), not just the value. The pool page has no
+  GPU-VA via a placed BUFFER (P-0050). Next measurement (G-decide): a placed row-major TEXTURE on
+  the pool heap at the dst page -> GetGPUVirtualAddress -> WriteBufferImmediate -> execute -> fence
+  -> CPU view sees the value (probe outside the image, template poolwbi.rs). Decoy NOT done.

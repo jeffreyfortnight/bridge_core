@@ -483,28 +483,34 @@ unsafe extern "system" fn bop64_entry() {
     );
 }
 
-unsafe extern "system" fn list_write32_bop(_this: *mut c_void, dst: u64, value: u32, flush: u32) {
+// NOTE (MEASURED): d3d12_xs.h declares Write32/64BitValueBottomOfPipeX as `void`, but the
+// image READS EAX after the call (P-0049: E_NOTIMPL in EAX -> assert). So the wrapper returns
+// 0 (S_OK) in EAX: the marker is recorded (deferred), EAX=0 is the value the image expects.
+// Not a fake out-parameter (the method is void, no out-param).
+unsafe extern "system" fn list_write32_bop(_this: *mut c_void, dst: u64, value: u32, flush: u32) -> i32 {
     if flush != 0 {
-        crate::devwrap::diag_line(&format!("list Write32BOP flush={flush:#x} -> dropped (unmeasured)"));
-        return;
+        crate::devwrap::diag_line(&format!("list Write32BOP flush={flush:#x} -> E_NOTIMPL (unmeasured)"));
+        return E_NOTIMPL;
     }
+    let init = if crate::devwrap::writable(dst as usize, 8) { unsafe { *(dst as *const u64) } } else { 0 };
     PENDING_BOP.lock().unwrap().push((dst as usize, value as u64));
     crate::devwrap::diag_line(&format!(
-        "list Write32BOP dst={dst:#x} v={value:#x} -> deferred ret={:#x}",
-        LAST_BOP_RET.load(Relaxed)
-    ));
+        "list Write32BOP dst={dst:#x} v={value:#x} init={init:#x} -> deferred S_OK ret={:#x}",
+        LAST_BOP_RET.load(Relaxed)));
+    S_OK
 }
 
-unsafe extern "system" fn list_write64_bop(_this: *mut c_void, dst: u64, value: u64, flush: u32) {
+unsafe extern "system" fn list_write64_bop(_this: *mut c_void, dst: u64, value: u64, flush: u32) -> i32 {
     if flush != 0 {
-        crate::devwrap::diag_line(&format!("list Write64BOP flush={flush:#x} -> dropped (unmeasured)"));
-        return;
+        crate::devwrap::diag_line(&format!("list Write64BOP flush={flush:#x} -> E_NOTIMPL (unmeasured)"));
+        return E_NOTIMPL;
     }
+    let init = if crate::devwrap::writable(dst as usize, 8) { unsafe { *(dst as *const u64) } } else { 0 };
     PENDING_BOP.lock().unwrap().push((dst as usize, value));
     crate::devwrap::diag_line(&format!(
-        "list Write64BOP dst={dst:#x} v={value:#x} -> deferred ret={:#x}",
-        LAST_BOP_RET.load(Relaxed)
-    ));
+        "list Write64BOP dst={dst:#x} v={value:#x} init={init:#x} -> deferred S_OK ret={:#x}",
+        LAST_BOP_RET.load(Relaxed)));
+    S_OK
 }
 
 unsafe extern "system" fn queue_execute_command_lists(
