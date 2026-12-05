@@ -12,7 +12,8 @@
 #
 # Default (no env): E_NOTIMPL, out untouched — honest, identical to the P-0007 stub.
 # RTC_CRED_FACTORY=object: S_OK + a DIAG-ONLY object; every method logs its offset and args.
-#   It is not a storage factory: queue/file/status-array creation returns E_NOTIMPL.
+#   It is not credential work: OpenFile opens the real file; CreateStatusArray and CreateQueue1
+#   create real objects (P-0039), and the queue does real reads with zlib inflate.
 #
 # Rollback: remove `typed=`, rebuild. Or set RTC_CRED_FACTORY=off at runtime.
 default ret=hr_notimpl

@@ -1,6 +1,5 @@
 # gfx_x: argument-agnostic stubs. Signatures are NOT typed here (complex struct/IID, UNKNOWN).
-# Names below are the neutral aliases from layer.toml. Replace with real names locally
-# (`rtc-proxy-build gen --exe <image> --force` rewrites the symbol list from the image's import table).
+# Real console export names are tracked; the generated-mirror aliases are retired.
 #
 # Return policy for untyped symbols: hr_notimpl. The only symbol that falls back to it today is
 # D3D12SerializeVersionedRootSignature, whose public D3D12 counterpart returns HRESULT (PRECEDENT),

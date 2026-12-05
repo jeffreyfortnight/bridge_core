@@ -13,9 +13,9 @@
 //!
 //! ЧЕСТНОСТЬ: настоящего PC-бэкенда AWE/physical-pages нет, поэтому `XMapPhysicalPages*` мапят
 //! секции (placeholder-резерв + section/MapViewOfFile3, см. `phys_map`) и возвращают 1 при успехе,
-//! 0 + ERROR при честном отказе; `XAllocatePhysicalPages`/`XTransferMemory` остаются
-//! наблюдательными (ledger + декодирование, без выдуманного «успеха»). Выдуманный «успех» не
-//! возвращается: каждый результат — реальный.
+//! 0 + ERROR при честном отказе; `XAllocatePhysicalPages` по умолчанию создаёт реальную
+//! pagefile-backed секцию, `XTransferMemory` остаётся наблюдательным (ledger + декодирование, без
+//! выдуманного «успеха»). Выдуманный «успех» не возвращается: каждый результат — реальный.
 //!
 //! Почему «просто прокинуть в AllocateUserPhysicalPages/MapUserPhysicalPages» НЕ делается (HYPOTHESIS/PRECEDENT):
 //!   * Win32 AWE требует регион, зарезервированный с MEM_PHYSICAL (+ привилегия SeLockMemoryPrivilege), а typed_alloc
@@ -217,9 +217,9 @@ pub unsafe extern "system" fn rtc_typed_xmem_map_physical_pages_scatter(
 /// `XMemAllocatePhysicalPages`: `XMemFlags` — u64 по значению; `NumberOfPages` — in/out указатель.
 ///
 /// MEASURED (run pid 30780): the image asks for 11360 pages (≈727 MB) and asserts `result == 1`,
-/// so refusing is fatal. With `RTC_XMEM_PHYS` not set to `off` this now allocates a real
-/// pagefile-backed section and hands out page numbers from `page_pool`. Mapping is still not
-/// implemented — `XMemMapPhysicalPages` keeps failing, which is the next wall, not a lie.
+/// so refusing is fatal. With `RTC_XMEM_PHYS` not set to `off` this allocates a real
+/// pagefile-backed section and hands out page numbers from `page_pool`; the mapping itself lives in
+/// `phys_map` (P-0021/P-0040).
 #[cfg(windows)]
 #[no_mangle]
 pub unsafe extern "system" fn rtc_typed_xmem_allocate_physical_pages(
@@ -240,7 +240,7 @@ pub unsafe extern "system" fn rtc_typed_xmem_allocate_physical_pages(
                         "CALL typed XMemAllocatePhysicalPages a0={xmem_flags:#x} a1={:#x} a2={:#x} | \
                          xmem[{}] pages={} bytes={} first_page={:#x} | ret=1 grade=MEASURED-BACKING \
                          reason=\"real pagefile-backed section; page numbers are ours, 16-frame units; \
-                         mapping not implemented yet\" | caller={}",
+                         mapping via phys_map (P-0021/P-0040)\" | caller={}",
                         number_of_pages as usize,
                         page_array as usize,
                         decode_xmem_flags(xmem_flags),
