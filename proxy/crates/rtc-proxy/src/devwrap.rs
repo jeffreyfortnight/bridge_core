@@ -850,6 +850,10 @@ unsafe extern "system" fn create_queue_x(
         return E_POINTER;
     }
     *out = null_mut();
+    if !readable(desc as usize, 16) {
+        dlog!("DEV CreateCommandQueueX desc={:p} unreadable -> E_INVALIDARG", desc);
+        return E_INVALIDARG;
+    }
     let d = unsafe { core::slice::from_raw_parts(desc, 4) };
     let pc = QueueDescPc { ty: d[0], priority: 0, flags: d[3], node_mask: 1 };
     let asked = if iid.is_null() { "null".to_string() } else { fmt_guid(&unsafe { *iid }) };
@@ -1941,7 +1945,7 @@ unsafe extern "system" fn create_committed_resource_x(
     let mut dim = 0u32;
     if !desc.is_null() && readable(desc as usize, 32) {
         let b = unsafe { core::slice::from_raw_parts(desc, 32) };
-        dim = u32::from_le_bytes(b[4..8].try_into().unwrap());
+        dim = u32::from_le_bytes(b[0..4].try_into().unwrap()); // Dimension @0; b[4..8] — padding
         size = u64::from_le_bytes(b[16..24].try_into().unwrap());
     }
     subst_log(&format!(
@@ -1965,14 +1969,15 @@ unsafe extern "system" fn create_heap_x(
     let f: unsafe extern "system" fn(*mut c_void, *const u8, *const Guid, *mut *mut c_void) -> i32 =
         core::mem::transmute(*vt.add(28));
     let hr = f(w.real, desc, iid, out);
-    if !desc.is_null() && readable(desc as usize, 40) {
-        let b = unsafe { core::slice::from_raw_parts(desc, 40) };
+    if !desc.is_null() && readable(desc as usize, 48) {
+        let b = unsafe { core::slice::from_raw_parts(desc, 48) };
         let size = u64::from_le_bytes(b[0..8].try_into().unwrap());
         let ty = u32::from_le_bytes(b[8..12].try_into().unwrap());
         let cpu = u32::from_le_bytes(b[12..16].try_into().unwrap());
         let pool = u32::from_le_bytes(b[16..20].try_into().unwrap());
-        let align = u64::from_le_bytes(b[24..32].try_into().unwrap());
-        let flags = u32::from_le_bytes(b[32..36].try_into().unwrap());
+        // D3D12_HEAP_DESC (d3d12.h): Properties@8..28, Alignment@32, Flags@40, sizeof=48.
+        let align = u64::from_le_bytes(b[32..40].try_into().unwrap());
+        let flags = u32::from_le_bytes(b[40..44].try_into().unwrap());
         subst_log(&format!(
             "CreateHeap size={size:#x} type={ty} cpu={cpu} pool={pool} align={align:#x} flags={flags:#x} -> hr={:#x}",
             hr as u32

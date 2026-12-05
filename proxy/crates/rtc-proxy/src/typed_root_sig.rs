@@ -22,7 +22,7 @@
 //! ## Honesty
 //!
 //! * Default (flag off) = `E_NOTIMPL`, out-parameters untouched: byte-identical to the old stub.
-//! * `RTC_ROOT_SIG_FWD=1` enables the masked forward. The HRESULT is the host's, never fabricated.
+//! * `RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE=1` enables the masked forward. The HRESULT is the host's, never fabricated.
 //! * `Flags` is masked; whether any *nested* structure (a parameter or a static sampler) also carries
 //!   console-only bits is UNKNOWN — the dump only read the outer 0x40 bytes. If a later run faults or
 //!   still answers `E_INVALIDARG`, read those arrays next.
@@ -210,7 +210,7 @@ pub unsafe extern "system" fn rtc_typed_d3d12_serialize_versioned_root_signature
         // Default: unchanged behaviour — the old argument-agnostic stub answered E_NOTIMPL.
         trace(&format!(
             "CALL typed D3D12SerializeVersionedRootSignature a0={:#x} | {head} | forward=OFF \
-             grade=UNKNOWN hr={:#010x} reason=\"RTC_ROOT_SIG_FWD is off; masked forward not taken, \
+             grade=UNKNOWN hr={:#010x} reason=\"RTC_PROXY_FWD_GFX_X_D3D12SERIALIZEVERSIONEDROOTSIGNATURE is off; masked forward not taken, \
              out-params untouched\" | caller={}",
             desc as usize,
             E_NOTIMPL as u32,

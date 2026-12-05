@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn call_names_cover_all_ids() {
-        for id in 1..=8 {
+        for id in 1..=10 {
             assert_ne!(call_name(id), "none");
         }
         assert_eq!(call_name(0), "none");

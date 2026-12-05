@@ -143,7 +143,8 @@ fn initialize_outside_loader_lock() -> Result<(), String> {
             return Ok(());
         }
     } else {
-        framelog::note("IDENT skipped: export_name or expect_export_rva is missing");
+        framelog::note("IDENT skipped: export_name or expect_export_rva is missing; no IAT slots were patched");
+        return Ok(());
     }
 
     // Console drive view first: the image asks for `G:\appdata0.rpf` before anything else we

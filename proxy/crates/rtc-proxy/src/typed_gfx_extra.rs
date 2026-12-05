@@ -96,12 +96,16 @@ extern "system" fn copy_linear(
         "TEX_COMPUTER copy dst={dst:p} x={x} y={y} src={src:p} row=0x{row_bytes:x} total=0x{total_bytes:x} \
          plan=0x{want:x} tail=0x{tail:x} readable=0x{readable:x} writable=0x{writable:x} copied=0x{n:x}"
     ));
-    if n == 0 || dst.is_null() {
-        return 0;
+    if dst.is_null() {
+        trace("TEX_COMPUTER copy dst=null -> E_POINTER (nothing written)");
+        return E_POINTER as u32 as u64;
     }
-    if writable < want {
+    if want == 0 {
+        return 0; // запрошено 0 байт — копировать нечего, это честный успех
+    }
+    if readable < want || writable < want {
         trace(&format!(
-            "TEX_COMPUTER copy -> dst not writable for 0x{want:x} bytes (writable=0x{writable:x}); nothing written"
+            "TEX_COMPUTER copy refused: want=0x{want:x} readable=0x{readable:x} writable=0x{writable:x}; nothing written"
         ));
         return E_INVALIDARG as u32 as u64;
     }
@@ -111,14 +115,13 @@ extern "system" fn copy_linear(
         ));
     }
     let row = row_bytes as usize;
-    let rows = if row == 0 { 0 } else { n / row };
+    let rows = if row == 0 { 0 } else { want / row };
     if rows > 1 {
-        // Whole rows only: a short readable span stops on a row boundary, never mid-row.
         for i in 0..rows {
             unsafe { core::ptr::copy_nonoverlapping(src.add(i * row), dst.add(i * row), row) };
         }
     } else {
-        unsafe { core::ptr::copy_nonoverlapping(src, dst, n) };
+        unsafe { core::ptr::copy_nonoverlapping(src, dst, want) };
     }
     0
 }
@@ -142,6 +145,7 @@ pub extern "system" fn rtc_typed_xg_create_texture_computer(
     out: *mut *mut Computer,
     desc: *const u8,
 ) -> i32 {
+    let _ = ensure_init();
     set_last_call(CALL_XG_TEX_COMPUTER);
     let linear = std::env::var("RTC_TEX_COMPUTER").map(|v| v == "linear").unwrap_or(false);
     let bytes = read_bytes_guarded(desc as usize, 0x30);

@@ -174,7 +174,9 @@ fn open_trace() -> *mut c_void {
         return null_mut();
     }
     let file = unsafe {
-        CreateFileW(wide.as_ptr(), 0x4000_0000, 3, std::ptr::null(), 2, 0x80, std::ptr::null_mut())
+        // FILE_APPEND_DATA (0x4) | SYNCHRONIZE (0x100000): каждый WriteFile атомарно
+        // дописывается в EOF, строки из разных потоков не перетирают друг друга.
+        CreateFileW(wide.as_ptr(), 0x0010_0004, 3, std::ptr::null(), 2, 0x80, std::ptr::null_mut())
     };
     if file.is_null() {
         TRACE_STATE.store(2, Release);

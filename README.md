@@ -119,6 +119,7 @@ not a success.
 | `RTC_DIAG_VEH_BYTES` | `1` prints the 128 code bytes around the faulting address |
 | `RTC_DIAG_ALLOC_TABLE` | `1` at `IMG+0x16f71fb` dumps the image's 9-slot allocator table and the class byte, DIAG only |
 | `RTC_TEX_COMPUTER` | `linear` writes a linear-copy `XGCreateTextureComputer` object; default OFF returns `E_NOTIMPL` with the out-pointer untouched |
+| `RTC_PROBE_PROT` | DIAG only: `ro`/`noaccess`/`rwx` overrides the protection of a plain reserve-only `XMemVirtualAlloc` to probe the image's init checks (P-0039). Default: no override |
 | `RTC_DIAG_UEF` | `1` reports the unhandled-exception filter (`UEF reached` lines) |
 
 ### Reaching the current wall
