@@ -1,6 +1,6 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-05 (P-0049). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-05 (P-0051). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
@@ -20,7 +20,9 @@ Twenty-nine walls are closed, one line each in `docs/HISTORY.md`. **E1k is not c
 | + `ResetX` translation (P-0042) | child-list slots `0x47` and `0x48` | P-0042 translated `ResetX` but used a wrong shift-1 model; P-0047 proves the console GCL base is not a uniform shift of PC. |
 | + per-slot GCL map (P-0047) | gfx_x / D3D12Core AV at `d3d12_xs.dll+0x23742f` | GDKX `d3d12_xs.h` (docs/evidence/P-0046) refutes shift 0/-1: slots 0..27 are 1:1, the query methods are reordered (console 28..31 = PC 52..55), and console-only `…X` methods are appended. A per-slot name map (`LIST_PC_MAP`) + map-indexed forwarder replaces the shift; `ResetX` now calls PC `Reset` (slot 10, probe P-0044). MEASURED: `ResetX hr=0x0`, list slots forward; the run reaches root signatures #23-32, MSAA, font-atlas, then a C++ throw / AV inside D3D12Core reached via the gfx_x proxy from `IMG+0x247fe6d`. |
 | + object-arg unwrap (P-0048) | list slots `0x47` and `0x48` | The map forwarded `SetDescriptorHeaps` (0x20) our heap WRAPPERS; D3D12Core read the wrapper's layout → C++ throw 0xE06D7363 → fatal AV. `list_set_descriptor_heaps`/`list_execute_bundle` unwrap object args (heapwrap magic + unwrap). MEASURED: fatal AV GONE, `SetDescriptorHeaps unwrapped=2 -> PC28`. |
-| + Phase F (P-0049) | `0x47`/`0x48` `E_NOTIMPL` → image asserts (int3) | `0x47`/`0x48` = `Write32/64BitValueBottomOfPipeX` (console-only), both write value=0 to pool CPU VAs. The image ASSERTS on E_NOTIMPL → E_NOTIMPL is NOT safe. A `WriteBufferImmediate` translation needs a console-GPU-VA→PC-GPU-VA mapping that is UNKNOWN (dst is a pool CPU VA); a blind write risks silent GPU corruption (§1/§6). Honest wall recorded; translation deferred until the pool GPU-VA mapping is solved. |
+| + Phase F (P-0049) | `0x47`/`0x48` `E_NOTIMPL` → image asserts (int3) | `0x47`/`0x48` = `Write32/64BitValueBottomOfPipeX` (console-only), both write value=0 to pool CPU VAs. The image ASSERTS on E_NOTIMPL → E_NOTIMPL is NOT safe. A `WriteBufferImmediate` translation needs a console-GPU-VA→PC-GPU-VA mapping; a blind write risks silent GPU corruption (§1/§6). Honest wall recorded. |
+| + G2 probe (P-0050) | no pool GPU-VA | A placed BUFFER on the pool (file-mapping / cross-adapter, flags 0x421) heap is REFUSED (E_INVALIDARG) even with ALLOW_UNORDERED_ACCESS (docs/evidence/P-0050). So the pool page has no GPU-VA via a placed buffer → G3 blocked. |
+| + G-alt (P-0051) | image asserts (int3) at `IMG+0x2482b37` before submit | Deferring the marker value + flushing after the queue fence does NOT satisfy the image: it asserts BEFORE ExecuteCommandLists. The image needs Write*BottomOfPipeX to RECORD a GPU command (advance the put pointer), not just set the value. A decoy recorded command (WriteBufferImmediate to a dummy committed buffer) is the next experiment; writing to a guessed GPU-VA is refused (§1/§6). |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -90,13 +92,14 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. The `0x47`/`0x48` wall (P-0049): the image asserts on E_NOTIMPL. Before any translation,
-   solve the pool GPU-VA mapping (console `D3D12_GPU_VIRTUAL_ADDRESS` in the XMem reservation ->
-   PC GPU VA). Only then can `Write32BitValueBottomOfPipeX` be translated to
-   `ID3D12GraphicsCommandList2::WriteBufferImmediate` (PC slot 66, MARKER_OUT); the 64-bit variant
-   has no clean PC analog and stays an honest refuse. Do not write to a guessed GPU VA (§1/§6).
+1. The `0x47`/`0x48` wall (P-0051): the image needs the marker RECORDED as a GPU command (put
+   pointer advanced), not just the value. The pool page has no GPU-VA (placed buffer refused,
+   P-0050). Next experiment: record a DECOY command (WriteBufferImmediate to a cached dummy
+   COMMITTED buffer, value=0, MARKER_OUT) to advance the put pointer — harmless if the image only
+   checks recording, but UNKNOWN if it checks the specific command. Do not write to a guessed GPU
+   VA (§1/§6).
 2. The 32x 0xE06D7363 D3D12Core throws are non-fatal but unexplained — likely root-signature
-   nested-bits (RTC_ROOT_SIG_DUMP) or another caught exception; investigate separately.
+   nested-bits (RTC_ROOT_SIG_DUMP) or another caught exception; investigate separately (Phase H).
 3. Then E1k: `PFIRST`; then E2: present hook, `F` line, p50/p95/p99.
 
 ## Risks

@@ -23,7 +23,7 @@
 use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr::null_mut;
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 const MAX_SLOTS: usize = 160;
@@ -136,6 +136,9 @@ pub const IID_PC_FENCE: Guid = Guid {
 pub const IID_PC_ALLOCATOR: Guid = Guid {
     d1: 0x6102_dee4, d2: 0xaf59, d3: 0x4b09, d4: [0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24],
 };
+pub const IID_PC_DEVICE: Guid = Guid {
+    d1: 0x1898_19f1, d2: 0x1db6, d3: 0x4b57, d4: [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7],
+};
 
 /// Ordered from newest to oldest; `create_list_x` probes until one succeeds.
 pub static LIST_IIDS: [Guid; 8] = [
@@ -158,6 +161,9 @@ fn accepted_guids(kind: Kind) -> &'static [Guid] {
 unsafe extern "system" {
     fn VirtualQuery(addr: *const c_void, buf: *mut MemoryBasicInformation, len: usize) -> usize;
     fn OutputDebugStringA(s: *const u8);
+    fn CreateEventW(a: *const c_void, b: i32, c: i32, n: *const u16) -> *mut c_void;
+    fn WaitForSingleObject(h: *mut c_void, ms: u32) -> u32;
+    fn CloseHandle(h: *mut c_void) -> i32;
 }
 
 #[repr(C)]
@@ -339,7 +345,7 @@ unsafe extern "system" fn list_reset_x(
 
 /// Returns the value the high slot should put in EAX. `regs` points at the saved original
 /// rcx/rdx/r8/r9 (this, a1, a2, a3).
-extern "system" fn log_high(slot: u32, kind: u32, regs: *const usize) -> i32 {
+extern "system" fn log_high(slot: u32, kind: u32, regs: *const usize, ret: usize) -> i32 {
     let Some(k) = decode_kind(kind) else { return E_NOTIMPL };
     let s = slot as usize;
     let r = unsafe { core::slice::from_raw_parts(regs, 4) };
@@ -355,8 +361,7 @@ extern "system" fn log_high(slot: u32, kind: u32, regs: *const usize) -> i32 {
     if k == Kind::List && (s == 0x47 || s == 0x48) {
         crate::devwrap::diag_line(&format!(
             "0x{:x} BOP this={:#x} dst={:#x} value={:#x} flush={:#x} ret={:#x}",
-            s, r[0], r[1], r[2], r[3],
-            LAST_RET.load(Relaxed)
+            s, r[0], r[1], r[2], r[3], ret
         ));
     }
     if k == Kind::List && (s == LIST_SYNC_TOP || s == LIST_SYNC_BOTTOM) {
@@ -448,6 +453,136 @@ unsafe extern "system" fn list_execute_bundle(this: *mut c_void, bundle: *mut c_
         "list ExecuteBundle bundle={:p}->{:p} -> PC27",
         bundle, real_bundle
     ));
+}
+
+// G-alt (P-0051): the pool page has no GPU-VA (placed buffer refused, P-0050), so the
+// console bottom-of-pipe writes (0x47/0x48) are DEFERRED and flushed with a CPU write after
+// the queue's ExecuteCommandLists fence completes (fence = GPU done, so the write is truly
+// bottom-of-pipe). Correct for init; the synchronous wait is a known submit-thread cost.
+static PENDING_BOP: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+static LAST_BOP_RET: AtomicUsize = AtomicUsize::new(0);
+
+#[unsafe(naked)]
+unsafe extern "system" fn bop32_entry() {
+    core::arch::naked_asm!(
+        "mov rax, [rsp]",
+        "mov [rip + {r}], rax",
+        "jmp {f}",
+        r = sym LAST_BOP_RET,
+        f = sym list_write32_bop,
+    );
+}
+#[unsafe(naked)]
+unsafe extern "system" fn bop64_entry() {
+    core::arch::naked_asm!(
+        "mov rax, [rsp]",
+        "mov [rip + {r}], rax",
+        "jmp {f}",
+        r = sym LAST_BOP_RET,
+        f = sym list_write64_bop,
+    );
+}
+
+unsafe extern "system" fn list_write32_bop(_this: *mut c_void, dst: u64, value: u32, flush: u32) {
+    if flush != 0 {
+        crate::devwrap::diag_line(&format!("list Write32BOP flush={flush:#x} -> dropped (unmeasured)"));
+        return;
+    }
+    PENDING_BOP.lock().unwrap().push((dst as usize, value as u64));
+    crate::devwrap::diag_line(&format!(
+        "list Write32BOP dst={dst:#x} v={value:#x} -> deferred ret={:#x}",
+        LAST_BOP_RET.load(Relaxed)
+    ));
+}
+
+unsafe extern "system" fn list_write64_bop(_this: *mut c_void, dst: u64, value: u64, flush: u32) {
+    if flush != 0 {
+        crate::devwrap::diag_line(&format!("list Write64BOP flush={flush:#x} -> dropped (unmeasured)"));
+        return;
+    }
+    PENDING_BOP.lock().unwrap().push((dst as usize, value));
+    crate::devwrap::diag_line(&format!(
+        "list Write64BOP dst={dst:#x} v={value:#x} -> deferred ret={:#x}",
+        LAST_BOP_RET.load(Relaxed)
+    ));
+}
+
+unsafe extern "system" fn queue_execute_command_lists(
+    this: *mut c_void,
+    count: u32,
+    lists: *const *mut c_void,
+) {
+    if this.is_null() {
+        return;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return;
+    }
+    let vt = *(w.real as *const *const usize);
+    // PC ID3D12CommandQueue::ExecuteCommandLists = slot 10 (4th arg predication offsets = null;
+    // console has only 3 args). Forward the lists unchanged (they are our wrappers; the PC queue
+    // unwraps nothing, so unwrap each list pointer first).
+    let mut real_lists: Vec<*mut c_void> = Vec::with_capacity(count as usize);
+    if !lists.is_null() && readable(lists as usize, count as usize * 8) {
+        for i in 0..count as usize {
+            real_lists.push(unwrap(*lists.add(i)));
+        }
+    }
+    let exec: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void, *const *mut c_void) =
+        core::mem::transmute(*vt.add(10));
+    exec(w.real, count, real_lists.as_ptr(), null_mut());
+
+    // Flush deferred bottom-of-pipe writes after the GPU finished the lists.
+    let pending: Vec<(usize, u64)> = PENDING_BOP.lock().unwrap().drain(..).collect();
+    if pending.is_empty() {
+        return;
+    }
+    let get_dev: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 =
+        core::mem::transmute(*vt);
+    let mut dev: *mut c_void = null_mut();
+    if get_dev(w.real, &IID_PC_DEVICE, &mut dev) < 0 || dev.is_null() {
+        return;
+    }
+    let dvt = *(dev as *const *const usize);
+    let mk_fence: unsafe extern "system" fn(*mut c_void, u64, u32, *const Guid, *mut *mut c_void) -> i32 =
+        core::mem::transmute(*dvt.add(36));
+    let mut fence: *mut c_void = null_mut();
+    if mk_fence(dev, 0, 0, &IID_PC_FENCE, &mut fence) < 0 || fence.is_null() {
+        release(dev);
+        return;
+    }
+    let signal: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) =
+        core::mem::transmute(*vt.add(14));
+    signal(w.real, fence, 1);
+    let ev = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+    let fvt = *(fence as *const *const usize);
+    let set_ev: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) =
+        core::mem::transmute(*fvt.add(9));
+    set_ev(fence, ev, 1);
+    WaitForSingleObject(ev, 5000);
+    for (dst, value) in pending {
+        if crate::devwrap::writable(dst, 8) {
+            unsafe { *(dst as *mut u64) = value };
+            crate::devwrap::diag_line(&format!("BOP flush cpu dst={dst:#x} v={value:#x}"));
+        } else {
+            crate::devwrap::diag_line(&format!("BOP flush dst={dst:#x} not writable -> skipped"));
+        }
+    }
+    release(fence);
+    release(dev);
+    if !ev.is_null() {
+        CloseHandle(ev);
+    }
+}
+
+unsafe fn release(p: *mut c_void) {
+    if p.is_null() {
+        return;
+    }
+    let vt = *(p as *const *const usize);
+    let rel: unsafe extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*vt.add(2));
+    rel(p);
 }
 
 // ---------------------------------------------------------------- naked forwarders
@@ -579,6 +714,7 @@ unsafe extern "system" fn high_common() {
         "mov ecx, r11d",
         "mov edx, r10d",
         "lea r8, [rsp+0x20]",
+        "mov r9, [rsp+0x48]",
         "call {log}",
         "add rsp, 0x48",
         "ret",
@@ -749,6 +885,10 @@ fn rebuild(kind: Kind) {
             // the real object's layout, not the wrapper's). See docs/evidence/P-0048.
             0x20 if kind == Kind::List => list_set_descriptor_heaps as usize, // unwrap heap array
             0x1b if kind == Kind::List => list_execute_bundle as usize,       // unwrap bundle list
+            // G-alt: defer bottom-of-pipe writes; flush after the queue fence (P-0051).
+            0x47 if kind == Kind::List => bop32_entry as usize,
+            0x48 if kind == Kind::List => bop64_entry as usize,
+            0x0a if kind == Kind::Queue => queue_execute_command_lists as usize,
             // List: forward through the per-slot name map (docs/evidence/P-0046/gcl-map.md).
             // A console-only slot (-1) or the sync markers fall through to the high stub, which
             // answers E_NOTIMPL (sync markers 131/132 -> S_OK in log_high).

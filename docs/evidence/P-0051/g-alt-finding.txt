@@ -1,0 +1,36 @@
+# P-0051 — G-alt (defer + fence flush) is INSUFFICIENT (MEASURED 2026-12-05)
+
+## What was tried
+
+- G3 (pool GPU-VA via placed buffer): REFUSED, E_INVALIDARG (P-0050). No pool GPU-VA.
+- G-alt: list_write32/64_bop DEFER the (dst,value); queue_execute_command_lists flushes them
+  with a CPU write after a fence (fence = GPU done). Implemented in objwrap.rs.
+
+## run2.ps1 outcome (substitute.log)
+
+    list Write32BOP dst=0x16551530008 v=0x0 -> deferred ret=0x7ff7303246aa
+    list SetDescriptorHeaps num=2 unwrapped=2 -> PC28
+    list Write64BOP dst=0x163ad0a6218 v=0x0 -> deferred ret=0x7ff72d8d2b37
+    -> image asserts (int3, exit 0x80000003)
+
+- NO "BOP flush" line and NO ExecuteCommandLists: the image asserts BEFORE submit. So the
+  deferred value never flushes and the deferral does NOT satisfy the image.
+
+## Root cause of the assert (MEASURED)
+
+- 0x48 call site: `call qword ptr [rax+0x240]` (slot 72) at IMG+0x2482b31, returns to
+  IMG+0x2482b37. The image then does `mov rcx,[rdi+0x121f0]; add rdi,0x121b0; mov r8d,esi;
+  mov rdx,rdi; ...; call` -> __debugbreak.
+- The image depends on Write*BottomOfPipeX RECORDING a GPU command (advancing the command-list
+  put pointer / internal state), not merely on the final memory value. Deferring the value
+  leaves the put pointer unadvanced -> the image's recording invariant fails -> int3.
+
+## Conclusion / next
+
+- The only correct translation is a REAL recorded GPU command. G3's WriteBufferImmediate needs
+  the pool GPU-VA (unavailable). A DECOY recorded command (e.g. WriteBufferImmediate to a cached
+  dummy COMMITTED buffer, value=0, MARKER_OUT) would advance the put pointer and is harmless
+  (pool VA already 0), but whether the image accepts a decoy (vs checks the specific command) is
+  UNKNOWN -> next focused experiment. Do NOT write to a guessed GPU-VA (§1/§6).
+- The G-alt deferral + queue flush is kept but is dead (no ExecuteCommandLists reached); it is
+  the mechanism a decoy step would build on.
