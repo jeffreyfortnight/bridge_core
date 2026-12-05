@@ -1,4 +1,4 @@
-//! framepace.rs — DIAG-ONLY frame-pacing device slots 78/79, trace-only slot 80.
+//! framepace.rs — frame-pacing device slots 78/79/80.
 //!
 //! Slots (MEASURED mapping in RQ-0010, signatures now MEASURED from local GDKX docs):
 //!   78 / 0x270 SetFrameIntervalX(IDXGIOutput* pOutputSyncTarget,
@@ -16,14 +16,18 @@
 //!   - SetFrameIntervalX may return S_FALSE: the interval takes effect on the next
 //!     ORIGIN schedule; E_INVALIDARG on unsupported interval/period/flags;
 //!   - WaitFrameEventX writes a frame token and returns S_OK / S_FALSE, not E_NOTIMPL.
-//! We do NOT emulate display timing or token generation: slot 80 stays honest E_NOTIMPL
-//! with a trace line. The record is exposed for a future E2 present hook via `plan_for`.
+//! PC has no console display event, so slot 80 is a local frame clock: the token is
+//! `elapsed_us / period_us + 1` from QPC, using the interval recorded by slot 78 (default
+//! 60 Hz). A non-zero TimeOutInMs waits for the next token like the console call; timeout 0
+//! polls. The first served call writes `E1K firsttick` to the file trace.
 //!
-//! Control: RTC_FRAMEPACE_X (or BRIDGE_FRAMEPACE_X) unset = Off; "1" records and answers
-//! S_OK for 78/79; "2" additionally traces slot 80. Default Off. Nothing here sleeps.
+//! Control: RTC_FRAMEPACE_X (or BRIDGE_FRAMEPACE_X) unset = Off; "1" records 78/79 and serves
+//! the frame clock at 80; "2" also traces every wait. Default Off.
 
 use core::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::devwrap::log;
 
@@ -140,16 +144,66 @@ pub fn schedule_frame_event(st: &mut State, level: Level, ev: FrameEvent) -> (i3
     (S_OK, format!("{head} -> 0x0"))
 }
 
-/// Slot 80 is trace-only: no display timing or token is invented.
-pub fn wait_frame_event(st: &mut State, level: Level) -> (i32, Option<String>) {
+/// Slot 80 frame clock: token = elapsed_us / period_us + 1. `TimeOutInMs > 0` waits for the
+/// next token (timeout 0 is the console's poll form). Honest emulation, not display timing.
+pub fn wait_frame_event(st: &mut State, level: Level, timeout_ms: u32) -> (i32, Option<String>, u64) {
     st.wait_calls += 1;
-    let line = (level >= Level::IntervalsAndWaitTrace).then(|| {
+    if level < Level::Intervals {
+        return (E_NOTIMPL, None, 0);
+    }
+    let period_us = st
+        .interval
+        .map(|i| i.length_us as u64)
+        .filter(|v| *v > 0)
+        .unwrap_or(16_667);
+    let first = frame_token(period_us);
+    let token = if timeout_ms == 0 {
+        first
+    } else {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+        loop {
+            let now = frame_token(period_us);
+            if now != first || Instant::now() >= deadline {
+                break now;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    static FIRST_TICK: AtomicBool = AtomicBool::new(false);
+    let marker = if FIRST_TICK.swap(true, Relaxed) { "" } else { "E1K firsttick " };
+    let line = (level >= Level::IntervalsAndWaitTrace || !marker.is_empty()).then(|| {
         format!(
-            "FRAME slot=0x50 WaitFrameEventX(GDKX signature) call#{} -> 0x{:x} (honest E_NOTIMPL: no display timing/token)",
-            st.wait_calls, E_NOTIMPL as u32
+            "{marker}FRAME slot=0x50 WaitFrameEventX period_us={period_us} timeout_ms={timeout_ms} call#{} token={token}",
+            st.wait_calls
         )
     });
-    (E_NOTIMPL, line)
+    if !marker.is_empty() {
+        crate::devwrap::diag_line(&format!(
+            "E1K firsttick WaitFrameEventX period_us={period_us} timeout_ms={timeout_ms} token={token}"
+        ));
+    }
+    (S_OK, line, token)
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn QueryPerformanceCounter(value: *mut i64) -> i32;
+    fn QueryPerformanceFrequency(value: *mut i64) -> i32;
+}
+
+fn frame_token(period_us: u64) -> u64 {
+    static BASE: OnceLock<i64> = OnceLock::new();
+    let mut freq = 0i64;
+    let mut now = 0i64;
+    unsafe {
+        QueryPerformanceFrequency(&mut freq);
+        QueryPerformanceCounter(&mut now);
+    }
+    if freq <= 0 {
+        return 1;
+    }
+    let base = *BASE.get_or_init(|| now);
+    ((now - base) as u128 * 1_000_000 / (freq as u128 * period_us as u128)) as u64 + 1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,10 +285,20 @@ pub extern "system" fn slot79_schedule_frame_event(
     hr
 }
 
-pub extern "system" fn slot80_wait_frame_event_trace(_this: *mut c_void) -> i32 {
-    let (hr, line) = with_state(|s| wait_frame_event(s, level()));
+pub extern "system" fn slot80_wait_frame_event(
+    _this: *mut c_void,
+    event_type: u32,
+    timeout_ms: u32,
+    _ancillary: *const c_void,
+    flags: u32,
+    token: *mut u64,
+) -> i32 {
+    let (hr, line, value) = with_state(|s| wait_frame_event(s, level(), timeout_ms));
+    if hr == S_OK && !token.is_null() && crate::devwrap::writable(token as usize, 8) {
+        unsafe { *token = value };
+    }
     if let Some(line) = line {
-        emit(&line);
+        emit(&format!("{line} type={event_type} flags={flags:#x}"));
     }
     hr
 }
@@ -245,9 +309,7 @@ pub fn install(mut set: impl FnMut(usize, usize)) {
     if lvl >= Level::Intervals {
         set(SLOT_SET_FRAME_INTERVAL, slot78_set_frame_interval as usize);
         set(SLOT_SCHEDULE_FRAME_EVENT, slot79_schedule_frame_event as usize);
-    }
-    if lvl >= Level::IntervalsAndWaitTrace {
-        set(SLOT_WAIT_FRAME_EVENT, slot80_wait_frame_event_trace as usize);
+        set(SLOT_WAIT_FRAME_EVENT, slot80_wait_frame_event as usize);
     }
 }
 
@@ -279,11 +341,16 @@ mod tests {
     }
 
     #[test]
-    fn wait_never_succeeds() {
+    fn frame_clock_advances_and_off_stays_honest() {
         let mut st = State::default();
-        for lvl in [Level::Off, Level::Intervals, Level::IntervalsAndWaitTrace] {
-            assert_eq!(wait_frame_event(&mut st, lvl).0, E_NOTIMPL);
+        for lvl in [Level::Off] {
+            assert_eq!(wait_frame_event(&mut st, lvl, 0).0, E_NOTIMPL);
         }
+        let (hr, line, token) = wait_frame_event(&mut st, Level::Intervals, 0);
+        assert_eq!(hr, S_OK);
+        assert!(token >= 1);
+        assert!(line.unwrap().contains("token="));
+        assert_eq!(st.wait_calls, 2);
     }
 
     #[test]

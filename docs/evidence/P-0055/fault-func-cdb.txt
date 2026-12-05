@@ -1,0 +1,615 @@
+﻿
+Microsoft (R) Windows Debugger Version 10.0.22621.2428 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+
+Loading Dump File [C:\Users\ItcyP\AppData\Local\rtc\tmp\44a153c3-6465-4b70-b617-fe871eda55b4.dmp]
+User Mini Dump File: Only registers, stack and portions of memory are available
+
+Symbol search path is: srv*
+Executable search path is: 
+Windows 10 Version 26300 MP (16 procs) Free x64
+Product: WinNt, suite: SingleUserTS
+Edition build lab: 26100.1.amd64fre.ge_release.240331-1435
+Machine Name:
+Debug session time: Sat Dec  5 18:23:38.000 2026 (UTC + 2:00)
+System Uptime: 0 days 15:08:12.348
+Process Uptime: 0 days 0:00:18.000
+................................................................
+..................................................
+This dump file has an exception of interest stored in it.
+The stored exception information can be accessed via .ecxr.
+(7988.14f4): Access violation - code c0000005 (first/second chance not available)
+For analysis of this file, run !analyze -v
+ntdll!NtWaitForSingleObject+0x14:
+00007ffb`7b216464 c3              ret
+0:042> cdb: Reading initial command 'u game_scarlett_master+0x2483f40 L 0x240; q'
+game_scarlett_master+0x2483f40:
+00007ff7`2d8d3f40 4157            push    r15
+00007ff7`2d8d3f42 4156            push    r14
+00007ff7`2d8d3f44 56              push    rsi
+00007ff7`2d8d3f45 57              push    rdi
+00007ff7`2d8d3f46 55              push    rbp
+00007ff7`2d8d3f47 53              push    rbx
+00007ff7`2d8d3f48 4883ec28        sub     rsp,28h
+00007ff7`2d8d3f4c 8b15d6081205    mov     edx,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd604a8 (00007ff7`329f4828)]
+00007ff7`2d8d3f52 89d0            mov     eax,edx
+00007ff7`2d8d3f54 c1e810          shr     eax,10h
+00007ff7`2d8d3f57 25ff000000      and     eax,0FFh
+00007ff7`2d8d3f5c 7474            je      game_scarlett_master+0x2483fd2 (00007ff7`2d8d3fd2)
+00007ff7`2d8d3f5e 440fb6c2        movzx   r8d,dl
+00007ff7`2d8d3f62 89d1            mov     ecx,edx
+00007ff7`2d8d3f64 4439c0          cmp     eax,r8d
+00007ff7`2d8d3f67 440f42c0        cmovb   r8d,eax
+00007ff7`2d8d3f6b 81e1ff00ffff    and     ecx,0FFFF00FFh
+00007ff7`2d8d3f71 4489c0          mov     eax,r8d
+00007ff7`2d8d3f74 c1e010          shl     eax,10h
+00007ff7`2d8d3f77 4409c0          or      eax,r8d
+00007ff7`2d8d3f7a 29c1            sub     ecx,eax
+00007ff7`2d8d3f7c 89d0            mov     eax,edx
+00007ff7`2d8d3f7e f00fb10da2081205 lock cmpxchg dword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd604a8 (00007ff7`329f4828)],ecx
+00007ff7`2d8d3f86 39c2            cmp     edx,eax
+00007ff7`2d8d3f88 743e            je      game_scarlett_master+0x2483fc8 (00007ff7`2d8d3fc8)
+00007ff7`2d8d3f8a 89c1            mov     ecx,eax
+00007ff7`2d8d3f8c ba10080000      mov     edx,810h
+00007ff7`2d8d3f91 c4e268f7c1      bextr   eax,ecx,edx
+00007ff7`2d8d3f96 440fb6c1        movzx   r8d,cl
+00007ff7`2d8d3f9a 4189c9          mov     r9d,ecx
+00007ff7`2d8d3f9d 4439c0          cmp     eax,r8d
+00007ff7`2d8d3fa0 440f42c0        cmovb   r8d,eax
+00007ff7`2d8d3fa4 4181e1ff00ffff  and     r9d,0FFFF00FFh
+00007ff7`2d8d3fab 4489c0          mov     eax,r8d
+00007ff7`2d8d3fae c1e010          shl     eax,10h
+00007ff7`2d8d3fb1 4409c0          or      eax,r8d
+00007ff7`2d8d3fb4 4129c1          sub     r9d,eax
+00007ff7`2d8d3fb7 89c8            mov     eax,ecx
+00007ff7`2d8d3fb9 f0440fb10d66081205 lock cmpxchg dword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd604a8 (00007ff7`329f4828)],r9d
+00007ff7`2d8d3fc2 39c1            cmp     ecx,eax
+00007ff7`2d8d3fc4 89c1            mov     ecx,eax
+00007ff7`2d8d3fc6 75c9            jne     game_scarlett_master+0x2483f91 (00007ff7`2d8d3f91)
+00007ff7`2d8d3fc8 f04401051c987b07 lock add dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x33f946c (00007ff7`3508d7ec)],r8d
+00007ff7`2d8d3fd0 eb0b            jmp     game_scarlett_master+0x2483fdd (00007ff7`2d8d3fdd)
+00007ff7`2d8d3fd2 f081254b081205ff00ffff lock and dword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd604a8 (00007ff7`329f4828)],0FFFF00FFh
+00007ff7`2d8d3fdd 803dddad150500  cmp     byte ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9aa41 (00007ff7`32a2edc1)],0
+00007ff7`2d8d3fe4 751b            jne     game_scarlett_master+0x2484001 (00007ff7`2d8d4001)
+00007ff7`2d8d3fe6 488d4c2420      lea     rcx,[rsp+20h]
+00007ff7`2d8d3feb 31d2            xor     edx,edx
+00007ff7`2d8d3fed 4531c0          xor     r8d,r8d
+00007ff7`2d8d3ff0 e8cb0d97ff      call    game_scarlett_master+0x1df4dc0 (00007ff7`2d244dc0)
+00007ff7`2d8d3ff5 488b0d0ca38604  mov     rcx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x4a9f88 (00007ff7`3213e308)]
+00007ff7`2d8d3ffc e8efb056fe      call    game_scarlett_master+0x9ef0f0 (00007ff7`2be3f0f0)
+00007ff7`2d8d4001 488b0d00a38604  mov     rcx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x4a9f88 (00007ff7`3213e308)]
+00007ff7`2d8d4008 4883f9ff        cmp     rcx,0FFFFFFFFFFFFFFFFh
+00007ff7`2d8d400c 0f94c0          sete    al
+00007ff7`2d8d400f 2205abad1505    and     al,byte ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9aa40 (00007ff7`32a2edc0)]
+00007ff7`2d8d4015 3c01            cmp     al,1
+00007ff7`2d8d4017 7508            jne     game_scarlett_master+0x2484021 (00007ff7`2d8d4021)
+00007ff7`2d8d4019 cc              int     3
+00007ff7`2d8d401a 488b0de7a28604  mov     rcx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x4a9f88 (00007ff7`3213e308)]
+00007ff7`2d8d4021 b203            mov     dl,3
+00007ff7`2d8d4023 4531c0          xor     r8d,r8d
+00007ff7`2d8d4026 31db            xor     ebx,ebx
+00007ff7`2d8d4028 e8638259fe      call    game_scarlett_master+0xa1c290 (00007ff7`2be6c290)
+00007ff7`2d8d402d 8b05d9f94b08    mov     eax,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff68c (00007ff7`35d93a0c)]
+00007ff7`2d8d4033 4c8d356ef74b08  lea     r14,[game_scarlett_master!_XMemAllocationHooks__+0x40ff428 (00007ff7`35d937a8)]
+00007ff7`2d8d403a 498bbcc670020000 mov     rdi,qword ptr [r14+rax*8+270h]
+00007ff7`2d8d4042 8b05c4f94b08    mov     eax,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff68c (00007ff7`35d93a0c)]
+00007ff7`2d8d4048 498bb4c690020000 mov     rsi,qword ptr [r14+rax*8+290h]
+00007ff7`2d8d4050 8b05b6f94b08    mov     eax,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff68c (00007ff7`35d93a0c)]
+00007ff7`2d8d4056 ffc0            inc     eax
+00007ff7`2d8d4058 83e003          and     eax,3
+00007ff7`2d8d405b 8905abf94b08    mov     dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff68c (00007ff7`35d93a0c)],eax
+00007ff7`2d8d4061 8b05a9f94b08    mov     eax,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff690 (00007ff7`35d93a10)]
+00007ff7`2d8d4067 ffc0            inc     eax
+00007ff7`2d8d4069 83f804          cmp     eax,4
+00007ff7`2d8d406c 0f44c3          cmove   eax,ebx
+00007ff7`2d8d406f 31d2            xor     edx,edx
+00007ff7`2d8d4071 890599f94b08    mov     dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff690 (00007ff7`35d93a10)],eax
+00007ff7`2d8d4077 65488b042558000000 mov   rax,qword ptr gs:[58h]
+00007ff7`2d8d4080 488b00          mov     rax,qword ptr [rax]
+00007ff7`2d8d4083 488d98a8120000  lea     rbx,[rax+12A8h]
+00007ff7`2d8d408a 4c8b3b          mov     r15,qword ptr [rbx]
+00007ff7`2d8d408d 8b0579f94b08    mov     eax,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff68c (00007ff7`35d93a0c)]
+00007ff7`2d8d4093 498b84c670020000 mov     rax,qword ptr [r14+rax*8+270h]
+00007ff7`2d8d409b 488b4848        mov     rcx,qword ptr [rax+48h]
+00007ff7`2d8d409f 448b4008        mov     r8d,dword ptr [rax+8]
+00007ff7`2d8d40a3 e8d8c4ab03      call    game_scarlett_master+0x5f40580 (00007ff7`31390580)
+00007ff7`2d8d40a8 40b501          mov     bpl,1
+00007ff7`2d8d40ab 31d2            xor     edx,edx
+00007ff7`2d8d40ad 4188afa4210100  mov     byte ptr [r15+121A4h],bpl
+00007ff7`2d8d40b4 4c8b3b          mov     r15,qword ptr [rbx]
+00007ff7`2d8d40b7 8b054ff94b08    mov     eax,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff68c (00007ff7`35d93a0c)]
+00007ff7`2d8d40bd 498b84c690020000 mov     rax,qword ptr [r14+rax*8+290h]
+00007ff7`2d8d40c5 488b4848        mov     rcx,qword ptr [rax+48h]
+00007ff7`2d8d40c9 448b4008        mov     r8d,dword ptr [rax+8]
+00007ff7`2d8d40cd e8aec4ab03      call    game_scarlett_master+0x5f40580 (00007ff7`31390580)
+00007ff7`2d8d40d2 4188afa4210100  mov     byte ptr [r15+121A4h],bpl
+00007ff7`2d8d40d9 48630530f94b08  movsxd  rax,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff690 (00007ff7`35d93a10)]
+00007ff7`2d8d40e0 4885c0          test    rax,rax
+00007ff7`2d8d40e3 7844            js      game_scarlett_master+0x2484129 (00007ff7`2d8d4129)
+00007ff7`2d8d40e5 498b8cc670020000 mov     rcx,qword ptr [r14+rax*8+270h]
+00007ff7`2d8d40ed 8b5108          mov     edx,dword ptr [rcx+8]
+00007ff7`2d8d40f0 e87bf671fe      call    game_scarlett_master+0xba3770 (00007ff7`2bff3770)
+00007ff7`2d8d40f5 48833b00        cmp     qword ptr [rbx],0
+00007ff7`2d8d40f9 488d0510f94b08  lea     rax,[game_scarlett_master!_XMemAllocationHooks__+0x40ff690 (00007ff7`35d93a10)]
+00007ff7`2d8d4100 488d0d0df94b08  lea     rcx,[game_scarlett_master!_XMemAllocationHooks__+0x40ff694 (00007ff7`35d93a14)]
+00007ff7`2d8d4107 480f45c8        cmovne  rcx,rax
+00007ff7`2d8d410b 8b01            mov     eax,dword ptr [rcx]
+00007ff7`2d8d410d 498b8cc690020000 mov     rcx,qword ptr [r14+rax*8+290h]
+00007ff7`2d8d4115 8b5108          mov     edx,dword ptr [rcx+8]
+00007ff7`2d8d4118 e853f671fe      call    game_scarlett_master+0xba3770 (00007ff7`2bff3770)
+00007ff7`2d8d411d 8b05edf84b08    mov     eax,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff690 (00007ff7`35d93a10)]
+00007ff7`2d8d4123 8905ebf84b08    mov     dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff694 (00007ff7`35d93a14)],eax
+00007ff7`2d8d4129 e852000000      call    game_scarlett_master+0x2484180 (00007ff7`2d8d4180)
+00007ff7`2d8d412e e82d3dafff      call    game_scarlett_master+0x1f77e60 (00007ff7`2d3c7e60)
+00007ff7`2d8d4133 488b0b          mov     rcx,qword ptr [rbx]
+00007ff7`2d8d4136 4531f6          xor     r14d,r14d
+00007ff7`2d8d4139 4889fa          mov     rdx,rdi
+00007ff7`2d8d413c 44887738        mov     byte ptr [rdi+38h],r14b
+00007ff7`2d8d4140 4088a9a4210100  mov     byte ptr [rcx+121A4h],bpl
+00007ff7`2d8d4147 e8e4010000      call    game_scarlett_master+0x2484330 (00007ff7`2d8d4330)
+00007ff7`2d8d414c 488b0b          mov     rcx,qword ptr [rbx]
+00007ff7`2d8d414f 4889f2          mov     rdx,rsi
+00007ff7`2d8d4152 44887638        mov     byte ptr [rsi+38h],r14b
+00007ff7`2d8d4156 4088a9a4210100  mov     byte ptr [rcx+121A4h],bpl
+00007ff7`2d8d415d e8ce010000      call    game_scarlett_master+0x2484330 (00007ff7`2d8d4330)
+00007ff7`2d8d4162 e8593dafff      call    game_scarlett_master+0x1f77ec0 (00007ff7`2d3c7ec0)
+00007ff7`2d8d4167 40882d3af64b08  mov     byte ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff428 (00007ff7`35d937a8)],bpl
+00007ff7`2d8d416e 4883c428        add     rsp,28h
+00007ff7`2d8d4172 5b              pop     rbx
+00007ff7`2d8d4173 5d              pop     rbp
+00007ff7`2d8d4174 5f              pop     rdi
+00007ff7`2d8d4175 5e              pop     rsi
+00007ff7`2d8d4176 415e            pop     r14
+00007ff7`2d8d4178 415f            pop     r15
+00007ff7`2d8d417a c3              ret
+00007ff7`2d8d417b cc              int     3
+00007ff7`2d8d417c cc              int     3
+00007ff7`2d8d417d cc              int     3
+00007ff7`2d8d417e cc              int     3
+00007ff7`2d8d417f cc              int     3
+00007ff7`2d8d4180 56              push    rsi
+00007ff7`2d8d4181 57              push    rdi
+00007ff7`2d8d4182 53              push    rbx
+00007ff7`2d8d4183 4883ec30        sub     rsp,30h
+00007ff7`2d8d4187 488b0d6a5e2d06  mov     rcx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x1f15c78 (00007ff7`33ba9ff8)]
+00007ff7`2d8d418e 488d7c2428      lea     rdi,[rsp+28h]
+00007ff7`2d8d4193 8b3513f64b08    mov     esi,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff42c (00007ff7`35d937ac)]
+00007ff7`2d8d4199 48c70700000000  mov     qword ptr [rdi],0
+00007ff7`2d8d41a0 4889fa          mov     rdx,rdi
+00007ff7`2d8d41a3 488b01          mov     rax,qword ptr [rcx]
+00007ff7`2d8d41a6 ff9090000000    call    qword ptr [rax+90h]
+00007ff7`2d8d41ac 89c1            mov     ecx,eax
+00007ff7`2d8d41ae 89c3            mov     ebx,eax
+00007ff7`2d8d41b0 e8ab74a102      call    game_scarlett_master+0x4e9b660 (00007ff7`302eb660)
+00007ff7`2d8d41b5 488b07          mov     rax,qword ptr [rdi]
+00007ff7`2d8d41b8 85db            test    ebx,ebx
+00007ff7`2d8d41ba 0f99c1          setns   cl
+00007ff7`2d8d41bd 4885c0          test    rax,rax
+00007ff7`2d8d41c0 0f95c2          setne   dl
+00007ff7`2d8d41c3 20ca            and     dl,cl
+00007ff7`2d8d41c5 80fa01          cmp     dl,1
+00007ff7`2d8d41c8 7535            jne     game_scarlett_master+0x24841ff (00007ff7`2d8d41ff)
+00007ff7`2d8d41ca 4885c0          test    rax,rax
+00007ff7`2d8d41cd 7807            js      game_scarlett_master+0x24841d6 (00007ff7`2d8d41d6)
+00007ff7`2d8d41cf c4e1fa2ac0      vcvtsi2ss xmm0,xmm0,rax
+00007ff7`2d8d41d4 eb15            jmp     game_scarlett_master+0x24841eb (00007ff7`2d8d41eb)
+00007ff7`2d8d41d6 4889c1          mov     rcx,rax
+00007ff7`2d8d41d9 83e001          and     eax,1
+00007ff7`2d8d41dc 48d1e9          shr     rcx,1
+00007ff7`2d8d41df 4809c8          or      rax,rcx
+00007ff7`2d8d41e2 c4e1fa2ac0      vcvtsi2ss xmm0,xmm0,rax
+00007ff7`2d8d41e7 c5fa58c0        vaddss  xmm0,xmm0,xmm0
+00007ff7`2d8d41eb c5fa100d355acd03 vmovss  xmm1,dword ptr [game_scarlett_master+0x6159c28 (00007ff7`315a9c28)]
+00007ff7`2d8d41f3 c5f25ec0        vdivss  xmm0,xmm1,xmm0
+00007ff7`2d8d41f7 c5fa110509f84b08 vmovss  dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff688 (00007ff7`35d93a08)],xmm0
+00007ff7`2d8d41ff e86c020000      call    game_scarlett_master+0x2484470 (00007ff7`2d8d4470)
+00007ff7`2d8d4204 89f0            mov     eax,esi
+00007ff7`2d8d4206 488d0d33341605  lea     rcx,[game_scarlett_master!_XMemAllocationHooks__+0xda32c0 (00007ff7`32a37640)]
+00007ff7`2d8d420d c5fd76c0        vpcmpeqd ymm0,ymm0,ymm0
+00007ff7`2d8d4211 83e001          and     eax,1
+00007ff7`2d8d4214 c1e007          shl     eax,7
+00007ff7`2d8d4217 488d1401        lea     rdx,[rcx+rax]
+00007ff7`2d8d421b c5fe7f440860    vmovdqu ymmword ptr [rax+rcx+60h],ymm0
+00007ff7`2d8d4221 c5fe7f440840    vmovdqu ymmword ptr [rax+rcx+40h],ymm0
+00007ff7`2d8d4227 c5fe7f440820    vmovdqu ymmword ptr [rax+rcx+20h],ymm0
+00007ff7`2d8d422d c5fe7f0408      vmovdqu ymmword ptr [rax+rcx],ymm0
+00007ff7`2d8d4232 488b0d4f2e1605  mov     rcx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0xda2d08 (00007ff7`32a37088)]
+00007ff7`2d8d4239 488915b02c1605  mov     qword ptr [game_scarlett_master!_XMemAllocationHooks__+0xda2b70 (00007ff7`32a36ef0)],rdx
+00007ff7`2d8d4240 c5f877          vzeroupper
+00007ff7`2d8d4243 e8b88a1203      call    game_scarlett_master+0x55acd00 (00007ff7`309fcd00)
+00007ff7`2d8d4248 65488b042558000000 mov   rax,qword ptr gs:[58h]
+00007ff7`2d8d4251 488b00          mov     rax,qword ptr [rax]
+00007ff7`2d8d4254 488bb8a8120000  mov     rdi,qword ptr [rax+12A8h]
+00007ff7`2d8d425b 488b9798210100  mov     rdx,qword ptr [rdi+12198h]
+00007ff7`2d8d4262 4889f9          mov     rcx,rdi
+00007ff7`2d8d4265 e8e660a002      call    game_scarlett_master+0x4e8a350 (00007ff7`302da350)
+00007ff7`2d8d426a 8b9f44210300    mov     ebx,dword ptr [rdi+32144h]
+00007ff7`2d8d4270 4889f9          mov     rcx,rdi
+00007ff7`2d8d4273 89f2            mov     edx,esi
+00007ff7`2d8d4275 c7874421030000000000 mov dword ptr [rdi+32144h],0
+00007ff7`2d8d427f e8dc03a502      call    game_scarlett_master+0x4ed4660 (00007ff7`30324660)
+00007ff7`2d8d4284 899f44210300    mov     dword ptr [rdi+32144h],ebx
+00007ff7`2d8d428a e8e13cafff      call    game_scarlett_master+0x1f77f70 (00007ff7`2d3c7f70)
+00007ff7`2d8d428f 488b0d72a08604  mov     rcx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x4a9f88 (00007ff7`3213e308)]
+00007ff7`2d8d4296 b207            mov     dl,7
+00007ff7`2d8d4298 4531c0          xor     r8d,r8d
+00007ff7`2d8d429b e8f07f59fe      call    game_scarlett_master+0xa1c290 (00007ff7`2be6c290)
+00007ff7`2d8d42a0 803deccb150500  cmp     byte ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9cb13 (00007ff7`32a30e93)],0
+00007ff7`2d8d42a7 488b155aa08604  mov     rdx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x4a9f88 (00007ff7`3213e308)]
+00007ff7`2d8d42ae 740d            je      game_scarlett_master+0x24842bd (00007ff7`2d8d42bd)
+00007ff7`2d8d42b0 4883faff        cmp     rdx,0FFFFFFFFFFFFFFFFh
+00007ff7`2d8d42b4 7445            je      game_scarlett_master+0x24842fb (00007ff7`2d8d42fb)
+00007ff7`2d8d42b6 89d0            mov     eax,edx
+00007ff7`2d8d42b8 83e00f          and     eax,0Fh
+00007ff7`2d8d42bb eb21            jmp     game_scarlett_master+0x24842de (00007ff7`2d8d42de)
+00007ff7`2d8d42bd 4883faff        cmp     rdx,0FFFFFFFFFFFFFFFFh
+00007ff7`2d8d42c1 744b            je      game_scarlett_master+0x248430e (00007ff7`2d8d430e)
+00007ff7`2d8d42c3 89d0            mov     eax,edx
+00007ff7`2d8d42c5 4c8d05e4a11505  lea     r8,[game_scarlett_master!_XMemAllocationHooks__+0xd9a130 (00007ff7`32a2e4b0)]
+00007ff7`2d8d42cc 83e00f          and     eax,0Fh
+00007ff7`2d8d42cf 488d0cc0        lea     rcx,[rax+rax*8]
+00007ff7`2d8d42d3 c1e104          shl     ecx,4
+00007ff7`2d8d42d6 4a837c010800    cmp     qword ptr [rcx+r8+8],0
+00007ff7`2d8d42dc 7430            je      game_scarlett_master+0x248430e (00007ff7`2d8d430e)
+00007ff7`2d8d42de 488d04c0        lea     rax,[rax+rax*8]
+00007ff7`2d8d42e2 488d0dc7a11505  lea     rcx,[game_scarlett_master!_XMemAllocationHooks__+0xd9a130 (00007ff7`32a2e4b0)]
+00007ff7`2d8d42e9 c1e004          shl     eax,4
+00007ff7`2d8d42ec 488b740808      mov     rsi,qword ptr [rax+rcx+8]
+00007ff7`2d8d42f1 4885f6          test    rsi,rsi
+00007ff7`2d8d42f4 7405            je      game_scarlett_master+0x24842fb (00007ff7`2d8d42fb)
+00007ff7`2d8d42f6 4889f1          mov     rcx,rsi
+00007ff7`2d8d42f9 eb0c            jmp     game_scarlett_master+0x2484307 (00007ff7`2d8d4307)
+00007ff7`2d8d42fb cc              int     3
+00007ff7`2d8d42fc 31f6            xor     esi,esi
+00007ff7`2d8d42fe 31c9            xor     ecx,ecx
+00007ff7`2d8d4300 488b1501a08604  mov     rdx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x4a9f88 (00007ff7`3213e308)]
+00007ff7`2d8d4307 e894e3ffff      call    game_scarlett_master+0x24826a0 (00007ff7`2d8d26a0)
+00007ff7`2d8d430c eb02            jmp     game_scarlett_master+0x2484310 (00007ff7`2d8d4310)
+00007ff7`2d8d430e 31f6            xor     esi,esi
+00007ff7`2d8d4310 4889f1          mov     rcx,rsi
+00007ff7`2d8d4313 e8b8010000      call    game_scarlett_master+0x24844d0 (00007ff7`2d8d44d0)
+00007ff7`2d8d4318 90              nop
+00007ff7`2d8d4319 4883c430        add     rsp,30h
+00007ff7`2d8d431d 5b              pop     rbx
+00007ff7`2d8d431e 5f              pop     rdi
+00007ff7`2d8d431f 5e              pop     rsi
+00007ff7`2d8d4320 c3              ret
+00007ff7`2d8d4321 cc              int     3
+00007ff7`2d8d4322 cc              int     3
+00007ff7`2d8d4323 cc              int     3
+00007ff7`2d8d4324 cc              int     3
+00007ff7`2d8d4325 cc              int     3
+00007ff7`2d8d4326 cc              int     3
+00007ff7`2d8d4327 cc              int     3
+00007ff7`2d8d4328 cc              int     3
+00007ff7`2d8d4329 cc              int     3
+00007ff7`2d8d432a cc              int     3
+00007ff7`2d8d432b cc              int     3
+00007ff7`2d8d432c cc              int     3
+00007ff7`2d8d432d cc              int     3
+00007ff7`2d8d432e cc              int     3
+00007ff7`2d8d432f cc              int     3
+00007ff7`2d8d4330 4157            push    r15
+00007ff7`2d8d4332 4156            push    r14
+00007ff7`2d8d4334 4154            push    r12
+00007ff7`2d8d4336 56              push    rsi
+00007ff7`2d8d4337 57              push    rdi
+00007ff7`2d8d4338 53              push    rbx
+00007ff7`2d8d4339 4883ec38        sub     rsp,38h
+00007ff7`2d8d433d 807a3a02        cmp     byte ptr [rdx+3Ah],2
+00007ff7`2d8d4341 0f8415010000    je      game_scarlett_master+0x248445c (00007ff7`2d8d445c)
+00007ff7`2d8d4347 488b4240        mov     rax,qword ptr [rdx+40h]
+00007ff7`2d8d434b 4885c0          test    rax,rax
+00007ff7`2d8d434e 746c            je      game_scarlett_master+0x24843bc (00007ff7`2d8d43bc)
+00007ff7`2d8d4350 8b7030          mov     esi,dword ptr [rax+30h]
+00007ff7`2d8d4353 85f6            test    esi,esi
+00007ff7`2d8d4355 0f8401010000    je      game_scarlett_master+0x248445c (00007ff7`2d8d445c)
+00007ff7`2d8d435b 488b81c8270100  mov     rax,qword ptr [rcx+127C8h]
+00007ff7`2d8d4362 4885c0          test    rax,rax
+00007ff7`2d8d4365 751f            jne     game_scarlett_master+0x2484386 (00007ff7`2d8d4386)
+00007ff7`2d8d4367 488d8180270100  lea     rax,[rcx+12780h]
+00007ff7`2d8d436e 4889cb          mov     rbx,rcx
+00007ff7`2d8d4371 4889d7          mov     rdi,rdx
+00007ff7`2d8d4374 4889c1          mov     rcx,rax
+00007ff7`2d8d4377 e8b440d0fd      call    game_scarlett_master+0x188430 (00007ff7`2b5d8430)
+00007ff7`2d8d437c 488b83c8270100  mov     rax,qword ptr [rbx+127C8h]
+00007ff7`2d8d4383 4889fa          mov     rdx,rdi
+00007ff7`2d8d4386 4c8b4a58        mov     r9,qword ptr [rdx+58h]
+00007ff7`2d8d438a 488b4a60        mov     rcx,qword ptr [rdx+60h]
+00007ff7`2d8d438e 448b4268        mov     r8d,dword ptr [rdx+68h]
+00007ff7`2d8d4392 4c8b10          mov     r10,qword ptr [rax]
+00007ff7`2d8d4395 89742420        mov     dword ptr [rsp+20h],esi
+00007ff7`2d8d4399 48c744243000000000 mov   qword ptr [rsp+30h],0
+00007ff7`2d8d43a2 48894c2428      mov     qword ptr [rsp+28h],rcx
+00007ff7`2d8d43a7 4c89ca          mov     rdx,r9
+00007ff7`2d8d43aa 4889c1          mov     rcx,rax
+00007ff7`2d8d43ad 4531c9          xor     r9d,r9d
+00007ff7`2d8d43b0 41ff92f0000000  call    qword ptr [r10+0F0h]
+00007ff7`2d8d43b7 e9a0000000      jmp     game_scarlett_master+0x248445c (00007ff7`2d8d445c)
+00007ff7`2d8d43bc 488bb1c8270100  mov     rsi,qword ptr [rcx+127C8h]
+00007ff7`2d8d43c3 4885f6          test    rsi,rsi
+00007ff7`2d8d43c6 751f            jne     game_scarlett_master+0x24843e7 (00007ff7`2d8d43e7)
+00007ff7`2d8d43c8 488d8180270100  lea     rax,[rcx+12780h]
+00007ff7`2d8d43cf 4889cf          mov     rdi,rcx
+00007ff7`2d8d43d2 4889d6          mov     rsi,rdx
+00007ff7`2d8d43d5 4889c1          mov     rcx,rax
+00007ff7`2d8d43d8 e85340d0fd      call    game_scarlett_master+0x188430 (00007ff7`2b5d8430)
+00007ff7`2d8d43dd 4889f2          mov     rdx,rsi
+00007ff7`2d8d43e0 488bb7c8270100  mov     rsi,qword ptr [rdi+127C8h]
+00007ff7`2d8d43e7 8b7a08          mov     edi,dword ptr [rdx+8]
+00007ff7`2d8d43ea 4885ff          test    rdi,rdi
+00007ff7`2d8d43ed 746d            je      game_scarlett_master+0x248445c (00007ff7`2d8d445c)
+00007ff7`2d8d43ef 488b5a48        mov     rbx,qword ptr [rdx+48h]
+00007ff7`2d8d43f3 31c9            xor     ecx,ecx
+00007ff7`2d8d43f5 4531c9          xor     r9d,r9d
+00007ff7`2d8d43f8 4189ce          mov     r14d,ecx
+00007ff7`2d8d43fb 42803c3300      cmp     byte ptr [rbx+r14],0
+00007ff7`2d8d4400 7554            jne     game_scarlett_master+0x2484456 (00007ff7`2d8d4456)
+00007ff7`2d8d4402 4429c9          sub     ecx,r9d
+00007ff7`2d8d4405 7638            jbe     game_scarlett_master+0x248443f (00007ff7`2d8d443f)
+00007ff7`2d8d4407 488b4258        mov     rax,qword ptr [rdx+58h]
+00007ff7`2d8d440b 4c8b5a60        mov     r11,qword ptr [rdx+60h]
+00007ff7`2d8d440f 448b4268        mov     r8d,dword ptr [rdx+68h]
+00007ff7`2d8d4413 4c8b26          mov     r12,qword ptr [rsi]
+00007ff7`2d8d4416 4589ca          mov     r10d,r9d
+00007ff7`2d8d4419 894c2420        mov     dword ptr [rsp+20h],ecx
+00007ff7`2d8d441d 4989d7          mov     r15,rdx
+00007ff7`2d8d4420 4889f1          mov     rcx,rsi
+00007ff7`2d8d4423 49c1e203        shl     r10,3
+00007ff7`2d8d4427 4c89542430      mov     qword ptr [rsp+30h],r10
+00007ff7`2d8d442c 4889c2          mov     rdx,rax
+00007ff7`2d8d442f 4c895c2428      mov     qword ptr [rsp+28h],r11
+00007ff7`2d8d4434 41ff9424f0000000 call    qword ptr [r12+0F0h]
+00007ff7`2d8d443c 4c89fa          mov     rdx,r15
+00007ff7`2d8d443f 4d8d4e01        lea     r9,[r14+1]
+00007ff7`2d8d4443 4939f9          cmp     r9,rdi
+00007ff7`2d8d4446 7314            jae     game_scarlett_master+0x248445c (00007ff7`2d8d445c)
+00007ff7`2d8d4448 42807c330100    cmp     byte ptr [rbx+r14+1],0
+00007ff7`2d8d444e 4d89ce          mov     r14,r9
+00007ff7`2d8d4451 74ec            je      game_scarlett_master+0x248443f (00007ff7`2d8d443f)
+00007ff7`2d8d4453 4489c9          mov     ecx,r9d
+00007ff7`2d8d4456 ffc1            inc     ecx
+00007ff7`2d8d4458 39f9            cmp     ecx,edi
+00007ff7`2d8d445a 729c            jb      game_scarlett_master+0x24843f8 (00007ff7`2d8d43f8)
+00007ff7`2d8d445c 4883c438        add     rsp,38h
+00007ff7`2d8d4460 5b              pop     rbx
+00007ff7`2d8d4461 5f              pop     rdi
+00007ff7`2d8d4462 5e              pop     rsi
+00007ff7`2d8d4463 415c            pop     r12
+00007ff7`2d8d4465 415e            pop     r14
+00007ff7`2d8d4467 415f            pop     r15
+00007ff7`2d8d4469 c3              ret
+00007ff7`2d8d446a cc              int     3
+00007ff7`2d8d446b cc              int     3
+00007ff7`2d8d446c cc              int     3
+00007ff7`2d8d446d cc              int     3
+00007ff7`2d8d446e cc              int     3
+00007ff7`2d8d446f cc              int     3
+00007ff7`2d8d4470 8b0536f34b08    mov     eax,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff42c (00007ff7`35d937ac)]
+00007ff7`2d8d4476 b9abaaaaaa      mov     ecx,0AAAAAAABh
+00007ff7`2d8d447b c705d3ad150500000000 mov dword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9aed8 (00007ff7`32a2f258)],0
+00007ff7`2d8d4485 c5f857c0        vxorps  xmm0,xmm0,xmm0
+00007ff7`2d8d4489 480fafc8        imul    rcx,rax
+00007ff7`2d8d448d 48c1e921        shr     rcx,21h
+00007ff7`2d8d4491 8d0c49          lea     ecx,[rcx+rcx*2]
+00007ff7`2d8d4494 29c8            sub     eax,ecx
+00007ff7`2d8d4496 8905c0ad1505    mov     dword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9aedc (00007ff7`32a2f25c)],eax
+00007ff7`2d8d449c c1e003          shl     eax,3
+00007ff7`2d8d449f 488b0dc2ad1505  mov     rcx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9aee8 (00007ff7`32a2f268)]
+00007ff7`2d8d44a6 8d04c0          lea     eax,[rax+rax*8]
+00007ff7`2d8d44a9 c5fc11440120    vmovups ymmword ptr [rcx+rax+20h],ymm0
+00007ff7`2d8d44af c5fc110401      vmovups ymmword ptr [rcx+rax],ymm0
+00007ff7`2d8d44b4 48c744014000000000 mov   qword ptr [rcx+rax+40h],0
+00007ff7`2d8d44bd c5f877          vzeroupper
+00007ff7`2d8d44c0 c3              ret
+00007ff7`2d8d44c1 cc              int     3
+00007ff7`2d8d44c2 cc              int     3
+00007ff7`2d8d44c3 cc              int     3
+00007ff7`2d8d44c4 cc              int     3
+00007ff7`2d8d44c5 cc              int     3
+00007ff7`2d8d44c6 cc              int     3
+00007ff7`2d8d44c7 cc              int     3
+00007ff7`2d8d44c8 cc              int     3
+00007ff7`2d8d44c9 cc              int     3
+00007ff7`2d8d44ca cc              int     3
+00007ff7`2d8d44cb cc              int     3
+00007ff7`2d8d44cc cc              int     3
+00007ff7`2d8d44cd cc              int     3
+00007ff7`2d8d44ce cc              int     3
+00007ff7`2d8d44cf cc              int     3
+00007ff7`2d8d44d0 4883ec58        sub     rsp,58h
+00007ff7`2d8d44d4 488b052d9e8604  mov     rax,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x4a9f88 (00007ff7`3213e308)]
+00007ff7`2d8d44db c60546c9150503  mov     byte ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9caa8 (00007ff7`32a30e28)],3
+00007ff7`2d8d44e2 4c8d053fc91505  lea     r8,[game_scarlett_master!_XMemAllocationHooks__+0xd9caa8 (00007ff7`32a30e28)]
+00007ff7`2d8d44e9 c5f857c0        vxorps  xmm0,xmm0,xmm0
+00007ff7`2d8d44ed 31d2            xor     edx,edx
+00007ff7`2d8d44ef 41b901000000    mov     r9d,1
+00007ff7`2d8d44f5 4889053cc91505  mov     qword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9cab8 (00007ff7`32a30e38)],rax
+00007ff7`2d8d44fc 48890d2dc91505  mov     qword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9cab0 (00007ff7`32a30e30)],rcx
+00007ff7`2d8d4503 488b0dee5a2d06  mov     rcx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x1f15c78 (00007ff7`33ba9ff8)]
+00007ff7`2d8d450a c5fc11442430    vmovups ymmword ptr [rsp+30h],ymm0
+00007ff7`2d8d4510 c744242801000000 mov     dword ptr [rsp+28h],1
+00007ff7`2d8d4518 c744242000000000 mov     dword ptr [rsp+20h],0
+00007ff7`2d8d4520 c5f877          vzeroupper
+00007ff7`2d8d4523 e8081ed7fd      call    game_scarlett_master+0x1f6330 (00007ff7`2b646330)
+00007ff7`2d8d4528 90              nop
+00007ff7`2d8d4529 4883c458        add     rsp,58h
+00007ff7`2d8d452d c3              ret
+00007ff7`2d8d452e cc              int     3
+00007ff7`2d8d452f cc              int     3
+00007ff7`2d8d4530 488b01          mov     rax,qword ptr [rcx]
+00007ff7`2d8d4533 89d1            mov     ecx,edx
+00007ff7`2d8d4535 488b04c8        mov     rax,qword ptr [rax+rcx*8]
+00007ff7`2d8d4539 c3              ret
+00007ff7`2d8d453a cc              int     3
+00007ff7`2d8d453b cc              int     3
+00007ff7`2d8d453c cc              int     3
+00007ff7`2d8d453d cc              int     3
+00007ff7`2d8d453e cc              int     3
+00007ff7`2d8d453f cc              int     3
+00007ff7`2d8d4540 8d41ff          lea     eax,[rcx-1]
+00007ff7`2d8d4543 488d15669f1505  lea     rdx,[game_scarlett_master!_XMemAllocationHooks__+0xd9a130 (00007ff7`32a2e4b0)]
+00007ff7`2d8d454a 83e00f          and     eax,0Fh
+00007ff7`2d8d454d 488d04c0        lea     rax,[rax+rax*8]
+00007ff7`2d8d4551 c1e004          shl     eax,4
+00007ff7`2d8d4554 48833c10ff      cmp     qword ptr [rax+rdx],0FFFFFFFFFFFFFFFFh
+00007ff7`2d8d4559 7449            je      game_scarlett_master+0x24845a4 (00007ff7`2d8d45a4)
+00007ff7`2d8d455b 83e10f          and     ecx,0Fh
+00007ff7`2d8d455e 4801d0          add     rax,rdx
+00007ff7`2d8d4561 488d0cc9        lea     rcx,[rcx+rcx*8]
+00007ff7`2d8d4565 c1e104          shl     ecx,4
+00007ff7`2d8d4568 8b4c1118        mov     ecx,dword ptr [rcx+rdx+18h]
+00007ff7`2d8d456c c4e1fa2ac1      vcvtsi2ss xmm0,xmm0,rcx
+00007ff7`2d8d4571 c5fa5e054bb09c07 vdivss  xmm0,xmm0,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x360b244 (00007ff7`3529f5c4)]
+00007ff7`2d8d4579 c4e1fa2cd0      vcvttss2si rdx,xmm0
+00007ff7`2d8d457e c5fa5c05f2eeab03 vsubss  xmm0,xmm0,dword ptr [game_scarlett_master+0x5f43478 (00007ff7`31393478)]
+00007ff7`2d8d4586 4989d0          mov     r8,rdx
+00007ff7`2d8d4589 49c1f83f        sar     r8,3Fh
+00007ff7`2d8d458d c4e1fa2cc8      vcvttss2si rcx,xmm0
+00007ff7`2d8d4592 4c21c1          and     rcx,r8
+00007ff7`2d8d4595 4809d1          or      rcx,rdx
+00007ff7`2d8d4598 48038888000000  add     rcx,qword ptr [rax+88h]
+00007ff7`2d8d459f e91ce6ffff      jmp     game_scarlett_master+0x2482bc0 (00007ff7`2d8d2bc0)
+00007ff7`2d8d45a4 c3              ret
+00007ff7`2d8d45a5 cc              int     3
+00007ff7`2d8d45a6 cc              int     3
+00007ff7`2d8d45a7 cc              int     3
+00007ff7`2d8d45a8 cc              int     3
+00007ff7`2d8d45a9 cc              int     3
+00007ff7`2d8d45aa cc              int     3
+00007ff7`2d8d45ab cc              int     3
+00007ff7`2d8d45ac cc              int     3
+00007ff7`2d8d45ad cc              int     3
+00007ff7`2d8d45ae cc              int     3
+00007ff7`2d8d45af cc              int     3
+00007ff7`2d8d45b0 4883ec38        sub     rsp,38h
+00007ff7`2d8d45b4 83e10f          and     ecx,0Fh
+00007ff7`2d8d45b7 488d15f29e1505  lea     rdx,[game_scarlett_master!_XMemAllocationHooks__+0xd9a130 (00007ff7`32a2e4b0)]
+00007ff7`2d8d45be 488d0cc9        lea     rcx,[rcx+rcx*8]
+00007ff7`2d8d45c2 c1e104          shl     ecx,4
+00007ff7`2d8d45c5 8b44111c        mov     eax,dword ptr [rcx+rdx+1Ch]
+00007ff7`2d8d45c9 8a4c1120        mov     cl,byte ptr [rcx+rdx+20h]
+00007ff7`2d8d45cd 80f902          cmp     cl,2
+00007ff7`2d8d45d0 0f94c2          sete    dl
+00007ff7`2d8d45d3 3815bac81505    cmp     byte ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9cb13 (00007ff7`32a30e93)],dl
+00007ff7`2d8d45d9 750d            jne     game_scarlett_master+0x24845e8 (00007ff7`2d8d45e8)
+00007ff7`2d8d45db 80f902          cmp     cl,2
+00007ff7`2d8d45de 756a            jne     game_scarlett_master+0x248464a (00007ff7`2d8d464a)
+00007ff7`2d8d45e0 3905aec81505    cmp     dword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9cb14 (00007ff7`32a30e94)],eax
+00007ff7`2d8d45e6 7462            je      game_scarlett_master+0x248464a (00007ff7`2d8d464a)
+00007ff7`2d8d45e8 488d0da1c81505  lea     rcx,[game_scarlett_master!_XMemAllocationHooks__+0xd9cb10 (00007ff7`32a30e90)]
+00007ff7`2d8d45ef 88159ec81505    mov     byte ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9cb13 (00007ff7`32a30e93)],dl
+00007ff7`2d8d45f5 890599c81505    mov     dword ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9cb14 (00007ff7`32a30e94)],eax
+00007ff7`2d8d45fb e81065ffff      call    game_scarlett_master+0x247ab10 (00007ff7`2d8cab10)
+00007ff7`2d8d4600 f6058cc8150501  test    byte ptr [game_scarlett_master!_XMemAllocationHooks__+0xd9cb13 (00007ff7`32a30e93)],1
+00007ff7`2d8d4607 7446            je      game_scarlett_master+0x248464f (00007ff7`2d8d464f)
+00007ff7`2d8d4609 488b0df0562d06  mov     rcx,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x1f15980 (00007ff7`33ba9d00)]
+00007ff7`2d8d4610 488d442430      lea     rax,[rsp+30h]
+00007ff7`2d8d4615 31d2            xor     edx,edx
+00007ff7`2d8d4617 41b8ffffffff    mov     r8d,0FFFFFFFFh
+00007ff7`2d8d461d 4531c9          xor     r9d,r9d
+00007ff7`2d8d4620 48c70000000000  mov     qword ptr [rax],0
+00007ff7`2d8d4627 4c8b11          mov     r10,qword ptr [rcx]
+00007ff7`2d8d462a 4889442428      mov     qword ptr [rsp+28h],rax
+00007ff7`2d8d462f c744242000000000 mov     dword ptr [rsp+20h],0
+00007ff7`2d8d4637 41ff9280020000  call    qword ptr [r10+280h]
+00007ff7`2d8d463e 85c0            test    eax,eax
+00007ff7`2d8d4640 7901            jns     game_scarlett_master+0x2484643 (00007ff7`2d8d4643)
+00007ff7`2d8d4642 cc              int     3
+00007ff7`2d8d4643 488b442430      mov     rax,qword ptr [rsp+30h]
+00007ff7`2d8d4648 eb07            jmp     game_scarlett_master+0x2484651 (00007ff7`2d8d4651)
+00007ff7`2d8d464a 80f902          cmp     cl,2
+00007ff7`2d8d464d 74ba            je      game_scarlett_master+0x2484609 (00007ff7`2d8d4609)
+00007ff7`2d8d464f 31c0            xor     eax,eax
+00007ff7`2d8d4651 4883c438        add     rsp,38h
+00007ff7`2d8d4655 c3              ret
+00007ff7`2d8d4656 cc              int     3
+00007ff7`2d8d4657 cc              int     3
+00007ff7`2d8d4658 cc              int     3
+00007ff7`2d8d4659 cc              int     3
+00007ff7`2d8d465a cc              int     3
+00007ff7`2d8d465b cc              int     3
+00007ff7`2d8d465c cc              int     3
+00007ff7`2d8d465d cc              int     3
+00007ff7`2d8d465e cc              int     3
+00007ff7`2d8d465f cc              int     3
+00007ff7`2d8d4660 8d41ff          lea     eax,[rcx-1]
+00007ff7`2d8d4663 488d15469e1505  lea     rdx,[game_scarlett_master!_XMemAllocationHooks__+0xd9a130 (00007ff7`32a2e4b0)]
+00007ff7`2d8d466a 83e00f          and     eax,0Fh
+00007ff7`2d8d466d 488d04c0        lea     rax,[rax+rax*8]
+00007ff7`2d8d4671 c1e004          shl     eax,4
+00007ff7`2d8d4674 48833c10ff      cmp     qword ptr [rax+rdx],0FFFFFFFFFFFFFFFFh
+00007ff7`2d8d4679 7451            je      game_scarlett_master+0x24846cc (00007ff7`2d8d46cc)
+00007ff7`2d8d467b 83e10f          and     ecx,0Fh
+00007ff7`2d8d467e 4801d0          add     rax,rdx
+00007ff7`2d8d4681 488d0cc9        lea     rcx,[rcx+rcx*8]
+00007ff7`2d8d4685 c1e104          shl     ecx,4
+00007ff7`2d8d4688 8b4c1118        mov     ecx,dword ptr [rcx+rdx+18h]
+00007ff7`2d8d468c c4e1fa2ac1      vcvtsi2ss xmm0,xmm0,rcx
+00007ff7`2d8d4691 c5fa5905c77ccd03 vmulss  xmm0,xmm0,dword ptr [game_scarlett_master+0x615c360 (00007ff7`315ac360)]
+00007ff7`2d8d4699 c5fa5e0523af9c07 vdivss  xmm0,xmm0,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x360b244 (00007ff7`3529f5c4)]
+00007ff7`2d8d46a1 c4e1fa2cd0      vcvttss2si rdx,xmm0
+00007ff7`2d8d46a6 c5fa5c05caedab03 vsubss  xmm0,xmm0,dword ptr [game_scarlett_master+0x5f43478 (00007ff7`31393478)]
+00007ff7`2d8d46ae 4989d0          mov     r8,rdx
+00007ff7`2d8d46b1 49c1f83f        sar     r8,3Fh
+00007ff7`2d8d46b5 c4e1fa2cc8      vcvttss2si rcx,xmm0
+00007ff7`2d8d46ba 4c21c1          and     rcx,r8
+00007ff7`2d8d46bd 4809d1          or      rcx,rdx
+00007ff7`2d8d46c0 48038888000000  add     rcx,qword ptr [rax+88h]
+00007ff7`2d8d46c7 e9f4e4ffff      jmp     game_scarlett_master+0x2482bc0 (00007ff7`2d8d2bc0)
+00007ff7`2d8d46cc c3              ret
+00007ff7`2d8d46cd cc              int     3
+00007ff7`2d8d46ce cc              int     3
+00007ff7`2d8d46cf cc              int     3
+00007ff7`2d8d46d0 4157            push    r15
+00007ff7`2d8d46d2 4156            push    r14
+00007ff7`2d8d46d4 4155            push    r13
+00007ff7`2d8d46d6 4154            push    r12
+00007ff7`2d8d46d8 56              push    rsi
+00007ff7`2d8d46d9 57              push    rdi
+00007ff7`2d8d46da 55              push    rbp
+00007ff7`2d8d46db 53              push    rbx
+00007ff7`2d8d46dc 4881eca8000000  sub     rsp,0A8h
+00007ff7`2d8d46e3 65488b042558000000 mov   rax,qword ptr gs:[58h]
+00007ff7`2d8d46ec 488b00          mov     rax,qword ptr [rax]
+00007ff7`2d8d46ef 488bb8a8120000  mov     rdi,qword ptr [rax+12A8h]
+00007ff7`2d8d46f6 4883bfc827010000 cmp     qword ptr [rdi+127C8h],0
+00007ff7`2d8d46fe 488d9f80270100  lea     rbx,[rdi+12780h]
+00007ff7`2d8d4705 7508            jne     game_scarlett_master+0x248470f (00007ff7`2d8d470f)
+00007ff7`2d8d4707 4889d9          mov     rcx,rbx
+00007ff7`2d8d470a e8213dd0fd      call    game_scarlett_master+0x188430 (00007ff7`2b5d8430)
+00007ff7`2d8d470f 488b0592f24b08  mov     rax,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff628 (00007ff7`35d939a8)]
+00007ff7`2d8d4716 8b0d94f04b08    mov     ecx,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff430 (00007ff7`35d937b0)]
+00007ff7`2d8d471c 4c8d4c246a      lea     r9,[rsp+6Ah]
+00007ff7`2d8d4721 b201            mov     dl,1
+00007ff7`2d8d4723 488b04c8        mov     rax,qword ptr [rax+rcx*8]
+00007ff7`2d8d4727 4889f9          mov     rcx,rdi
+00007ff7`2d8d472a 4c8b4008        mov     r8,qword ptr [rax+8]
+00007ff7`2d8d472e 41c701ffffffff  mov     dword ptr [r9],0FFFFFFFFh
+00007ff7`2d8d4735 6641c74104ffff  mov     word ptr [r9+4],0FFFFh
+00007ff7`2d8d473c c644242800      mov     byte ptr [rsp+28h],0
+00007ff7`2d8d4741 66c74424201601  mov     word ptr [rsp+20h],116h
+00007ff7`2d8d4748 4c89442458      mov     qword ptr [rsp+58h],r8
+00007ff7`2d8d474d e86e8f9302      call    game_scarlett_master+0x4dbd6c0 (00007ff7`3020d6c0)
+00007ff7`2d8d4752 803d9bf14b0801  cmp     byte ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff574 (00007ff7`35d938f4)],1
+00007ff7`2d8d4759 7543            jne     game_scarlett_master+0x248479e (00007ff7`2d8d479e)
+00007ff7`2d8d475b 488b0556f24b08  mov     rax,qword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff638 (00007ff7`35d939b8)]
+00007ff7`2d8d4762 8b0d48f04b08    mov     ecx,dword ptr [game_scarlett_master!_XMemAllocationHooks__+0x40ff430 (00007ff7`35d937b0)]
+00007ff7`2d8d4768 4c8d4c2464      lea     r9,[rsp+64h]
+00007ff7`2d8d476d b201            mov     dl,1
+00007ff7`2d8d476f 488b04c8        mov     rax,qword ptr [rax+rcx*8]
+00007ff7`2d8d4773 4889f9          mov     rcx,rdi
+00007ff7`2d8d4776 488b7008        mov     rsi,qword ptr [rax+8]
+quit:
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'

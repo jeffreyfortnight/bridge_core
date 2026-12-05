@@ -1,0 +1,9 @@
+proxy ok acphal.dll (263680 bytes)
+proxy ok chad.dll (250880 bytes)
+proxy ok d3d12_xs.dll (579072 bytes)
+proxy ok xapu.dll (250880 bytes)
+proxy ok xcrdapi.dll (297984 bytes)
+proxy ok xg_xs.dll (296960 bytes)
+proxy ok xmem.dll (365568 bytes)
+image base 0x7ff72b450000, entry point 0x7ff730af1ec8
+reached entry point after 30 ms

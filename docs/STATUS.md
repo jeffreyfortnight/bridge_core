@@ -1,6 +1,6 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-05 (P-0054). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-05 (P-0055). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
@@ -8,7 +8,8 @@ Updated: 2026-12-05 (P-0054). This file wins over every other document. One line
 E1k — the image must live past its first tick. A distinct first-tick marker in the log is the exit
 criterion (see Next); the per-export `PFIRST` line is NOT it — that line already appears in every
 crashing run. `IDENT` and `PATCH` are confirmed.
-Twenty-nine walls are closed, one line each in `docs/HISTORY.md`. **E1k is not closed.**
+Thirty walls are closed, one line each in `docs/HISTORY.md`. The M8 marker `E1K firsttick` now fires
+(P-0055), but the process faults just after it, so **E1k is not closed** (survival is the gap).
 
 ## Current wall
 
@@ -28,6 +29,7 @@ Twenty-nine walls are closed, one line each in `docs/HISTORY.md`. **E1k is not c
 | + G-fix-1 + M2 (P-0052) | image asserts (int3) in tail-called `0xf77e4f` | d3d12_xs.h declares Write*BottomOfPipeX `void` (header refutes "HRESULT"); the wrapper now returns 0 in EAX (defensive). MEASURED: still asserts. Full disasm: after `call [rax+0x240]` the image does NOT test EAX — it tail-calls `0xf77e4f`. init=0=value=0, so not a value check. |
 | + red herring (P-0053) | real wall is the recorder path (imprecise) | M2 showed `0x2482b37..52` is a straight-line unconditional `jmp 0xf77e4f` (no branch on the marker). P-0049 (E_NOTIMPL) and P-0052 (S_OK) both exit 0x80000003 -> the 0x47/0x48 markers do NOT cause the exit. The 0x47/0x48 translation line is closed as a red herring. |
 | + real fault (P-0054) | 0xC0000005 at `IMG+0x2484133`, rbx=0x100000000 | The exit code 0x80000003 is the image crash-handler's code, NOT an int3. The image's own dump (dmp_exc.py): 0xC0000005 reading 0x100000000 at `IMG+0x2484133` (`mov rcx,[rbx]`, rbx=0x100000000). Preceded by `call 0xf77e60` (recorder). rbx (callee-saved) = 0x100000000 was set by earlier image code / an earlier translation that returned 0x100000000 where the image expects a CPU pointer. R-candidate-1 (descriptor clamp 0xF4240) does NOT match 0x100000000 -> deprioritized. Next: trace the producer of rbx=0x100000000. |
+| + queue table + frame clock (P-0055) | 0xC0000005 after the first tick | The P-0054 producer is console queue slot `0x12`: it was forwarded to PC slot 18 `GetDesc`, which wrote `Flags|NodeMask<<32` = `0x100000000` into the caller's saved rbx. Mapped to PC slot 16 `GetTimestampFrequency` (same `(this,u64*)` shape); the gen8 queue table (markers 0x0e/0x0f, Signal/Wait 0x10/0x11, ClockCalibration 0x13, GetDesc 0x1c) is translated per d3d12_xs.h (docs/evidence/P-0055). The image now records command lists, reaches the M8 marker `E1K firsttick` (slot 80 frame clock), then faults `0xC0000005` in its recorder/fence path. The process does not live past the first tick -> E1k stays open. |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -37,9 +39,9 @@ What the image does before the stop, all MEASURED: allocates 99776 pages, reserv
 6720 pages into the 24 GiB `MAPPABLE` reservation, enqueues **3677 zlib-compressed file reads**
 (`dst_size=0x10000`, `src_size` ~0x45xx) and inflates all of them (`failures=0`), asks
 `GetResourceAllocationInfo2` twice for 1x1 4x MSAA render-target/depth descriptions, creates both
-dummy targets (committed fallback), then resets and records command lists (`ResetX` S_OK, P-0047/48)
-and faults at `IMG+0x2484133` reading `0x100000000` (`mov rcx,[rbx]`, P-0054).
-`RTC_PHYS_MAP_RUNS=1` does not move the stop.
+dummy targets (committed fallback), then resets and records command lists (`ResetX` S_OK, P-0047/48),
+reaches the first frame wait (`E1K firsttick`, slot 80, P-0055) and faults `0xC0000005` in its
+recorder/fence path just after. `RTC_PHYS_MAP_RUNS=1` does not move the stop.
 
 ## Reproduction
 
@@ -69,8 +71,8 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 ## What is true locally (MEASURED)
 
 - `target.exe` PE32+, base `0x140000000`, export `__XMemAllocationHooks__` at `0x6844380`, 587 imports from 68 DLLs.
-- `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 75/75, `alloc_shim` 61/61,
-  `gfx_extra` 29/29, `cred_x` 21/21, `rtc` 6/6 (`tools/verify.ps1` ALL PASS, 2026-12-05).
+- `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 88/88, `alloc_shim` 61/61,
+  `gfx_extra` 29/29, `cred_x` 28/28, `rtc` 6/6 (`tools/verify.ps1` ALL PASS, 2026-12-05).
 - All 49 dumped compute containers are `XboxBvhBuilder` DXIL (`dxcxbox 2504.2509.11601.10011`, `cs_6_5`);
   48 compile on the host, the 49th kills the NVIDIA compiler with `FAST_FAIL_INVALID_ARG` (P-0032). The
   `RTC_DEV_COMPUTE_PSO_SUBSTITUTE` placeholder is the only way past it: DIAG, OFF, RT-only, gone before E5.
@@ -98,13 +100,14 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. The real wall (P-0054): 0xC0000005 at `IMG+0x2484133` (`mov rcx,[rbx]`, rbx=0x100000000). Trace
-   the PRODUCER of rbx=0x100000000 — a value (GPU VA / size / handle) the image dereferences as a CPU
-   pointer. Log the return values of the typed calls in the window 0x221552c -> 0x3647140 -> 0x2484133,
-   or breakpoint the write to rbx. R-candidate-1 (descriptor clamp) is deprioritized (0xF4240 != 0x100000000).
+1. The wall (P-0055): the image reaches `E1K firsttick` then faults `0xC0000005` in its recorder/
+   fence path (latest repro tail: a long `list slot=0x9 off=0x48` descriptor loop, then
+   `high_slot FENCE slot=0xc off=0x60 -> E_NOTIMPL`). Find which call after the first tick returns
+   a value the image dereferences, or which `E_NOTIMPL` (fence slot 0xc) the image asserts on.
+   E1k exit = the process living ≥2 s past `E1K firsttick`, not the marker alone.
 2. The 32x 0xE06D7363 D3D12Core throws are non-fatal but unexplained — likely root-signature
    nested-bits (RTC_ROOT_SIG_DUMP) or another caught exception; investigate separately (Phase H).
-3. Then E1k: `PFIRST`; then E2: present hook, `F` line, p50/p95/p99.
+3. Then E2: present hook, `F` line, p50/p95/p99.
 
 ## Risks
 
@@ -122,9 +125,14 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
   but a thread that grabs the VA between free and re-reserve makes the map fail honestly.
 - `RTC_MAP_PLACEHOLDER=1|head` stays an experiment: the image's init rejects a placeholder-backed
   reservation at `IMG+0x19f4f58`, even with a committed RW head page.
-- `RTC_SLOT85_MSAA=committed` answers a multisampled placed resource with a committed resource: the
-  pool VA stays unused for it, so a title that later reads that VA on the CPU would see nothing. The
-  resources measured on this path are 1x1 dummy render targets, not pool data.
+- `RTC_SLOT85_MSAA=committed` answers a texture the cross-adapter (tiled) heap refuses with a
+  committed resource: the pool VA stays unused for it, so a title that later reads that VA on the CPU
+  would see nothing. The resources measured on this path are 1x1 dummy render targets, not pool data;
+  a real texture filled through the pool would make the unused VA observable.
+- The gen8 queue table (`objwrap.rs`, P-0055) maps console slots 0x0e-0x13/0x1c to PC queue methods
+  by shape (d3d12_xs.h + d3d12.h). Slot 0x12 is `GetTimestampFrequency`-shaped; forwarding it to PC
+  slot 18 `GetDesc` was the P-0054 producer (it wrote `0x100000000` into rbx). The marker slots
+  0x0e/0x0f answer S_OK (no PC call); a title that depends on their side effect would diverge.
 - `RTC_SLOT85_LAYOUT=swizzle` declares `64KB_STANDARD_SWIZZLE` where the console description says
   UNKNOWN, only in a cross-adapter heap. On the 1x1 1-mip targets measured the layout is not
   observable; a larger texture filled through the pool would be.

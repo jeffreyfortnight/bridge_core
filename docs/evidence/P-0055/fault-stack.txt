@@ -1,0 +1,71 @@
+﻿
+Microsoft (R) Windows Debugger Version 10.0.22621.2428 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+
+Loading Dump File [C:\Users\ItcyP\AppData\Local\rtc\tmp\44a153c3-6465-4b70-b617-fe871eda55b4.dmp]
+User Mini Dump File: Only registers, stack and portions of memory are available
+
+Symbol search path is: srv*
+Executable search path is: 
+Windows 10 Version 26300 MP (16 procs) Free x64
+Product: WinNt, suite: SingleUserTS
+Edition build lab: 26100.1.amd64fre.ge_release.240331-1435
+Machine Name:
+Debug session time: Sat Dec  5 18:23:38.000 2026 (UTC + 2:00)
+System Uptime: 0 days 15:08:12.348
+Process Uptime: 0 days 0:00:18.000
+................................................................
+..................................................
+This dump file has an exception of interest stored in it.
+The stored exception information can be accessed via .ecxr.
+(7988.14f4): Access violation - code c0000005 (first/second chance not available)
+For analysis of this file, run !analyze -v
+ntdll!NtWaitForSingleObject+0x14:
+00007ffb`7b216464 c3              ret
+0:042> cdb: Reading initial command '.ecxr; r; kb; q'
+rax=0000000000000001 rbx=0000000100000000 rcx=00007ffb7b216524
+rdx=0000000000000000 rsi=000002aa063e3130 rdi=000002aa063e2f70
+rip=00007ff72d8d4133 rsp=000000df293ffa30 rbp=0000000000000001
+ r8=000000df293ff858  r9=0000000000000000 r10=0000000000000000
+r11=0000000000000246 r12=0000000000000000 r13=0000000000000000
+r14=00007ff735d937a8 r15=000002aa06614340
+iopl=0         nv up ei pl nz na po nc
+cs=0033  ss=002b  ds=002b  es=002b  fs=0053  gs=002b             efl=00010206
+game_scarlett_master+0x2484133:
+00007ff7`2d8d4133 488b0b          mov     rcx,qword ptr [rbx] ds:00000001`00000000=????????????????
+Last set context:
+rax=0000000000000001 rbx=0000000100000000 rcx=00007ffb7b216524
+rdx=0000000000000000 rsi=000002aa063e3130 rdi=000002aa063e2f70
+rip=00007ff72d8d4133 rsp=000000df293ffa30 rbp=0000000000000001
+ r8=000000df293ff858  r9=0000000000000000 r10=0000000000000000
+r11=0000000000000246 r12=0000000000000000 r13=0000000000000000
+r14=00007ff735d937a8 r15=000002aa06614340
+iopl=0         nv up ei pl nz na po nc
+cs=0033  ss=002b  ds=002b  es=002b  fs=0053  gs=002b             efl=00010206
+game_scarlett_master+0x2484133:
+00007ff7`2d8d4133 488b0b          mov     rcx,qword ptr [rbx] ds:00000001`00000000=????????????????
+  *** Stack trace for last set context - .thread/.cxr resets it
+RetAddr               : Args to Child                                                           : Call Site
+00007ff7`2c1303df     : 00000000`00000007 000000df`293ffb30 00000000`000003a2 00000000`000e3100 : game_scarlett_master+0x2484133
+00007ff7`2c13039d     : 000000df`293ffb70 000000df`293ffb74 000000df`293ffb78 000000df`293ffb7c : game_scarlett_master+0xce03df
+00007ff7`2b570cf6     : 00000000`00000000 00000002`00000002 00003834`30303339 00000000`00000000 : game_scarlett_master+0xce039d
+00007ff7`2d690772     : 00000030`000003a2 00000000`00000014 e3dfe3e1`cccee0dd 00000000`000173eb : game_scarlett_master+0x120cf6
+00007ff7`2d69071a     : ffffffff`fffffffe 00000000`00000000 00000000`00000000 00007ffb`78b5296d : game_scarlett_master+0x2240772
+00007ff7`2d81f00a     : 00000000`00000000 00000000`00000000 00000000`00000000 00007ff7`2d81efd2 : game_scarlett_master+0x224071a
+00007ff7`2d665eca     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : game_scarlett_master+0x23cf00a
+00007ffb`7a3edda7     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : game_scarlett_master+0x2215eca
+00007ffb`7b179c5c     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : kernel32!BaseThreadInitThunk+0x17
+00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+quit:
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'

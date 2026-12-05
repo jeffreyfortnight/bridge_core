@@ -513,6 +513,116 @@ unsafe extern "system" fn list_write64_bop(_this: *mut c_void, dst: u64, value: 
     S_OK
 }
 
+/// Console queue slot 0x12 (vtable offset 0x90): MEASURED call shape `(this, u64* out) -> HRESULT`;
+/// the caller reads one qword and divides 1 by it. PC slot 18 is `GetDesc` (void, 16-byte struct):
+/// forwarding there overwrote the caller's saved rbx with `Flags|NodeMask<<32` = 0x100000000 and
+/// caused the P-0054 AV. PC slot 16 is `GetTimestampFrequency(UINT64*)`, the only PC queue method
+/// with this exact shape (d3d12_xs.h + d3d12.h).
+unsafe extern "system" fn queue_timestamp_frequency(this: *mut c_void, out: *mut u64) -> i32 {
+    if this.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return E_POINTER;
+    }
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void, *mut u64) -> i32 =
+        core::mem::transmute(*vt.add(16));
+    let mut value = 0u64;
+    let hr = f(w.real, &mut value);
+    if hr >= 0 {
+        unsafe { *out = value };
+    }
+    crate::devwrap::diag_line(&format!(
+        "queue slot=0x12 GetTimestampFrequency hr={:#x} value={value:#x} (PC slot 16)",
+        hr as u32
+    ));
+    hr
+}
+
+/// Console gen8 queue 0x10 = `Signal(fence, value)`; PC 14. The fence is our wrapper, so unwrap it
+/// before handing it to D3D12Core. (The gen8 table has InsertGpuMarker/InsertTimingMarker at 14/15,
+/// so Signal/Wait/GetTimestampFrequency are at 16/17/18, not at the PC 14/15/16.)
+unsafe extern "system" fn queue_signal(this: *mut c_void, fence: *mut c_void, value: u64) -> i32 {
+    if this.is_null() {
+        return E_POINTER;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return E_POINTER;
+    }
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> i32 =
+        core::mem::transmute(*vt.add(14));
+    let hr = f(w.real, unwrap(fence), value);
+    crate::devwrap::diag_line(&format!(
+        "queue slot=0x10 Signal fence={fence:p} value={value:#x} -> hr={:#x} (PC slot 14)",
+        hr as u32
+    ));
+    hr
+}
+
+/// Console gen8 queue 0x11 = `Wait(fence, value)`; PC 15, same unwrap rule.
+unsafe extern "system" fn queue_wait(this: *mut c_void, fence: *mut c_void, value: u64) -> i32 {
+    if this.is_null() {
+        return E_POINTER;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return E_POINTER;
+    }
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> i32 =
+        core::mem::transmute(*vt.add(15));
+    let hr = f(w.real, unwrap(fence), value);
+    crate::devwrap::diag_line(&format!(
+        "queue slot=0x11 Wait fence={fence:p} value={value:#x} -> hr={:#x} (PC slot 15)",
+        hr as u32
+    ));
+    hr
+}
+
+/// Console-only queue markers 0x0e/0x0f (`InsertGpuMarker`/`InsertTimingMarker`): debug markers
+/// have no PC call at these slots; forward would hit PC Signal/Wait with the wrong arguments.
+unsafe extern "system" fn queue_console_marker(_this: *mut c_void) -> i32 {
+    S_OK
+}
+
+/// Console gen8 queue 0x13 = `GetClockCalibration(gpu*, cpu*)`; PC 17.
+unsafe extern "system" fn queue_clock_calibration(
+    this: *mut c_void,
+    gpu: *mut u64,
+    cpu: *mut u64,
+) -> i32 {
+    if this.is_null() {
+        return E_POINTER;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return E_POINTER;
+    }
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void, *mut u64, *mut u64) -> i32 =
+        core::mem::transmute(*vt.add(17));
+    f(w.real, gpu, cpu)
+}
+
+/// Console gen8 queue 0x1c = `GetDesc(desc*)`; PC 18 (void, 16-byte out).
+unsafe extern "system" fn queue_get_desc(this: *mut c_void, out: *mut u8) {
+    if this.is_null() || out.is_null() {
+        return;
+    }
+    let w = &*(this as *const ObjWrap);
+    if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.real.is_null() {
+        return;
+    }
+    let vt = *(w.real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void, *mut u8) =
+        core::mem::transmute(*vt.add(18));
+    f(w.real, out);
+}
+
 unsafe extern "system" fn queue_execute_command_lists(
     this: *mut c_void,
     count: u32,
@@ -886,6 +996,15 @@ fn rebuild(kind: Kind) {
             0x47 if kind == Kind::List => bop32_entry as usize,
             0x48 if kind == Kind::List => bop64_entry as usize,
             0x0a if kind == Kind::Queue => queue_execute_command_lists as usize,
+            // Gen8 queue table: 0x0e/0x0f are console markers; Signal/Wait at 0x10/0x11.
+            0x0e if kind == Kind::Queue => queue_console_marker as usize,
+            0x0f if kind == Kind::Queue => queue_console_marker as usize,
+            0x10 if kind == Kind::Queue => queue_signal as usize,
+            0x11 if kind == Kind::Queue => queue_wait as usize,
+            // Console queue 0x12 is GetTimestampFrequency-shaped; PC 18 is GetDesc (P-0055).
+            0x12 if kind == Kind::Queue => queue_timestamp_frequency as usize,
+            0x13 if kind == Kind::Queue => queue_clock_calibration as usize,
+            0x1c if kind == Kind::Queue => queue_get_desc as usize,
             // List: forward through the per-slot name map (docs/evidence/P-0046/gcl-map.md).
             // A console-only slot (-1) or the sync markers fall through to the high stub, which
             // answers E_NOTIMPL (sync markers 131/132 -> S_OK in log_high).

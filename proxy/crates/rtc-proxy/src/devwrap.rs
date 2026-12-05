@@ -1030,7 +1030,9 @@ unsafe extern "system" fn create_fence_x(
     dlog!("DEV CreateFence initial={} flags={:#x} hr={:#x} raw={:p}", initial, flags, hr as u32, raw);
     if hr >= 0 && !raw.is_null() {
         unsafe { objwrap::bind_from_header(Kind::Fence, raw) };
-        unsafe { *out = objwrap::wrap(Kind::Fence, raw) };
+        let wrapped = unsafe { objwrap::wrap(Kind::Fence, raw) };
+        subst_log(&format!("fence wrap={wrapped:p} real={raw:p}"));
+        unsafe { *out = wrapped };
     }
     hr
 }
@@ -1244,6 +1246,23 @@ fn trace_alloc2(line: &str) {
     }
 }
 
+/// Console `D3D12XBOX_RESOURCE_DESC` -> PC `D3D12_RESOURCE_DESC1`. The 52-byte head is field for
+/// field identical (both have UINT64 Alignment at +8 and Width at +16; GDKX d3d12_xs.h + d3d12.h).
+/// The console tail is `DccOptions` where PC has `MipRegion`, and console flags carry bits the PC
+/// runtime refuses (0x300000), so the tail is zeroed and the flags masked. Measured raw bytes in
+/// docs/evidence/P-0055.
+fn xbox_desc_to_pc(src: &[u8; 64]) -> [u8; 64] {
+    let mut d = *src;
+    let flags = u32::from_le_bytes(src[48..52].try_into().unwrap()) & PC_RESOURCE_FLAGS_MASK;
+    d[48..52].copy_from_slice(&flags.to_le_bytes());
+    // Console tile modes (>= 0x100, d3d12_x.h) have no PC value; UNKNOWN is the PC layout.
+    let layout = u32::from_le_bytes(src[44..48].try_into().unwrap());
+    let pc_layout = if layout <= 3 { layout } else { 0 };
+    d[44..48].copy_from_slice(&pc_layout.to_le_bytes());
+    d[52..64].fill(0); // console DccOptions -> PC MipRegion (zero for these descs)
+    d
+}
+
 unsafe extern "system" fn get_resource_allocation_info2_x(
     out: *mut [u64; 2],
     this: *mut c_void,
@@ -1272,13 +1291,20 @@ unsafe extern "system" fn get_resource_allocation_info2_x(
     }
     // The console tail is what the header predicts; the dump is the measurement behind it.
     let raw = hex(unsafe { core::slice::from_raw_parts(descs, 64) });
+    // The descriptions are the console layout; translate before any PC runtime call.
+    let mut pc_descs = [[0u8; 64]; MAX_DESCS];
+    for i in 0..count as usize {
+        let src: &[u8; 64] = unsafe { &*(descs.add(i * 64) as *const [u8; 64]) };
+        pc_descs[i] = xbox_desc_to_pc(src);
+    }
+    let pc_descs_ptr = pc_descs.as_ptr() as *const u8;
 
     if alloc2_mode() == Alloc2Mode::Pc && !this.is_null() {
         let w = unsafe { &*(this as *const DevWrap) };
         if !w.real.is_null() {
             let vt = unsafe { *(w.real as *const *const usize) };
             let f: Alloc2Fn = unsafe { core::mem::transmute(*vt.add(PC_SLOT_ALLOC2)) };
-            let r = unsafe { f(w.real, out, visible_mask, count, descs, info1) };
+            let r = unsafe { f(w.real, out, visible_mask, count, pc_descs_ptr, info1) };
             let answer = unsafe { *out };
             dlog!(
                 "DEV slot=0x6c alloc2 pc visible={visible_mask:#x} count={count} raw={raw} \
@@ -1298,7 +1324,7 @@ unsafe extern "system" fn get_resource_allocation_info2_x(
     let zero = crate::alloc_info::ResourceDesc1::from_bytes(&[0; 64]);
     let mut parsed = [zero; MAX_DESCS];
     for i in 0..n {
-        match unsafe { crate::alloc_info::ResourceDesc1::read(descs.add(i * 64)) } {
+        match unsafe { crate::alloc_info::ResourceDesc1::read(pc_descs_ptr.add(i * 64)) } {
             Some(d) => parsed[i] = d,
             None => {
                 unsafe { out.write([u64::MAX, 0]) };
@@ -2834,8 +2860,9 @@ fn slot85_layout_swizzle() -> bool {
     })
 }
 
-/// `RTC_SLOT85_MSAA=committed`: answer a multisampled placed resource that the tiled
-/// (cross-adapter) heap refuses with a committed resource instead. Opt-in; default OFF.
+/// `RTC_SLOT85_MSAA=committed`: answer a texture that the cross-adapter (tiled) heap refuses
+/// with a committed resource instead. Covers MSAA and RT/UAV textures; the pool VA is unused.
+/// Opt-in; default OFF.
 fn slot85_msaa_committed() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
     *FLAG.get_or_init(|| {
@@ -3176,16 +3203,31 @@ unsafe extern "system" fn create_placed_resource_x(
     // texture; the image's resources on this path are 1x1 1-mip render targets, so the layout is
     // not observable, but a larger texture would be.
     let old_layout = unsafe { *(desc as *const u32).add(11) };
+    if old_layout > 3 {
+        // Console tile modes (>= 0x100) have no PC equivalent; the committed fallback and the
+        // allocation model must see a PC layout. UNKNOWN is what the PC runtime accepts.
+        desc_copy[5] &= 0xffff_ffff; // high dword = Layout, keep SampleDesc.Quality
+        dlog!("DEV slot=0x85 (#{}) console tile layout {old_layout:#x} -> UNKNOWN", n);
+    }
     if slot85_layout_swizzle()
         && heap_flags & HEAP_FLAG_SHARED_CROSS_ADAPTER != 0
         && old_layout == 0
         && desc_copy[0] & 0xffff_ffff != 1
     {
-        desc_copy[5] = (desc_copy[5] & 0xffff_ffff) | (2u64 << 32); // 64KB_STANDARD_SWIZZLE
+        desc_copy[5] = (desc_copy[5] & 0xffff_ffff) | (3u64 << 32); // 64KB_STANDARD_SWIZZLE = 3
         dlog!("DEV slot=0x85 (#{}) desc layout UNKNOWN -> 64KB_STANDARD_SWIZZLE (cross-adapter heap)", n);
         subst_log(&format!("0x85 #{n} layout UNKNOWN -> 64KB_STANDARD_SWIZZLE"));
     }
     let place: PlacedFn = core::mem::transmute(*rvt.add(PC_CREATE_PLACED_RESOURCE));
+    // PC buffers require a 64 KiB heap offset; the console VA in the pool is not always that
+    // aligned (MEASURED #25: offset 0xE7E0800). Shift up inside the same heap and say so.
+    if desc_copy[0] & 0xffff_ffff == 1 && heap_offset & 0xFFFF != 0 {
+        let aligned = (heap_offset + 0xFFFF) & !0xFFFF;
+        subst_log(&format!(
+            "0x85 #{n} buffer offset {heap_offset:#x} -> {aligned:#x} (64 KiB placement)"
+        ));
+        heap_offset = aligned;
+    }
     let mut res: *mut c_void = null_mut();
     let hr = place(real, heap, heap_offset, desc_copy.as_ptr() as *const c_void, st, clear, iid, &mut res);
     dlog!("DEV slot=0x85 (#{}) REAL CreatePlacedResource hr={:#x} res={:p} off={:#x}", n, hr as u32, res, heap_offset);
@@ -3201,29 +3243,17 @@ unsafe extern "system" fn create_placed_resource_x(
         if debug_layer_enabled() {
             log_info_queue(real, &format!("0x85 (#{n})"));
         }
-        // `RTC_SLOT85_MSAA=committed`: a cross-adapter heap is a tiled resource, and this adapter
-        // does not support 4x MSAA for a tiled depth format (MEASURED 2026-12-05:
-        // CheckFeatureSupport MULTISAMPLE_QUALITY_LEVELS with the TILED_RESOURCE flag answers
-        // NumQualityLevels=0 for R32G8X24_TYPELESS at 4x, while the non-tiled query answers 1).
-        // The console accepts it. A committed resource lives in an ordinary heap, where the
-        // adapter does support it; the image's resources on this path are 1x1 dummy targets, so
-        // the pool VA stays unused for them and no GPU-side use changes.
+        // `RTC_SLOT85_MSAA=committed`: this host cannot place a cross-adapter texture that carries
+        // RENDER_TARGET/UAV/DEPTH flags. The debug layer reports StandardSwizzle64KBSupported=FALSE
+        // and forbids those flags for both swizzled and row-major shared textures (MEASURED
+        // 2026-12-05, docs/evidence/P-0055). A committed resource is the PC equivalent for
+        // rendering: identical pixels, but it does not live at the console pool VA. That is the
+        // recorded limitation; buffers keep the honest failure because shaders consume their VA.
+        let dimension = unsafe { *(desc as *const u32) };
         let sample_count = unsafe { *(desc as *const u32).add(9) };
         let width = unsafe { *(desc as *const u64).add(2) }; // D3D12_RESOURCE_DESC::Width @16
         let height = unsafe { *(desc as *const u32).add(6) }; // Height @24
-        // The committed fallback is only honest for the 1x1 dummy targets measured here. A real
-        // MSAA target would live outside the pool VA — a silent change of the image's memory model
-        // and picture quality — so it is refused honestly instead (the wall must surface, not hide).
-        let dummy = width <= 1 && height <= 1;
-        if slot85_msaa_committed() && sample_count > 1 && !dummy {
-            subst_log(&format!(
-                "0x85 #{n} MSAA {sample_count}x {width}x{height} non-dummy -> E_NOTIMPL \
-                 (committed fallback refused: resource would live outside the pool VA)"
-            ));
-            release_com(heap);
-            return E_NOTIMPL;
-        }
-        if slot85_msaa_committed() && sample_count > 1 {
+        if slot85_msaa_committed() && dimension != 1 {
             let mut committed = [0u64; RESOURCE_DESC_PC_BYTES / 8];
             unsafe {
                 core::ptr::copy_nonoverlapping(
@@ -3231,6 +3261,9 @@ unsafe extern "system" fn create_placed_resource_x(
                     committed.as_mut_ptr() as *mut u8,
                     RESOURCE_DESC_PC_BYTES,
                 );
+            }
+            if old_layout > 3 {
+                committed[5] &= 0xffff_ffff; // console tile mode -> UNKNOWN
             }
             // Not a cross-adapter heap: drop ALLOW_CROSS_ADAPTER, keep the console layout.
             committed[6] = (committed[6] & !0xffff_ffff)
@@ -3253,16 +3286,18 @@ unsafe extern "system" fn create_placed_resource_x(
                 &mut res2,
             );
             dlog!(
-                "DEV slot=0x85 (#{}) MSAA {sample_count}x placed failed -> committed state={committed_state:#x} hr={:#x} res={:p}",
-                n, hr2 as u32, res2
+                "DEV slot=0x85 (#{}) texture dim={dimension} {width}x{height} samples={sample_count} \
+                 placed hr={:#x} -> committed state={committed_state:#x} hr={:#x} res={:p}",
+                n, hr as u32, hr2 as u32, res2
             );
             subst_log(&format!(
-                "0x85 #{n} MSAA {sample_count}x -> committed state={committed_state:#x} hr={:#x} res={res2:p}",
-                hr2 as u32
+                "0x85 #{n} texture {width}x{height} samples={sample_count} placed hr={:#x} -> \
+                 committed state={committed_state:#x} hr={:#x} res={res2:p} (pool VA unused)",
+                hr as u32, hr2 as u32
             ));
             if hr2 >= 0 && !res2.is_null() {
                 subst_log(&format!(
-                    "res_va msaa res={res2:p} gpu={:#x}",
+                    "res_va committed tex res={res2:p} gpu={:#x}",
                     unsafe { resource_gpu_va(res2) }
                 ));
                 release_com(heap);
@@ -3281,6 +3316,30 @@ unsafe extern "system" fn create_placed_resource_x(
 #[cfg(test)]
 mod slot85_tests {
     use super::*;
+
+    #[test]
+    fn xbox_desc_translates_to_pc_layout() {
+        let mut src = [0u8; 64];
+        src[0..4].copy_from_slice(&3u32.to_le_bytes()); // TEXTURE2D
+        src[16..24].copy_from_slice(&3840u64.to_le_bytes()); // console Width
+        src[24..28].copy_from_slice(&2160u32.to_le_bytes()); // Height
+        src[28..30].copy_from_slice(&1u16.to_le_bytes()); // array
+        src[30..32].copy_from_slice(&1u16.to_le_bytes()); // mips
+        src[32..36].copy_from_slice(&65u32.to_le_bytes()); // format
+        src[36..40].copy_from_slice(&1u32.to_le_bytes()); // sample count
+        src[36 + 4..44].copy_from_slice(&0u32.to_le_bytes()); // quality
+        src[44..48].copy_from_slice(&0x102u32.to_le_bytes()); // console tile mode
+        src[48..52].copy_from_slice(&0x300001u32.to_le_bytes()); // console flags
+        let pc = xbox_desc_to_pc(&src);
+        assert_eq!(u32::from_le_bytes(pc[0..4].try_into().unwrap()), 3);
+        assert_eq!(u64::from_le_bytes(pc[8..16].try_into().unwrap()), 0); // Alignment
+        assert_eq!(u64::from_le_bytes(pc[16..24].try_into().unwrap()), 3840);
+        assert_eq!(u32::from_le_bytes(pc[24..28].try_into().unwrap()), 2160);
+        assert_eq!(u32::from_le_bytes(pc[32..36].try_into().unwrap()), 65);
+        assert_eq!(u32::from_le_bytes(pc[36..40].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(pc[48..52].try_into().unwrap()), 0x1);
+        assert_eq!(u32::from_le_bytes(pc[44..48].try_into().unwrap()), 0);
+    }
 
     #[test]
     fn sentinel_state_becomes_common_only_for_all_ones() {
