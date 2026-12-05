@@ -1,0 +1,37 @@
+# P-0050 — G2 probe: pool GPU-VA via placed buffer is REFUSED (MEASURED 2026-12-05)
+
+Probe: docs/evidence/P-0050/poolwbi.rs (built with `rustc -O`, exe in %TEMP%, not committed).
+Slots derived from Windows SDK d3d12.h: OpenExistingHeapFromFileMapping=49, CreatePlacedResource=29,
+Resource GetGPUVirtualAddress=11, Queue ExecuteCommandLists=10/Signal=14, Fence SetEventOnCompletion=9,
+List Reset=10/Close=9/WriteBufferImmediate=66.
+
+## Output (poolwbi-output.txt)
+
+    section=0xe0 gle=0
+    cpu=0x1e2709c0000
+    cpu init = 0xdeadbeef
+    device hr=0x0
+    OpenExistingHeapFromFileMapping hr=0x0 heap=0x1e27330a8d0
+    CreatePlacedResource(BUFFER) hr=0x80070057 res=0x0
+    heap desc size=0x10000 align=0x10000 flags=0x421
+    CreatePlacedResource(BUFFER,UAV) hr=0x80070057 res=0x0
+    RESULT: placed buffer refused -> G-alt (no pool GPU VA)
+
+## Conclusion
+
+- A placed BUFFER on the pool (file-mapping / cross-adapter, flags 0x421) heap is REFUSED with
+  E_INVALIDARG, even with ALLOW_UNORDERED_ACCESS. So the pool page has NO GPU-VA obtainable via a
+  placed buffer on this host. G3 (Write*BottomOfPipeX -> WriteBufferImmediate via pool GPU-VA) is
+  BLOCKED.
+- The brief's fallback G-alt (record the marker write; after the queue's ExecuteCommandLists, signal
+  a fence, wait, then CPU-write the value into the pool CPU VA) is the only correct path that needs
+  no GPU-VA. It is correct (fence = GPU done) but adds a SYNCHRONOUS GPU wait on the submit thread —
+  a real perf/correctness tradeoff (owner's goal is best frame rate) and a non-trivial change to the
+  submit path. Recorded as the next focused step; not implemented blindly here.
+
+## Note on the dependency
+
+- The image writes value=0 to the pool page (already zero) and ASSERTS on E_NOTIMPL. WHY it asserts
+  (value read vs command-recorded vs later fence) is UNKNOWN; a synchronous CPU write of 0 would be
+  a guess (unsafe if a preceding GPU command writes that VA). G-alt (write after fence) is the safe
+  form.

@@ -46,8 +46,9 @@ struct HeapWrap {
 const HEAP_MAGIC: u64 = 0x5254_4845_4150_5753; // "RTHEAPWS"
 
 /// If `p` is one of our heap wrappers, return the real PC heap underneath; otherwise return `p`.
+/// A bad pointer is left untouched (VirtualQuery guard, AGENTS §6) so a stale value cannot fault here.
 pub unsafe fn unwrap(p: *mut c_void) -> *mut c_void {
-    if p.is_null() {
+    if p.is_null() || !crate::devwrap::readable(p as usize, core::mem::size_of::<HeapWrap>()) {
         return p;
     }
     let w = &*(p as *const HeapWrap);
