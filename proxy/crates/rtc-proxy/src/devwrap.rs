@@ -2736,10 +2736,6 @@ unsafe extern "system" fn create_list_x(
     hr
 }
 
-pub fn install_overrides_more() {
-    set_override(73, create_list_x as usize);
-}
-
 // ---------------------------------------------------------------- slot 0x85 (RQ-0013)
 //
 // Slot 0x85 = vtable offset 0x428 = index 133.
