@@ -95,8 +95,14 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
   (P-0038). Correct while every resource the image fills this way is linear on our side, which is the
   case today; a tiled/placed resource would make it visible as a distorted texture, not as a crash.
   OFF by default; honest `E_NOTIMPL` without it.
-- Everything else is an ABI translation or a diagnostic and does not alter output (heap ABI, committed
-  resource, computed sizes, root-signature flags, command-signature types, pool bookkeeping, skips).
+- `RTC_FRAMEPACE_X=1` serves slot 80 `WaitFrameEventX` with a LOCAL frame clock: token =
+  `elapsed_us/period_us + 1` from QPC (interval from slot 78, default 60 Hz), and a non-zero
+  timeout blocks the calling thread until the next token. The console token contract is NOT
+  measured (HYPOTHESIS); this alters timing, not just ABI. It lets the image enter its loop for
+  E1k; real Present pacing is E2. Verify against GDKX WaitFrameEventX before trusting the cadence.
+- Everything else is an ABI translation or a diagnostic; the slot-80 frame clock above is the one
+  timing emulation (heap ABI, committed resource, computed sizes, root-signature flags,
+  command-signature types, pool bookkeeping, skips do not alter output).
 
 ## Next
 
@@ -120,6 +126,10 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 - G-alt BOP flush (`objwrap.rs`) does a synchronous fence wait (≤5 s) after `ExecuteCommandLists`
   when deferred writes exist; a submit-thread cost, irrelevant to the current wall (P-0053) but it
   must be removed before E2/E3.
+- The slot-80 frame clock blocks the image's frame thread (sleep-loop up to TimeOutInMs). Wrong
+  cadence or token semantics can stall or mis-time the loop; the post-first-tick fault (P-0055)
+  must be checked for dependence on it. `firsttick.log` showed token=1 on a 1000 ms wait — confirm
+  the token actually advances.
 - `RTC_MAP_PLACEHOLDER=late` frees and re-reserves the whole 24 GiB reservation at its first map.
   It refuses (`ERROR_BUSY`) if anything is already mapped inside or a recorded child region exists,
   but a thread that grabs the VA between free and re-reserve makes the map fail honestly.
