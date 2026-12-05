@@ -1,6 +1,6 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-05 (P-0042). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-05 (P-0047). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
@@ -17,7 +17,8 @@ Twenty-nine walls are closed, one line each in `docs/HISTORY.md`. **E1k is not c
 | + linear `XGCreateTextureComputer` (`RTC_TEX_COMPUTER=linear`, P-0038) | `IMG+0x28c95ce`, `int3` | the image's DStorage factory (`IDStorageFactoryX2`) answered `E_NOTIMPL` to `CreateQueue1`; the image asserts on a failed queue creation |
 | + real queue and status-array objects (`RTC_CRED_FACTORY=object`, P-0039) | `IMG+0xf2cc4b`, `int3` | `XMemMapPhysicalPagesScatter` maps 6720 single pages into the 24 GiB `MAPPABLE` reservation and returns `FALSE`/487: the reservation is a plain `MEM_RESERVE`, so a section view cannot claim a 64 KiB page inside it |
 | + late placeholder conversion (`RTC_MAP_PLACEHOLDER=late`, P-0040) | `IMG+0xabfe1b`, `int3` | the scatter map succeeds (`ret=1`), 3677 zlib reads are inflated (`failures=0`), then the image calls device slot `0x360` = `GetResourceAllocationInfo2` and asserts on our `E_NOTIMPL` |
-| + `ResetX` translation (P-0042) | child-list slots `0x47` and `0x48` | Earlier attributed to device slot `0x8b`; P-0042 evidence identifies it as `ID3D12GraphicsCommandList6::ResetX`. The wrapper unwraps the allocator and initial PSO and translates to PC `Reset` (slot 9); measured `flags=0 -> S_OK`. The run then logs list slots `0x47` and `0x48` as `E_NOTIMPL`; exact method names and the image's assertion/return site are **UNKNOWN** pending a focused trace. |
+| + `ResetX` translation (P-0042) | child-list slots `0x47` and `0x48` | P-0042 translated `ResetX` but used a wrong shift-1 model; P-0047 proves the console GCL base is not a uniform shift of PC. |
+| + per-slot GCL map (P-0047) | gfx_x / D3D12Core AV at `d3d12_xs.dll+0x23742f` | GDKX `d3d12_xs.h` (docs/evidence/P-0046) refutes shift 0/-1: slots 0..27 are 1:1, the query methods are reordered (console 28..31 = PC 52..55), and console-only `…X` methods are appended. A per-slot name map (`LIST_PC_MAP`) + map-indexed forwarder replaces the shift; `ResetX` now calls PC `Reset` (slot 10, probe P-0044). `0x47`/`0x48` are console-only `Write32/64BitValueBottomOfPipeX`. MEASURED: `ResetX hr=0x0`, list slots forward; the run reaches root signatures #23-32, MSAA, font-atlas, then a NEW wall — a C++ throw / AV inside D3D12Core reached via the gfx_x proxy from `IMG+0x247fe6d`. |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -87,10 +88,11 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. Trace command-list slots `0x47` and `0x48` after P-0042. The P-0042 run proves `ResetX` now returns
-   `S_OK`, then emits these two `E_NOTIMPL` calls. Enable focused list tracing and capture the next
-   assertion/return site plus arguments and return addresses; identify one slot at a time from the GDKX
-   table before implementing it.
+1. Investigate the new wall: gfx_x / D3D12Core AV at `d3d12_xs.dll+0x23742f` (read at -1) reached
+   from `IMG+0x247fe6d` after root signatures #23-32 and the font atlas. Identify the gfx_x export
+   and the image call site (`tools/pe_rva.py`), and whether D3D12Core's C++ throw (0xE06D7363) is
+   caught internally or the fatal AV is in our proxy. Do not forward a console structure with a
+   different layout (AGENTS §6).
 2. Then E1k: `PFIRST`; then E2: present hook, `F` line, p50/p95/p99.
 
 ## Risks
