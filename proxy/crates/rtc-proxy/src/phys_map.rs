@@ -16,6 +16,9 @@ const MEM_RELEASE: u32 = 0x8000;
 const ERROR_INVALID_PARAMETER: u32 = 87;
 const MEM_COMMIT: u32 = 0x1000;
 const PAGE_READWRITE: u32 = 0x04;
+const ERROR_NOT_SUPPORTED: u32 = 50;
+/// winnt.h: `MEM_REPLACE_PLACEHOLDER` for `MapViewOfFile3` (same bit as MEM_DECOMMIT).
+const MEM_REPLACE_PLACEHOLDER: u32 = 0x0000_4000;
 
 /// Opt-in: map one view per contiguous run instead of one view per 64 KiB page (ADR-0003).
 /// Default OFF, so the behaviour that produced run 21252 stays reproducible.
@@ -54,6 +57,41 @@ unsafe extern "system" {
     fn UnmapViewOfFile(base: *mut c_void) -> i32;
     fn VirtualQuery(addr: *const c_void, out: *mut Mbi, len: usize) -> usize;
     fn GetLastError() -> u32;
+    fn GetCurrentProcess() -> *mut c_void;
+    fn GetModuleHandleA(name: *const u8) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
+}
+
+type MapViewOfFile3Fn = unsafe extern "system" fn(
+    section: *mut c_void,
+    process: *mut c_void,
+    base: *mut c_void,
+    offset: u64,
+    view_size: usize,
+    alloc_type: u32,
+    protect: u32,
+    params: *mut c_void,
+    param_count: u32,
+) -> *mut c_void;
+
+/// Resolve `MapViewOfFile3` lazily (Win10 1803+); a missing export is an honest error, not a crash.
+unsafe fn map_view_of_file3() -> Option<MapViewOfFile3Fn> {
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static P: AtomicUsize = AtomicUsize::new(0);
+    let p = P.load(Relaxed);
+    if p != 0 {
+        return Some(unsafe { core::mem::transmute(p) });
+    }
+    let module = unsafe { GetModuleHandleA(b"kernel32.dll\0".as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    let f = unsafe { GetProcAddress(module, b"MapViewOfFile3\0".as_ptr()) };
+    if f.is_null() {
+        return None;
+    }
+    P.store(f as usize, Relaxed);
+    Some(unsafe { core::mem::transmute(f) })
 }
 
 fn runs_enabled() -> bool {
@@ -163,6 +201,58 @@ pub fn map_contiguous(base: *mut c_void, pages: &[usize]) -> Result<usize, u32> 
     }
     // The destination was reserved by VirtualAlloc2 (placeholder replaced with a normal
     // reservation). Release it so MapViewOfFileEx can claim the exact addresses.
+    if crate::typed_alloc_xmem::placeholder_enabled() {
+        // P-0039: the reservation is a placeholder, so replace the target subranges with section
+        // views. This is the only way to map a single 64 KiB page inside a 24 GiB reservation;
+        // VirtualFree(MEM_RELEASE) on a subrange would fail and MapViewOfFileEx would get 487.
+        let f = unsafe { map_view_of_file3() }.ok_or(ERROR_NOT_SUPPORTED)?;
+        let process = unsafe { GetCurrentProcess() };
+        if runs_enabled() {
+            for (first, section, count) in group_runs(&resolved) {
+                let (_, index) = resolved[first];
+                let target = unsafe { base.add(first * PAGE) };
+                let view = unsafe {
+                    f(
+                        section as *mut c_void,
+                        process,
+                        target,
+                        (index * PAGE) as u64,
+                        count * PAGE,
+                        MEM_REPLACE_PLACEHOLDER,
+                        PAGE_READWRITE,
+                        core::ptr::null_mut(),
+                        0,
+                    )
+                };
+                if view.is_null() {
+                    return Err(unsafe { GetLastError() });
+                }
+            }
+        } else {
+            for (i, (section, index)) in resolved.iter().enumerate() {
+                let target = unsafe { base.add(i * PAGE) };
+                let view = unsafe {
+                    f(
+                        *section as *mut c_void,
+                        process,
+                        target,
+                        (*index * PAGE) as u64,
+                        PAGE,
+                        MEM_REPLACE_PLACEHOLDER,
+                        PAGE_READWRITE,
+                        core::ptr::null_mut(),
+                        0,
+                    )
+                };
+                if view.is_null() {
+                    return Err(unsafe { GetLastError() });
+                }
+            }
+        }
+        record_mapping(base as usize, pages[0], pages.len());
+        return Ok(pages.len());
+    }
+
     unsafe { VirtualFree(base, 0, MEM_RELEASE) };
 
     if runs_enabled() {

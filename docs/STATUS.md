@@ -15,11 +15,15 @@ Twenty-seven walls are closed, one line each in `docs/HISTORY.md`. **E1k is not 
 | pool registered, no commit charge (P-0035) | device removed after the pool | a CBV of 128 bytes: the PC runtime requires a multiple of 256 (P-0036) |
 | + CBV size rounded to 256 (P-0036) | `IMG+0x16f71fb`, `call [r10+0x40]` | NOT the allocator: the image calls `xg_xs.dll!XGCreateTextureComputer` at `IMG+0x16f7141` and ignores the HRESULT; our stub left the out-pointer untouched, so the image used a stale return address (P-0038) |
 | + linear `XGCreateTextureComputer` (`RTC_TEX_COMPUTER=linear`, P-0038) | `IMG+0x28c95ce`, `int3` | the image's DStorage factory (`IDStorageFactoryX2`) answered `E_NOTIMPL` to `CreateQueue1`; the image asserts on a failed queue creation |
+| + real queue and status-array objects (`RTC_CRED_FACTORY=object`, P-0039) | `IMG+0xf2cc4b`, `int3` | `XMemMapPhysicalPagesScatter` maps 6720 single pages into the 24 GiB `MAPPABLE` reservation and returns `FALSE`/487: the reservation is a plain `MEM_RESERVE`, so a section view cannot claim a 64 KiB page inside it |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
-256x128 8-bpp font atlas through `XGCreateTextureComputer` (`copied=0x8000`), then enters the storage
-init and asserts at `0x28c95ce`. `RTC_PHYS_MAP_RUNS=1` does not move the stop.
+256x128 8-bpp font atlas through `XGCreateTextureComputer` (`row=0x100`, `copied=0x8000`), creates
+**17 `IDStorageQueueX1` objects and 17 `IDStorageStatusArrayX` objects** (`capacity=4159`,
+`priority=2`, `options=1` = auto-submit disabled, name `"fiDeviceDirectStorage"`), then asserts in the
+scatter mapping. No request has been enqueued yet at the stop. `RTC_PHYS_MAP_RUNS=1` does not move
+the stop.
 
 ## Reproduction
 
@@ -47,8 +51,8 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 ## What is true locally (MEASURED)
 
 - `target.exe` PE32+, base `0x140000000`, export `hook_export` at `0x6844380`, 587 imports from 68 DLLs.
-- `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 74/74, `alloc_shim` 58/58,
-  `gfx_extra` 27/27, `rtc` 6/6 (`tools/verify.ps1` ALL PASS, 2026-12-05).
+- `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 75/75, `alloc_shim` 60/60,
+  `gfx_extra` 29/29, `cred_x` 13/13, `rtc` 6/6 (`tools/verify.ps1` ALL PASS, 2026-12-05).
 - All 49 dumped compute containers are `XboxBvhBuilder` DXIL (`dxcxbox 2504.2509.11601.10011`, `cs_6_5`);
   48 compile on the host, the 49th kills the NVIDIA compiler with `FAST_FAIL_INVALID_ARG` (P-0032). The
   `RTC_DEV_COMPUTE_PSO_SUBSTITUTE` placeholder is the only way past it: DIAG, OFF, RT-only, gone before E5.
@@ -76,14 +80,21 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. Implement the DStorage factory's `CreateQueue1`/`CreateStatusArray` (`cred_x`): the image asserts
-   when the queue cannot be created. Options: PC `dstorage.dll` behind an `IDStorageFactoryX2`
-   wrapper, or a Win32 overlapped-I/O queue with the same vtable shape. Layout of the console queue
-   desc is UNKNOWN; measure it at `IMG+0x28cb836` first.
+1. `XMemMapPhysicalPagesScatter` into the 24 GiB `MAPPABLE` reservation. A section view can only
+   replace a placeholder, so the reservation must be created with `MEM_RESERVE_PLACEHOLDER`
+   (`RTC_MAP_PLACEHOLDER=1` does that and the scatter call is then accepted), but with a placeholder
+   the image's init at `IMG+0x2478440` returns FALSE and asserts at `IMG+0x19f4f58` before the
+   6.1 GiB map. The measured difference is the reservation's kind and its `PAGE_NOACCESS` protection
+   (`VirtualProtect` on a placeholder is refused, 487). Find what the init checks.
 2. Then E1k: `PFIRST`; then E2: present hook, `F` line, p50/p95/p99.
 
 ## Risks
 
+- The DStorage queue executes plain file/memory copies only. A request with zlib/BCPack/swizzle or a
+  physical-page array is refused with an honest error in the status entry (P-0039). If the engine
+  needs decompression through DStorage, it has not shown it yet — no request has been enqueued.
+- `RTC_MAP_PLACEHOLDER=1` is an experiment, not a fix: it passes the scatter call but regresses the
+  image's init to `IMG+0x19f4f58`. It stays OFF by default.
 - Two console asserts are skipped (`RTC_DESC_HEAP_SKIP_ASSERT`, `RTC_SPAN_SKIP_ASSERT`); each skip is
   logged, but a later fault that depends on either invariant surfaces far from the skip.
 - `RTC_GFX_VM=precedent` writes third-party console GPU VA bounds (`0x80000000`..`0x27d8000000`).
@@ -105,6 +116,9 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 - ADR-0004: the page pool lives in `alloc_shim`; `gfx_x` asks it through an exported symbol.
 - ADR-0005: pages bind to the reservation offset (`RTC_PHYS_MAP_ALIGN=reservation`).
 - ADR-0007: there is no GFX10→DXIL translation to do; one DXIL program the NVIDIA compiler refuses.
+- P-0039: the storage queue is a Win32 `ReadFile` queue, not a wrapper over PC DirectStorage —
+  `dstorage.dll` is absent on this host (MEASURED). `DSTORAGE_QUEUE_DESC1` is 0x20 bytes; the
+  console request is 0x48 bytes (dstorage_xs.h, MEASURED layout).
 - MIT licence; the local repository is the source of truth and is published as-is. Real project,
   image and module names are tracked; only personal account paths and secrets stay out. The generated
   mirror and `tools/publish.py` are retired (owner decision, 2026-12-05).

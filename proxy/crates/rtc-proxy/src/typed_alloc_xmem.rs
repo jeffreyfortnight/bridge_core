@@ -45,6 +45,7 @@ pub const MEM_LARGE_PAGES: u32 = 0x2000_0000;
 /// winnt.h: MEM_64K_PAGES = MEM_LARGE_PAGES | MEM_PHYSICAL. Документирован для VirtualAlloc2, не для VirtualAlloc.
 pub const MEM_64K_PAGES: u32 = MEM_LARGE_PAGES | MEM_PHYSICAL;
 pub const PAGE_NOCACHE: u32 = 0x0000_0200;
+pub const PAGE_NOACCESS: u32 = 0x0000_0001;
 
 const MEM_KNOWN: u32 = MEM_COMMIT
     | MEM_RESERVE
@@ -163,7 +164,7 @@ pub fn translate(size: usize, alloc_type: u32, xmem_flags: u64, protect_raw: u32
     }
 
     // 5-й аргумент: младший байт = Win32 protection (PRECEDENT). Остальное не транслируется — фиксируем в trace.
-    let protect = protect_raw & 0xFF;
+    let mut protect = protect_raw & 0xFF;
     if !valid_protect(protect) {
         reject!(ERROR_INVALID_PARAMETER, "PageProtection low byte is not a single Win32 PAGE_* value");
     }
@@ -251,8 +252,34 @@ pub fn translate(size: usize, alloc_type: u32, xmem_flags: u64, protect_raw: u32
         reject!(ERROR_INVALID_PARAMETER, "nothing left to allocate after translation");
     }
 
+    // P-0039: a MAPPABLE reservation must be a placeholder on PC, otherwise MapViewOfFile3 cannot
+    // replace a 64 KiB subrange of it (the image scatter-maps single pages into a 24 GiB reserve).
+    // Opt-in: RTC_MAP_PLACEHOLDER=1. Off by default, so the old plain-reservation path is unchanged.
+    if placeholder_enabled()
+        && xmem_flags & XMEM_MAPPABLE != 0
+        && host & (MEM_COMMIT | MEM_RESERVE) == MEM_RESERVE
+        && host & (MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER) == 0
+    {
+        host |= MEM_RESERVE_PLACEHOLDER;
+        // VirtualAlloc2 accepts only PAGE_NOACCESS for a placeholder reservation (ERROR_INVALID_ARGUMENT
+        // otherwise, MEASURED: gle=87 with PAGE_READWRITE). Protection is set when the view replaces it.
+        protect = PAGE_NOACCESS;
+        t.notes.push(
+            "RTC_MAP_PLACEHOLDER: MEM_RESERVE -> MEM_RESERVE_PLACEHOLDER so section views can replace \
+             64 KiB subranges (PRECEDENT)"
+                .into(),
+        );
+    }
+
     t.decision = Decision::Call { alloc_type: host, protect };
     t
+}
+
+/// `RTC_MAP_PLACEHOLDER=1`: reserve as a placeholder and map section views with
+/// `MapViewOfFile3(MEM_REPLACE_PLACEHOLDER)`. Default OFF keeps the pre-P-0039 behaviour.
+pub fn placeholder_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| matches!(std::env::var("RTC_MAP_PLACEHOLDER").ok().as_deref(), Some("1")))
 }
 
 // ---------------------------------------------------------------- реестр выданных регионов
@@ -447,6 +474,51 @@ pub unsafe extern "system" fn rtc_typed_xmem_virtual_alloc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "VirtualProtect"]
+        fn test_virtual_protect(addr: *mut c_void, size: usize, new: u32, old: *mut u32) -> i32;
+    }
+
+    /// P-0039 probe: a placeholder reservation accepts only PAGE_NOACCESS; can it then be
+    /// reprotected to PAGE_READWRITE? The image's init rejects the placeholder-backed MAPPABLE
+    /// reservation, and a protection check is the leading hypothesis.
+    #[cfg(windows)]
+    #[test]
+    fn placeholder_protection_probe() {
+        unsafe {
+            let f = virtual_alloc2().expect("VirtualAlloc2 present on this host");
+            let size = 1usize << 20;
+            let rw = f(
+                -1isize,
+                core::ptr::null_mut(),
+                size,
+                MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                0x04, // PAGE_READWRITE
+                core::ptr::null_mut(),
+                0,
+            );
+            let rw_err = if rw.is_null() { GetLastError() } else { 0 };
+            let p = f(
+                -1isize,
+                core::ptr::null_mut(),
+                size,
+                MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                PAGE_NOACCESS,
+                core::ptr::null_mut(),
+                0,
+            );
+            assert!(!p.is_null(), "placeholder with PAGE_NOACCESS must succeed");
+            let mut old = 0u32;
+            let ok = test_virtual_protect(p, size, 0x04, &mut old);
+            let vp_err = if ok == 0 { GetLastError() } else { 0 };
+            println!("placeholder RW-refused={rw_err} reprotect ok={ok} err={vp_err}");
+            assert_eq!(ok, 0, "if VirtualProtect unexpectedly succeeds, the protection hypothesis is wrong");
+            VirtualFree(p, 0, MEM_RELEASE);
+        }
+    }
 
     const GIB24: usize = 0x6_0000_0000; // MEASURED: a1 из trace
     const TYPE: u32 = 0x2040_2000; // MEASURED: a2 из trace = MEM_RESERVE | MEM_64K_PAGES

@@ -28,6 +28,10 @@ $env:RTC_PROXY_MODULE = 'alloc_shim'
 Step 'proxy test (alloc_shim)' { cargo test -p rtc-proxy --release --locked }
 $env:RTC_PROXY_MODULE = 'gfx_x'
 Step 'proxy test (gfx_x)' { cargo test -p rtc-proxy --release --locked }
+$env:RTC_PROXY_MODULE = 'gfx_extra'
+Step 'proxy test (gfx_extra)' { cargo test -p rtc-proxy --release --locked }
+$env:RTC_PROXY_MODULE = 'cred_x'
+Step 'proxy test (cred_x)' { cargo test -p rtc-proxy --release --locked }
 Remove-Item Env:RTC_PROXY_MODULE
 Step 'proxy build' { cargo run --release -p rtc-proxy-build -- build --out ../proxy-out }
 Step 'proxy check' { cargo run --release -p rtc-proxy-build -- check --exe $Exe }

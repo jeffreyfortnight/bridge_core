@@ -269,6 +269,50 @@ pub fn read_bytes_guarded(addr: usize, n: usize) -> Vec<u8> {
     unsafe { core::slice::from_raw_parts(addr as *const u8, k).to_vec() }
 }
 
+/// Чистый предикат защиты: страница закоммичена и в PROTECT есть бит записи.
+/// PAGE_GUARD (0x100) и PAGE_NOACCESS (0x01) исключены; RW/WRITECOPY/EXECUTE_RW/EXECUTE_WRITECOPY = 0xCC.
+pub fn writable_protect(protect: u32) -> bool {
+    const EXCLUDED: u32 = 0x101;
+    const WRITE_BITS: u32 = 0xCC;
+    protect & EXCLUDED == 0 && protect & WRITE_BITS != 0
+}
+
+/// Сколько байт начиная с `addr` (не больше `want`) ЗАПИСЫВАЕМЫ сейчас (MEM_COMMIT, есть бит записи).
+/// Диагностическая защита от AV в нашем же обработчике; гонку с чужим VirtualProtect не исключает.
+pub fn writable_len(addr: usize, want: usize) -> usize {
+    #[cfg(windows)]
+    {
+        if addr == 0 || want == 0 {
+            return 0;
+        }
+        let mut got = 0usize;
+        let mut cur = addr;
+        while got < want {
+            let mut m: Mbi = unsafe { core::mem::zeroed() };
+            let r = unsafe { VirtualQuery(cur as *const c_void, &mut m, core::mem::size_of::<Mbi>()) };
+            if r == 0 {
+                break;
+            }
+            if m.state != 0x1000 || !writable_protect(m.protect) {
+                break;
+            }
+            let end = m.base.saturating_add(m.region_size);
+            if end <= cur {
+                break;
+            }
+            let take = (want - got).min(end - cur);
+            got += take;
+            cur = cur.saturating_add(take);
+        }
+        got
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (addr, want);
+        0
+    }
+}
+
 // ---------------------------------------------------------------- трассировка (синхронная, fail-fast)
 static SINK: Mutex<Option<File>> = Mutex::new(None);
 
@@ -619,5 +663,15 @@ mod tests {
             assert_ne!(call_name(id), "none");
         }
         assert_eq!(call_name(0), "none");
+    }
+
+    #[test]
+    fn writable_protect_accepts_only_write_bits() {
+        for p in [0x04u32, 0x08, 0x40, 0x80, 0x44, 0x88] {
+            assert!(writable_protect(p), "{p:#x} must be writable");
+        }
+        for p in [0x00u32, 0x01, 0x02, 0x20, 0x10, 0x104, 0x101] {
+            assert!(!writable_protect(p), "{p:#x} must not be writable");
+        }
     }
 }

@@ -6,6 +6,7 @@ diagnostics that found nothing are not.
 
 | # | Wall (what stopped the image) | Cause and fix |
 |---|---|---|
+| P-0039 | `IMG+0x28c95ce`, `int3` after `CreateQueue1` | The factory answered `E_NOTIMPL` to `CreateQueue1`, so the image had no queue. Real `IDStorageQueueX1`/`IDStorageStatusArrayX` objects now exist: the measured `DSTORAGE_QUEUE_DESC1` (0x20 bytes, options=1), `Submit` executes Win32 `ReadFile` in enqueue order, decompression/swizzle/physical pages are refused honestly. Also fixed the texture-computer copy: 32-bit stack arguments and a writable guard. Next wall: `XMemMapPhysicalPagesScatter` at `IMG+0xf2cc4b`. |
 | P-0038 | `IMG+0x16f71fb`, `call [r10+0x40]` | Not the allocator: the image calls `xg_xs.dll!XGCreateTextureComputer` at `IMG+0x16f7141`, ignores the HRESULT, and dereferences the out-pointer. Our stub wrote nothing, so a stale return address was used as a vtable. An opt-in linear-copy object (`RTC_TEX_COMPUTER=linear`) passes it; the next wall is the DStorage `CreateQueue1` assert at `IMG+0x28c95ce`. |
 | P-0036 | device removed (`0x887a0001`) right after the pool | the CBV was 128 bytes; the PC runtime requires a multiple of 256. Round the descriptor up and zero the padding. Also: a `BUFFER` desc needs `Layout = ROW_MAJOR`. |
 | P-0035 | `XMemAllocatePhysicalPages(99776)` -> 0, assert `IMG+0x19f5291` | A `SEC_COMMIT` section charges 6.1 GiB at creation; the host does not have it. The pool now reserves page numbers and creates its section on first use. |

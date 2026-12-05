@@ -9,16 +9,30 @@
 //!   * slot `0x40` is called once per surface with `(dst, 0, surface, src, row_bytes,
 //!     total_bytes)`. For the measured font atlas (256x128, 1 byte/px) that is
 //!     `row_bytes=0x100`, `total_bytes=0x8000`, and the source bytes look like 8-bpp glyph rows.
+//!     MEASURED (P-0039): `row_bytes` and `total_bytes` are 32-bit stack arguments — the caller
+//!     writes only their low dwords, so a 64-bit read picks up stale stack bytes.
 //!
 //! HYPOTHESIS: the console object swizzles into the console tile layout. A PC committed texture is
 //! linear, so a row-major copy is the correct translation. Opt-in: `RTC_TEX_COMPUTER=linear`.
 //! Default stays the honest `E_NOTIMPL` with the out-pointer untouched (byte-identical to the old
 //! stub). No return value is fabricated: `S_OK` is returned only after `*computer_out` is written.
+//!
+//! Review fixes (P-0039, external review F1-F3):
+//!   * F1: the destination is checked with `writable_len` before any byte is written; a refused
+//!     copy writes nothing and returns `E_INVALIDARG`, it does not fault.
+//!   * F2: the copy is planned from `row_bytes` (whole rows) instead of a blind flat memcpy; a
+//!     trailing partial row is logged and not copied. `y` (surface index) is logged: the measured
+//!     call passes 0, and the console contract says the source is the surface base.
+//!   * F3: every unimplemented slot returns `E_NOTIMPL` instead of 0; slot 0 is a real
+//!     `QueryInterface` that answers `E_NOINTERFACE` and writes null (the object's own IID is not
+//!     documented), never a fake `S_OK`.
 
 #[cfg(windows)]
 use core::ffi::c_void;
 use crate::typed_common::*;
 
+/// Slot `[vtable+0x00]`: `QueryInterface` (unknown contract, answered honestly).
+const SLOT_QI: usize = 0;
 /// Slot `[vtable+0x08]`: called with the object only (release/destroy shape).
 const SLOT_RELEASE: usize = 1;
 /// Slot `[vtable+0x40]`: the per-surface copy.
@@ -31,17 +45,34 @@ pub struct Computer {
     vtbl: *const usize,
 }
 
-extern "system" fn noop(_this: *mut c_void) -> u64 {
-    0
+extern "system" fn notimpl(_this: *mut c_void) -> u64 {
+    E_NOTIMPL as u32 as u64
 }
 
 extern "system" fn release(_this: *mut Computer) -> u64 {
     0
 }
 
-/// Pure: clamp the requested copy to the cap and to what is readable at the source.
-fn copy_len(total_bytes: u64, readable: usize) -> usize {
-    (total_bytes as usize).min(COPY_CAP).min(readable)
+extern "system" fn qi(_this: *mut Computer, iid: *const u8, out: *mut *mut c_void) -> u64 {
+    let bytes = read_bytes_guarded(iid as usize, 16);
+    trace(&format!(
+        "TEX_COMPUTER QueryInterface iid={} out={out:p} -> E_NOINTERFACE (own IID not documented)",
+        hex(&bytes)
+    ));
+    if !out.is_null() && writable_len(out as usize, 8) >= 8 {
+        unsafe { core::ptr::write(out, core::ptr::null_mut()) };
+    }
+    E_NOINTERFACE as u32 as u64
+}
+
+/// Pure: how much of a surface is a whole number of rows, and what is left over.
+/// `(bytes_in_whole_rows, rows, trailing_bytes)`; `row == 0` means "flat, no pitch".
+fn copy_plan(total: usize, row: usize) -> (usize, usize, usize) {
+    if row == 0 || total < row {
+        return (total, 0, 0);
+    }
+    let rows = total / row;
+    (rows * row, rows, total - rows * row)
 }
 
 extern "system" fn copy_linear(
@@ -50,14 +81,43 @@ extern "system" fn copy_linear(
     x: u64,
     y: u64,
     src: *const u8,
-    row_bytes: u64,
-    total_bytes: u64,
+    // MEASURED 2026-12-05 (P-0039): the caller stores these two stack arguments as DWORDs
+    // (`mov dword ptr [rsp+0x28], ebx` / `[rsp+0x30], r12d`), so the upper halves are stale stack
+    // bytes. Reading them as u64 gave `row=0x7ff600000100`; the real value is the low dword.
+    row_bytes: u32,
+    total_bytes: u32,
 ) -> u64 {
-    let n = copy_len(total_bytes, readable_len(src as usize, (total_bytes as usize).min(COPY_CAP)));
+    let total = (total_bytes as usize).min(COPY_CAP);
+    let (want, _, tail) = copy_plan(total, row_bytes as usize);
+    let readable = readable_len(src as usize, want);
+    let writable = if dst.is_null() { 0 } else { writable_len(dst as usize, want) };
+    let n = want.min(readable).min(writable);
     trace(&format!(
-        "TEX_COMPUTER copy dst={dst:p} x={x} y={y} src={src:p} row=0x{row_bytes:x} total=0x{total_bytes:x} copied=0x{n:x}"
+        "TEX_COMPUTER copy dst={dst:p} x={x} y={y} src={src:p} row=0x{row_bytes:x} total=0x{total_bytes:x} \
+         plan=0x{want:x} tail=0x{tail:x} readable=0x{readable:x} writable=0x{writable:x} copied=0x{n:x}"
     ));
-    if n != 0 && !dst.is_null() {
+    if n == 0 || dst.is_null() {
+        return 0;
+    }
+    if writable < want {
+        trace(&format!(
+            "TEX_COMPUTER copy -> dst not writable for 0x{want:x} bytes (writable=0x{writable:x}); nothing written"
+        ));
+        return E_INVALIDARG as u32 as u64;
+    }
+    if y != 0 {
+        trace(&format!(
+            "TEX_COMPUTER copy surface index y={y}: src is treated as that surface's base (HYPOTHESIS)"
+        ));
+    }
+    let row = row_bytes as usize;
+    let rows = if row == 0 { 0 } else { n / row };
+    if rows > 1 {
+        // Whole rows only: a short readable span stops on a row boundary, never mid-row.
+        for i in 0..rows {
+            unsafe { core::ptr::copy_nonoverlapping(src.add(i * row), dst.add(i * row), row) };
+        }
+    } else {
         unsafe { core::ptr::copy_nonoverlapping(src, dst, n) };
     }
     0
@@ -67,7 +127,8 @@ extern "system" fn copy_linear(
 fn vtbl() -> &'static [usize; SLOT_COPY + 1] {
     static V: std::sync::OnceLock<[usize; SLOT_COPY + 1]> = std::sync::OnceLock::new();
     V.get_or_init(|| {
-        let mut v = [noop as usize; SLOT_COPY + 1];
+        let mut v = [notimpl as usize; SLOT_COPY + 1];
+        v[SLOT_QI] = qi as usize;
         v[SLOT_RELEASE] = release as usize;
         v[SLOT_COPY] = copy_linear as usize;
         v
@@ -108,16 +169,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vtable_routes_release_and_copy() {
+    fn vtable_is_honest() {
+        assert_eq!(vtbl()[SLOT_QI], qi as usize);
         assert_eq!(vtbl()[SLOT_RELEASE], release as usize);
         assert_eq!(vtbl()[SLOT_COPY], copy_linear as usize);
         assert!(vtbl().iter().all(|&p| p != 0));
+        for (i, &p) in vtbl().iter().enumerate() {
+            if i != SLOT_QI && i != SLOT_RELEASE && i != SLOT_COPY {
+                assert_eq!(p, notimpl as usize, "slot {i} must be an honest E_NOTIMPL");
+            }
+        }
     }
 
     #[test]
-    fn copy_len_is_clamped_by_the_cap_and_the_source() {
-        assert_eq!(copy_len(0x8000, 0x8000), 0x8000);
-        assert_eq!(copy_len(0x8000, 0x10), 0x10);
-        assert_eq!(copy_len(u64::MAX, usize::MAX), COPY_CAP);
+    fn copy_plan_counts_whole_rows_and_tail() {
+        assert_eq!(copy_plan(0x8000, 0x100), (0x8000, 128, 0));
+        assert_eq!(copy_plan(0x8010, 0x100), (0x8000, 128, 0x10));
+        assert_eq!(copy_plan(0x80, 0x100), (0x80, 0, 0));
+        assert_eq!(copy_plan(0x8000, 0), (0x8000, 0, 0));
+    }
+
+    #[test]
+    fn copy_plan_never_exceeds_the_input() {
+        for total in [0usize, 1, 0xFF, 0x100, 0x8000, 0x8010] {
+            for row in [0usize, 1, 0x100, 0x1000] {
+                let (n, rows, tail) = copy_plan(total, row);
+                assert!(n + tail <= total);
+                if row != 0 && total >= row {
+                    assert_eq!(n, rows * row);
+                } else {
+                    assert_eq!((n, rows), (total, 0));
+                }
+            }
+        }
     }
 }
