@@ -30,6 +30,7 @@ Thirty walls are closed, one line each in `docs/HISTORY.md`. The M8 marker `E1K 
 | + red herring (P-0053) | real wall is the recorder path (imprecise) | M2 showed `0x2482b37..52` is a straight-line unconditional `jmp 0xf77e4f` (no branch on the marker). P-0049 (E_NOTIMPL) and P-0052 (S_OK) both exit 0x80000003 -> the 0x47/0x48 markers do NOT cause the exit. The 0x47/0x48 translation line is closed as a red herring. |
 | + real fault (P-0054) | 0xC0000005 at `IMG+0x2484133`, rbx=0x100000000 | The exit code 0x80000003 is the image crash-handler's code, NOT an int3. The image's own dump (dmp_exc.py): 0xC0000005 reading 0x100000000 at `IMG+0x2484133` (`mov rcx,[rbx]`, rbx=0x100000000). Preceded by `call 0xf77e60` (recorder). rbx (callee-saved) = 0x100000000 was set by earlier image code / an earlier translation that returned 0x100000000 where the image expects a CPU pointer. R-candidate-1 (descriptor clamp 0xF4240) does NOT match 0x100000000 -> deprioritized. Next: trace the producer of rbx=0x100000000. |
 | + queue table + frame clock (P-0055) | 0xC0000005 after the first tick | The P-0054 producer is console queue slot `0x12`: it was forwarded to PC slot 18 `GetDesc`, which wrote `Flags|NodeMask<<32` = `0x100000000` into the caller's saved rbx. Mapped to PC slot 16 `GetTimestampFrequency` (same `(this,u64*)` shape); the gen8 queue table (markers 0x0e/0x0f, Signal/Wait 0x10/0x11, ClockCalibration 0x13, GetDesc 0x1c) is translated per d3d12_xs.h (docs/evidence/P-0055). The image now records command lists, reaches the M8 marker `E1K firsttick` (slot 80 frame clock), then faults `0xC0000005` in its recorder/fence path. The process does not live past the first tick -> E1k stays open. |
+| + fence model (P-0056) | 0xC0000005 reading `0xc0007` in `d3d12_xs.dll` | MEASURED (fresh run, `%LOCALAPPDATA%/rtc/logs/substitute.log` 22:17): the image creates real fences via device `CreateFence` (slot 36, flags=0x1) which we wrap and Signal through queue `0x10` (hr=0x0). After `E1K firsttick` it calls fence slot `0xc` with `this=0xc0007`. GDKX `d3d12_xs.h` fence table has ONLY slots 0..10 (8 GetCompletedValue, 9 SetEventOnCompletion, 10 Signal; docs/evidence/P-0056/fence-slots.txt) -> slot `0xc` is OUT OF BOUNDS, and `0xc0007` is a small handle, not our Box wrapper. This is a fence-MODEL mismatch (handle vs COM pointer), not a missing slot forward. Next: cdb the producer of `0xc0007` (the image's own fence handle table) and translate handle<->object like the queue/list unwrap. |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -106,11 +107,12 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. The wall (P-0055): the image reaches `E1K firsttick` then faults `0xC0000005` in its recorder/
-   fence path (latest repro tail: a long `list slot=0x9 off=0x48` descriptor loop, then
-   `high_slot FENCE slot=0xc off=0x60 -> E_NOTIMPL`). Find which call after the first tick returns
-   a value the image dereferences, or which `E_NOTIMPL` (fence slot 0xc) the image asserts on.
-   E1k exit = the process living ≥2 s past `E1K firsttick`, not the marker alone.
+1. The wall (P-0056): after `E1K firsttick` the image calls fence slot `0xc` with `this=0xc0007`
+   (a small handle, not our wrapper) and faults `0xC0000005` in `d3d12_xs.dll`. The console fence
+   table ends at slot 10 (docs/evidence/P-0056/fence-slots.txt), so this is a handle-vs-COM model
+   mismatch. cdb the producer of `0xc0007` (the image's fence-handle table) and translate
+   handle<->object like the queue/list unwrap. E1k exit = the process living ≥2 s past
+   `E1K firsttick`, not the marker alone.
 2. The 32x 0xE06D7363 D3D12Core throws are non-fatal but unexplained — likely root-signature
    nested-bits (RTC_ROOT_SIG_DUMP) or another caught exception; investigate separately (Phase H).
 3. Then E2: present hook, `F` line, p50/p95/p99.

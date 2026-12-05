@@ -1,0 +1,28 @@
+# P-0056 fresh fence trace (MEASURED 2026-12-05 22:17 run)
+# Source: %LOCALAPPDATA%/rtc/logs/substitute.log and %TEMP%/rtc-typed-18032.log
+
+fence wrap=0x180af2745f0 real=0x180aa27d740
+fence wrap=0x180af2743f0 real=0x173f7f0f7e0
+fence wrap=0x180af2783b0 real=0x180aa27cac0
+fence wrap=0x180af278230 real=0x18135df2ad0
+fence wrap=0x180af2782b0 real=0x18135df2c60
+list Write32BOP dst=0x180a9cd000c v=0x29a5ee15 init=0x0 -> deferred S_OK ret=0x7ff62b8b46aa
+E1K firsttick WaitFrameEventX period_us=33333 timeout_ms=0 token=1
+queue slot=0x10 Signal fence=0x180af2745f0 value=0x1 -> hr=0x0 (PC slot 14)
+queue slot=0x10 Signal fence=0x180af2745f0 value=0x2 -> hr=0x0 (PC slot 14)
+high_slot FENCE slot=0xc off=0x60 -> E_NOTIMPL
+E1K firsttick WaitFrameEventX period_us=16667 timeout_ms=0 token=1
+E1K firsttick WaitFrameEventX period_us=16667 timeout_ms=0 token=1
+
+--- device CreateFence (typed 18032) ---
+DEV CreateFence initial=0 flags=0x1 hr=0x0 raw=0x203ecd34b50
+DEV CreateFence initial=0 flags=0x1 hr=0x0 raw=0x204736ae990
+DEV CreateFence initial=0 flags=0x1 hr=0x0 raw=0x204736ae800
+DEV CreateFence initial=0 flags=0x1 hr=0x0 raw=0x204736adb80
+DEV CreateFence initial=0 flags=0x1 hr=0x0 raw=0x204736adea0
+
+# Reading: the image creates real fences (we wrap them), signals them via queue 0x10 (hr=0x0),
+# reaches E1K firsttick, then calls fence slot 0xc with this=0xc0007 (a small handle, NOT a Box
+# wrapper). Console fence table ends at slot 10 (fence-slots.txt) -> slot 0xc is OOB. The crash
+# 0xC0000005 reads 0xc0007 in d3d12_xs.dll. Fence-model (handle vs COM) mismatch; next step is
+# cdb on the producer of 0xc0007.
