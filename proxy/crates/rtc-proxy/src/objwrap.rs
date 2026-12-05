@@ -350,6 +350,15 @@ extern "system" fn log_high(slot: u32, kind: u32, regs: *const usize) -> i32 {
             r[0], r[1], r[2], r[3]
         ));
     }
+    // Console-only Write32/64BitValueBottomOfPipeX (0x47/0x48): dump (this, Destination,
+    // Value, Flush) so the written VA/value and the image's dependency can be measured (Phase F).
+    if k == Kind::List && (s == 0x47 || s == 0x48) {
+        crate::devwrap::diag_line(&format!(
+            "0x{:x} BOP this={:#x} dst={:#x} value={:#x} flush={:#x} ret={:#x}",
+            s, r[0], r[1], r[2], r[3],
+            LAST_RET.load(Relaxed)
+        ));
+    }
     if k == Kind::List && (s == LIST_SYNC_TOP || s == LIST_SYNC_BOTTOM) {
         olog!("OBJ {} slot={:#x} off={:#x} console sync marker -> S_OK (no-op)", k.name(), s, s * 8);
         S_OK

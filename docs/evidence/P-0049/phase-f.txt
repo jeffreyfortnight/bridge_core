@@ -1,0 +1,30 @@
+# P-0049 — Phase F: image dependency on 0x47/0x48 (MEASURED 2026-12-05)
+
+## Measurement (substitute.log, args from log_high)
+
+    0x47 BOP this=0x25943efbab0 dst=0x259ca530008 value=0x0 flush=0x0
+    high_slot LIST slot=0x47 off=0x238 -> E_NOTIMPL
+    list SetDescriptorHeaps num=2 unwrapped=2 -> PC28
+    0x48 BOP this=0x25943efbab0 dst=0x25826336698 value=0x0 flush=0x0
+    high_slot LIST slot=0x48 off=0x240 -> E_NOTIMPL
+    -> image asserts (int3, exit 0x80000003)
+
+- 0x47 = Write32BitValueBottomOfPipeX, 0x48 = Write64BitValueBottomOfPipeX (console-only,
+  d3d12_xs.h). Both write value=0 to pool VAs (0x259... = XMem reservation CPU VAs).
+- The image ASSERTS on E_NOTIMPL -> E_NOTIMPL is NOT provably safe (confirms brief concern #1).
+
+## Decision: honest wall, NOT a blind translation
+
+- Hypothesis (brief): 0x47 -> ID3D12GraphicsCommandList2::WriteBufferImmediate (PC slot 66)
+  with D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT. Signature differs (console: VA,value inline;
+  PC: Count, pParams[], pModes[]).
+- BLOCKER: WriteBufferImmediate.Dest must be a valid PC GPU VA. The console dst (0x259ca530008)
+  is a pool CPU VA (XMem reservation), not a PC GPU VA. The console-GPU-VA -> PC-GPU-VA
+  translation for this pool is UNKNOWN. Writing 0 to a wrong GPU VA = silent corruption
+  (AGENTS §1/§6). 64-bit variant has no clean PC analog (WriteBufferImmediate is 32-bit).
+- Therefore: keep honest E_NOTIMPL (no fake success, no silent GPU write). Record as a real
+  wall. Translation requires first solving the pool GPU-VA mapping — a separate investigation.
+
+## Note: 32x 0xE06D7363 (D3D12Core C++ throw) remain but are NON-FATAL (caught; process
+continued to 0x47/0x48). Likely root-signature nested-bits (RTC_ROOT_SIG_DUMP) or another
+caught D3D12Core exception — separate from the fatal AV fixed in P-0048.
