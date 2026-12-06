@@ -1,6 +1,6 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-06 (P-0059). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-06 (P-0060). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
@@ -34,6 +34,7 @@ Thirty walls are closed, one line each in `docs/HISTORY.md`. The M8 marker `E1K 
 | + fence value mirror (P-0057) | NULL write in a `list slot=0x9` descriptor loop | Fix (clean-room, our objwrap idiom): `fence_get_gpu_address` (slot 0xc) returns a per-fence CPU value mirror (stored in `aux`); `fence_get_creation_flags` (0xb) forwards; `fence_signal` (0xa) and `queue_signal` (0x10) update the mirror. MEASURED: the fence `0xc` crash is GONE, the image reaches real texture streaming (3840x2160, 2560x1440 RT). A second fix (texture fallback commits GPU-rendered RT/UAV/DS textures, refuses only CPU-uploaded) cleared the RT-texture assert. The wall is now a `mov dword ptr [0],0` NULL write at `IMG+0x2215c35` on a descriptor-loop thread (0:028) — a different thread from the fence crash (0:042). E1k needs ALL threads past the first tick -> stays open. |
 | + BOP flush fix, completion-driven fence mirror, heap QI (P-0058) | `ApuCreateHeap` returns `E_NOTIMPL`; image aborts at `IMG+0x43ad94e` | Qwen review P0-1/P0-2/P1-2 integrated: BOP flush now uses queue `GetDevice` (PC slot 7), `SetEventOnCompletion(value, event)` order, 32/64-bit widths and an honest timeout; `GetGpuAddressX` is now fed by a `GetCompletedValue` poller (500 us), not by the enqueue; heap QI returns the wrapper for IUnknown/ID3D12Object/DeviceChild/Pageable/DescriptorHeap and `E_NOINTERFACE` otherwise (real IIDs from the local d3d12.h). MEASURED: the `IMG+0x2215c35` NULL write did NOT recur; disasm shows it was a deliberate abort after a NULL callback pointer at `IMG+0x2db96348`. The same thread now stops 18 ms after `E1K firsttick` at the first `ApuCreateHeap(size=0x1c700000, arg2=0x226e00)` call: acphal answers the honest `E_NOTIMPL`, the image tests `eax` with `js` and hits `int3` (docs/evidence/P-0058). The APU heap contract was UNKNOWN then and is measured in P-0059, so no fake S_OK was returned. E1k stays open. |
 | + audio contract (P-0059, evidence only) | same wall, no code change | Local GDKX `apu.h`/`acphal.h`/`mf_x/xapu.h` (MEASURED by extraction from the owner's archive): `ApuCreateHeap(UINT32 cached, UINT32 noncached) -> HRESULT`, one process heap, no out-param; APU_ADDRESS is 32-bit; `ApuAlloc` returns a VA and a physical token; `ApuHeapGetState` exists. The image's `(0x1c700000, 0x226e00)` matches exactly. Disasm of the success path: after the heap, the image calls `AcpHalAllocateShapeContexts` (import slot 0x6794170) and then `XApuConnect` (0x6794140), and aborts on either failure. `XApuConnect` must return `baseData`, an event and a hardware-server handle; commands are decoded by the APU hardware, so a PC translation is a silent-audio subsystem, not one ABI fix. docs/evidence/P-0059. |
+| + RTC_APU audio memory/object bridge (P-0060) | `AcpHal::SubmitCommand` E_NOTIMPL; abort `IMG+0x43ad94e` | DIAG (`RTC_APU=1`, default OFF): real `VirtualAlloc` cached/noncached APU arenas with 32-bit offset tokens; `ApuAlloc` accepts a NULL physical-address out (the image passes one); `AcpHalAllocateShapeContexts` fills the packed 96-byte `SHAPE_CONTEXTS` from the non-cached arena; `AcpHalCreate` returns a real `IAcpHal` object (Connect/Disconnect/PopMessage/GetNumMessages/Release); `XApuConnect` returns real `baseData` sized from `baseDataLength`, an event and a handle. MEASURED: the image now passes the heap, 350 XMA contexts, its 0x222e00 non-cached `ApuAlloc`, `AcpHalCreate` and `Connect(4096,4096)`, then stops at the first ACP command (`SubmitCommand type=2`) because no decode server exists. `XApuConnect` was not reached on this path. E1k stays open. docs/evidence/P-0060. |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -75,8 +76,9 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 ## What is true locally (MEASURED)
 
 - `target.exe` PE32+, base `0x140000000`, export `__XMemAllocationHooks__` at `0x6844380`, 587 imports from 68 DLLs.
-- `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 90/90, `alloc_shim` 61/61,
-  `gfx_extra` 29/29, `cred_x` 28/28, `rtc` 6/6 (`tools/verify.ps1` ALL PASS, 2026-12-06).
+- `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 91/91, `alloc_shim` 62/62,
+  `gfx_extra` 30/30, `apu_x` 32/32, `audio_x` 28/28, `cred_x` 28/28, `rtc` 6/6
+  (`tools/verify.ps1` ALL PASS, 2026-12-06).
 - All 49 dumped compute containers are `XboxBvhBuilder` DXIL (`dxcxbox 2504.2509.11601.10011`, `cs_6_5`);
   48 compile on the host, the 49th kills the NVIDIA compiler with `FAST_FAIL_INVALID_ARG` (P-0032). The
   `RTC_DEV_COMPUTE_PSO_SUBSTITUTE` placeholder is the only way past it: DIAG, OFF, RT-only, gone before E5.
@@ -110,15 +112,13 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. The wall (P-0058/P-0059): audio init is a three-call chain — `ApuCreateHeap` (contract
-   MEASURED from local GDKX `apu.h`: two UINT32 sizes, no out-param), then
-   `AcpHalAllocateShapeContexts` (non-cached APU heap), then `XApuConnect` (returns `baseData`,
-   an event and a hardware-server handle; the APU does the decode/convert). E1k cannot be
-   cleared by answering the heap alone: the next two calls fail the same way. Decide whether
-   a PC-side silent-audio emulation (real VA heap + token APU addresses + an XApu stub that
-   never produces results) is in scope; it changes audio output from "absent" to "absent".
-   Do not answer S_OK until the heap memory and the connect out-params are really produced.
-   E1k exit = the process living ≥2 s past `E1K firsttick` on ALL threads.
+1. The wall (P-0060): the `RTC_APU` bridge carries audio init through `ApuCreateHeap`,
+   `AcpHalAllocateShapeContexts`, `ApuAlloc`, `AcpHalCreate` and `AcpHal::Connect(4096,4096)`.
+   The image then submits its first ACP command (`SubmitCommand type=2`, a message registration)
+   and aborts on our honest `E_NOTIMPL` at `IMG+0x43ad94e`. Decide the null-codec step: answer
+   ACP `SubmitCommand` S_OK without a decoder and see whether the title waits for a message
+   (hang) or continues; a real decode server is a separate phase. Forward `XApuConnect` was not
+   reached on this path. E1k exit = the process living ≥2 s past `E1K firsttick` on ALL threads.
 2. The 32x 0xE06D7363 D3D12Core throws are non-fatal but unexplained — likely root-signature
    nested-bits (RTC_ROOT_SIG_DUMP) or another caught exception; investigate separately (Phase H).
 3. Then E2: present hook, `F` line, p50/p95/p99.
@@ -147,6 +147,16 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
   the old NULL wall is not isolated (HYPOTHESIS).
 - The audio heap contract (`ApuCreateHeap`) is UNKNOWN; the stub returns `E_NOTIMPL` and the image
   aborts. Answering S_OK without a real APU heap is forbidden (P-0007), so the wall is honest.
+- `RTC_APU=1` is a DIAG silent-audio bridge, not audio support: it backs APU memory and the
+  `IAcpHal` object with real allocations, but no decode/convert server exists, so ACP
+  `SubmitCommand` and XApu Enqueue/Dequeue return `E_NOTIMPL` (P-0060). Default OFF keeps the old
+  stub behaviour. `AcpHal::Connect` answers S_OK without backing command/message queues.
+- The APU arenas reserve the requested sizes plus 64 KiB of slack per arena: the measured image
+  asks for 350 XMA contexts (0x5780) plus one 0x222e00 non-cached `ApuAlloc`, which is 0x1780
+  more than its declared `nonCachedSizeInBytes`. A title with a different split is untested.
+- The live write breakpoint on the NULL-callback global `IMG+0x2db96348` did not fire before the
+  first ACP `SubmitCommand`; whether audio init registers that callback later is UNKNOWN
+  (docs/evidence/P-0060/callback-writer.txt). The P-0058 hypothesis is still open.
 - The heap `GetDevice` (slot 7) still returns the raw PC device, not a device wrapper: an image
   that calls console device slots on it can still mismatch the vtable (P-0058, not fixed).
 - The slot-80 frame clock blocks the image's frame thread (sleep-loop up to TimeOutInMs). Wrong

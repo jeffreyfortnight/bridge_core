@@ -9,12 +9,12 @@
 # Override without rebuilding: RTC_PROXY_RET_APU_X_<SYMBOL>=zero|true|arg0|0x<hex>
 default ret=hr_notimpl
 
-AcpHalAllocateShapeContexts
-AcpHalCreate
-AcpHalReleaseShapeContexts
-ApuAlloc
-ApuCreateHeap
-ApuFree
-ApuIsVirtualAddressValid
-ApuMapApuAddress
-ApuMapVirtualAddress
+AcpHalAllocateShapeContexts typed=rtc_typed_acphal_allocate_shape_contexts
+AcpHalCreate typed=rtc_typed_acphal_create
+AcpHalReleaseShapeContexts typed=rtc_typed_acphal_release_shape_contexts
+ApuAlloc typed=rtc_typed_apu_alloc
+ApuCreateHeap typed=rtc_typed_apu_create_heap
+ApuFree typed=rtc_typed_apu_free
+ApuIsVirtualAddressValid typed=rtc_typed_apu_is_virtual_address_valid
+ApuMapApuAddress typed=rtc_typed_apu_map_apu_address
+ApuMapVirtualAddress typed=rtc_typed_apu_map_virtual_address

@@ -1,0 +1,26 @@
+P-0060 run — RTC_APU=1 audio memory/object bridge
+MEASURED 2026-12-06. Launch script: .workbuddy-ai/tmp/run-p0060.ps1 (untracked helper).
+
+Environment: STATUS reproduction stack + RTC_DEV_LIST_TRACE=1 RTC_DIAG_VEH=1 RTC_DIAG_UEF=1
+RTC_D3D12_DEBUG=1 RTC_DEV_ALLOC2_TRACE=1 RTC_ROOT_SIG_DUMP=1 RTC_SLOT85_DIAG=1
+plus RTC_APU=1.
+
+Result: launcher exit 0x80000003, elapsed 13.4 s, dump written
+%LOCALAPPDATA%\rtc\tmp\<p0060>.dmp (not committed).
+
+Typed trace (MEASURED):
+  ApuCreateHeap cached=0x1c710000 noncached=0x236e00 -> S_OK
+      (real VirtualAlloc; the +64 KiB per arena is slack for the title's splits)
+  AcpHalAllocateShapeContexts counts=[0,0,0,0,350,0] arrays=1 noncached_in_use=0x5780 -> S_OK
+  ApuAlloc size=0x222e00 align=2048 flags=0x2 -> va=... token=0x1c725800 pa_out=null S_OK
+  AcpHalCreate -> object=... S_OK
+  AcpHal::Connect numCommands=4096 numMessages=4096 -> S_OK
+  AcpHal::SubmitCommand type=2 id=0xf0f0f0f0 frame=0xffffffff data=... notification=0x0
+      connected=true -> E_NOTIMPL (decode not emulated)
+
+Dump: code 0x80000003 at game_scarlett_master.exe+0x43ad94e (the same abort trampoline as
+P-0058); the last bridge call before it is AcpHal::SubmitCommand.
+
+Verdict: the audio init now runs through the heap, SHAPE_CONTEXTS, ApuAlloc, IAcpHal create
+and ACP Connect; it stops on the first real ACP command because no decode server exists.
+E1k is NOT closed: the process still aborts and does not live 2 s past E1K firsttick.

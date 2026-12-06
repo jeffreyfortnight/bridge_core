@@ -69,6 +69,7 @@ not a success.
 | `RTC_PROXY_TRACE_DIR` | directory for the proxy fail-fast trace, default `%LOCALAPPDATA%\rtc\logs` |
 | `RTC_GFX_DEVICE` | `real` forwards the device wrapper to the PC device |
 | `RTC_FRAMEPACE_X` | frame-pacing translation, DIAG only |
+| `RTC_APU` | `1`/`heap`: DIAG silent-audio memory/object bridge (P-0060): real `VirtualAlloc` APU heaps and tokens, `SHAPE_CONTEXTS`, `IAcpHal` object and real `XApuConnect` buffers. No decode server: ACP `SubmitCommand`/XApu Enqueue/Dequeue stay honest `E_NOTIMPL`. Default OFF |
 | `RTC_DEV_SLOT85_IMPL` | device slot 0x85 translation; returns the real HRESULT |
 | `RTC_SLOT85_DIAG` | slot 0x85 extra diagnostics (heap desc, size fit) |
 | `RTC_D3D12_DEBUG` | enable the PC D3D12 debug layer before device creation; log info-queue messages on a failed placement |

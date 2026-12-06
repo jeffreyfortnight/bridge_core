@@ -529,6 +529,17 @@ pub fn rq5_policy() -> &'static Rq5Policy {
 
 static INIT: Once = Once::new();
 
+/// `RTC_APU=1|heap` turns the DIAG audio memory/object bridge on. Default OFF: every APU
+/// entry point keeps the old honest E_NOTIMPL. One parser for apu_x and audio_x.
+pub fn parse_apu_flag(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim), Some("1") | Some("heap"))
+}
+
+pub fn apu_bridge_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| parse_apu_flag(std::env::var("RTC_APU").ok().as_deref()))
+}
+
 /// Вызывается первой строкой каждого typed-wrapper'а. НИКОГДА не из DllMain (loader lock).
 pub fn ensure_init() -> &'static Policy {
     INIT.call_once(|| {
@@ -557,6 +568,15 @@ pub fn ensure_init() -> &'static Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apu_flag_parses_only_the_two_documented_values() {
+        assert!(parse_apu_flag(Some("1")));
+        assert!(parse_apu_flag(Some(" heap ")));
+        assert!(!parse_apu_flag(Some("0")));
+        assert!(!parse_apu_flag(Some("heap2")));
+        assert!(!parse_apu_flag(None));
+    }
 
     #[test]
     fn defaults_are_honest_and_conservative() {

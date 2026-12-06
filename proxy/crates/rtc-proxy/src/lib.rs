@@ -26,11 +26,23 @@ pub mod generated {
 mod typed_alloc;
 #[cfg(rtc_module = "alloc_shim")]
 mod typed_alloc_xmem;
-#[cfg(any(rtc_module = "alloc_shim", rtc_module = "gfx_x", rtc_module = "gfx_extra"))]
+#[cfg(any(
+    rtc_module = "alloc_shim",
+    rtc_module = "gfx_x",
+    rtc_module = "gfx_extra",
+    rtc_module = "apu_x",
+    rtc_module = "audio_x"
+))]
 mod typed_common;
 #[cfg(rtc_module = "gfx_extra")]
 mod typed_gfx_extra;
-#[cfg(any(rtc_module = "alloc_shim", rtc_module = "gfx_x", rtc_module = "gfx_extra"))]
+#[cfg(any(
+    rtc_module = "alloc_shim",
+    rtc_module = "gfx_x",
+    rtc_module = "gfx_extra",
+    rtc_module = "apu_x",
+    rtc_module = "audio_x"
+))]
 mod diag_veh;
 #[cfg(rtc_module = "gfx_x")]
 mod code_scan;
@@ -62,6 +74,10 @@ mod typed_xmem_phys;
 mod typed_cred;
 #[cfg(rtc_module = "cred_x")]
 mod inflate;
+#[cfg(rtc_module = "apu_x")]
+mod typed_apu;
+#[cfg(rtc_module = "audio_x")]
+mod typed_xapu;
 
 /// NUL-terminated alias, read by rtc_layer.dll.
 const MODULE_C: &str = concat!(env!("RTC_PROXY_MODULE"), "\0");

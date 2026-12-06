@@ -173,6 +173,8 @@ pub fn backtrace_string(_skip: u32, _n: u32) -> String {
 }
 
 #[cfg(windows)]
+// alloc_shim/gfx_x call backtrace_string; the audio modules only install the handler.
+#[allow(unused_imports)]
 pub use win::{backtrace_string, install};
 
 // ---------------------------------------------------------------- Windows

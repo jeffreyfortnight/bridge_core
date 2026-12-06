@@ -1,0 +1,17 @@
+P-0060 callback writer — live data breakpoint attempt
+MEASURED 2026-12-06. Command: .workbuddy-ai/tmp/run-callback.ps1 (untracked) attaches cdb to
+the running target after substitute.log becomes non-empty, with:
+
+    ba w4 game_scarlett_master+0x2db96348 ".echo CALLBACK_WRITER; r; k; q"
+    g
+
+Result: NO CALLBACK_WRITER hit. The target reached its own abort int3 at
+game_scarlett_master+0x43ad94e during audio init (AcpHal::SubmitCommand E_NOTIMPL), and the
+debugger session ended on that breakpoint, not on a write to the callback global.
+
+Meaning (MEASURED negative): the callback at IMG+0x2db96348 is not registered before the
+first ACP SubmitCommand. Whether audio init registers it later is UNKNOWN; a null-codec step
+or a breakpoint installed before process start is required. The P-0058 hypothesis that audio
+init is the registrator is therefore neither confirmed nor refuted yet.
+
+Raw cdb log: .workbuddy-ai/tmp/callback-writer-raw.txt (untracked, contains machine paths).

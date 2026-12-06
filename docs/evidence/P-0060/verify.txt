@@ -1,0 +1,17 @@
+P-0060 verify — MEASURED 2026-12-06
+Command: powershell -NoProfile -File tools/verify.ps1
+
+PASS: rtc build
+PASS: rtc test (6/6)
+PASS: proxy test (alloc_shim) 62/62
+PASS: proxy test (gfx_x) 91/91
+PASS: proxy test (gfx_extra) 30/30
+PASS: proxy test (apu_x) 32/32
+PASS: proxy test (audio_x) 28/28
+PASS: proxy test (cred_x) 28/28
+PASS: proxy build (7 modules)
+PASS: proxy check (0 missing imports in 7 modules)
+ALL PASS
+
+apu_x and audio_x test steps were added to tools/verify.ps1 and .github/workflows/ci.yml, so the
+Arena/SHAPE_CONTEXTS/XApu layout tests are no longer skipped (the gfx_x-without--p trap).

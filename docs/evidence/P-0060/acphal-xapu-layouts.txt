@@ -1,0 +1,58 @@
+P-0060 — measured APU/ACP/XApu layouts (clean-room summary; GDKX headers are NOT committed)
+MEASURED 2026-12-06 by reading the local GDKX 10.0.26100.9661 archive:
+    C:\unreal_project\GDKX\Xbox-DEV-2026-10-Microsoft-GDKX-10.0.26100.9661.zip
+    Files/2026.10-GDKX-ExtractedforBuildSystems.ZIP ->
+    Microsoft GDK/261000/xbox/include/{apu.h, acphal.h, mf_x/xapu.h,
+    shapesrccontext.h, shapeeqcompcontext.h, shapefiltvolcontext.h,
+    shapedmacontext.h, shapexmacontext.h, shapepcmcontext.h}
+
+SHAPE_CONTEXTS (acphal.h, #pragma pack(1)) — 96 bytes:
+    +0   UINT32 numSrcContexts
+    +4   UINT32 numEqCompContexts
+    +8   UINT32 numFiltVolContexts
+    +12  UINT32 numDmaContexts
+    +16  UINT32 numXmaContexts
+    +20  UINT32 numPcmContexts
+    +24  SHAPE_SRC_CONTEXT*     srcContextArray
+    +32  SHAPE_EQCOMP_CONTEXT*  eqCompContextArray
+    +40  SHAPE_FILTVOL_CONTEXT* filtVolContextArray
+    +48  SHAPE_DMA_CONTEXT*     dmaContextArray
+    +56  SHAPE_XMA_CONTEXT*     xmaContextArray
+    +64  SHAPE_PCM_CONTEXT*     pcmContextArray
+    +72  APU_ADDRESS apuSrcContextArray
+    +76  APU_ADDRESS apuEqCompContextArray
+    +80  APU_ADDRESS apuFiltVolContextArray
+    +84  APU_ADDRESS apuDmaContextArray
+    +88  APU_ADDRESS apuXmaContextArray
+    +92  APU_ADDRESS apuPcmContextArray
+
+Element sizes (C_ASSERT in the GDKX headers):
+    SHAPE_SRC_CONTEXT     32
+    SHAPE_EQCOMP_CONTEXT 160
+    SHAPE_FILTVOL_CONTEXT 32
+    SHAPE_DMA_CONTEXT     16
+    SHAPE_XMA_CONTEXT     64
+    SHAPE_PCM_CONTEXT     32
+
+XApuConnect (mf_x/xapu.h):
+    STDAPI XApuConnect(XApuConnectInputParameters* params,
+                       XApuConnectOutputParameters* data,
+                       XApuHandle* handle);
+    XApuConnectInputParameters (6 x 32-bit fields, 24 bytes):
+        +0  XApuProcessType processType
+        +4  uint32_t maxStreamCount
+        +8  uint32_t maxQueuedCommandsPerStream
+        +12 uint32_t baseDataLength
+        +16 uint32_t maxFrameCountPerOutput
+        +20 XApuConnectOptions options
+    XApuConnectOptions::EnableResultReadyEvent = 8.
+    XApuConnectOutputParameters (16 bytes):
+        +0  void* baseData          (16-byte aligned; at least baseDataLength bytes)
+        +8  HANDLE resultReadyEvent (valid only with the option bit)
+    XApuHandle is an opaque struct pointer.
+
+Implementation mapping (proxy):
+    typed_apu.rs: SHAPE_CONTEXTS_BYTES=96, pointer offset 24, token offset 72,
+                  element sizes [32,160,32,16,64,32], context align 64.
+    typed_xapu.rs: input 24 bytes, baseDataLength at +12, options at +20,
+                   output 16 bytes, option bit 8.
