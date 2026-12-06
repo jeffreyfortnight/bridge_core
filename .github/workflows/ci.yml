@@ -2,6 +2,8 @@ name: ci
 
 # Offline workspaces, so CI only has to prove that a clean checkout builds, tests and stays clean.
 # Not verified on a runner from this machine: treat the first green run as the evidence.
+# Compile + unit-test only: no GDKX archive and no target image on the runner, so the Reproduction
+# stack is never exercised here. A green run does not mean the image runs.
 
 on:
   push:

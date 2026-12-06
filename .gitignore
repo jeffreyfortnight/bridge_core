@@ -52,6 +52,9 @@ attic/
 # ---- editors / OS ----
 .idea/
 .vscode/
+.claude/
+*.bak
+*.orig
 *.swp
 .DS_Store
 Thumbs.db
