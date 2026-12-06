@@ -31,6 +31,29 @@ const IID_DESC_HEAP: Guid = Guid {
     d3: 0x4f49,
     d4: [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51],
 };
+/// Base interfaces below ID3D12DescriptorHeap; the wrapper implements them itself, so QI must
+/// return the wrapper and never the raw PC pointer. GUIDs from the local Windows SDK d3d12.h.
+/// ID3D12Object {c4fec28f-7966-4e95-9f94-f431cb56c3b8}
+const IID_D3D12_OBJECT: Guid = Guid {
+    d1: 0xc4fe_c28f,
+    d2: 0x7966,
+    d3: 0x4e95,
+    d4: [0x9f, 0x94, 0xf4, 0x31, 0xcb, 0x56, 0xc3, 0xb8],
+};
+/// ID3D12DeviceChild {905db94b-a00c-4140-9df5-2b64ca9ea357}
+const IID_D3D12_DEVICE_CHILD: Guid = Guid {
+    d1: 0x905d_b94b,
+    d2: 0xa00c,
+    d3: 0x4140,
+    d4: [0x9d, 0xf5, 0x2b, 0x64, 0xca, 0x9e, 0xa3, 0x57],
+};
+/// ID3D12Pageable {63ee58fb-1268-4835-86da-f008ce62f0d6}
+const IID_D3D12_PAGEABLE: Guid = Guid {
+    d1: 0x63ee_58fb,
+    d2: 0x1268,
+    d3: 0x4835,
+    d4: [0x86, 0xda, 0xf0, 0x08, 0xce, 0x62, 0xf0, 0xd6],
+};
 
 #[repr(C)]
 struct HeapWrap {
@@ -74,24 +97,25 @@ unsafe extern "system" fn heap_query_interface(
     }
     *out = null_mut();
     let g = unsafe { *riid };
-    if g == IID_UNKNOWN || g == IID_DESC_HEAP {
+    if g == IID_UNKNOWN
+        || g == IID_DESC_HEAP
+        || g == IID_D3D12_OBJECT
+        || g == IID_D3D12_DEVICE_CHILD
+        || g == IID_D3D12_PAGEABLE
+    {
         unsafe { heap_add_ref(this) };
         *out = this;
         log(&format!("HEAP QueryInterface iid={} -> wrapper", fmt_guid(&g)));
         return S_OK;
     }
-    // Pageable and friends are not wrapped: their methods are non-struct, so the PC
-    // pointer is safe to hand over and the image may pass it back to the device.
-    let w = unsafe { &*(this as *const HeapWrap) };
-    let vt = unsafe { *(w.real as *const *const usize) };
-    let qi: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 =
-        unsafe { core::mem::transmute(*vt) };
-    let hr = unsafe { qi(w.real, riid, out) };
+    // Everything else answers E_NOINTERFACE: forwarding would hand the image a raw PC pointer
+    // whose console vtable slots do not match (P-0058). GetDevice (slot 7) still forwards, and
+    // returning a wrapped device is a separate task.
     log(&format!(
-        "HEAP QueryInterface iid={} -> real hr={:#x} out={:p}",
-        fmt_guid(&g), hr as u32, unsafe { *out }
+        "HEAP QueryInterface iid={} -> E_NOINTERFACE (honest)",
+        fmt_guid(&g)
     ));
-    hr
+    E_NOINTERFACE
 }
 
 unsafe extern "system" fn heap_add_ref(this: *mut c_void) -> u32 {
@@ -220,4 +244,37 @@ pub unsafe fn wrap(real: *mut c_void) -> *mut c_void {
     }));
     log(&format!("HEAP wrap={:p} real={:p} vtbl={:p} pc_slots=11", w, real, vtbl()));
     w as *mut c_void
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qi_answers_the_wrapper_for_base_iids_and_refuses_unknown() {
+        let mut heap = HeapWrap {
+            vtbl: core::ptr::null(),
+            real: core::ptr::null_mut(),
+            refs: AtomicU32::new(1),
+            freed: AtomicU32::new(0),
+            magic: HEAP_MAGIC,
+        };
+        let this = &mut heap as *mut HeapWrap as *mut c_void;
+        let mut out: *mut c_void = core::ptr::null_mut();
+        for iid in [
+            IID_UNKNOWN,
+            IID_DESC_HEAP,
+            IID_D3D12_OBJECT,
+            IID_D3D12_DEVICE_CHILD,
+            IID_D3D12_PAGEABLE,
+        ] {
+            let hr = unsafe { heap_query_interface(this, &iid, &mut out) };
+            assert_eq!(hr, S_OK);
+            assert_eq!(out, this, "base IID must stay on the wrapper");
+        }
+        let unknown = Guid { d1: 1, d2: 2, d3: 3, d4: [4; 8] };
+        let hr = unsafe { heap_query_interface(this, &unknown, &mut out) };
+        assert_eq!(hr, E_NOINTERFACE);
+        assert!(out.is_null(), "unknown IID must not expose the real heap");
+    }
 }

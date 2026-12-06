@@ -1,6 +1,6 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-05 (P-0057). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-06 (P-0058). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
@@ -9,7 +9,7 @@ E1k — the image must live past its first tick. A distinct first-tick marker in
 criterion (see Next); the per-export `PFIRST` line is NOT it — that line already appears in every
 crashing run. `IDENT` and `PATCH` are confirmed.
 Thirty walls are closed, one line each in `docs/HISTORY.md`. The M8 marker `E1K firsttick` now fires
-(P-0055), but the process faults just after it, so **E1k is not closed** (survival is the gap).
+(P-0055), but the process faults 18 ms later, so **E1k is not closed** (survival is the gap).
 
 ## Current wall
 
@@ -32,6 +32,7 @@ Thirty walls are closed, one line each in `docs/HISTORY.md`. The M8 marker `E1K 
 | + queue table + frame clock (P-0055) | 0xC0000005 after the first tick | The P-0054 producer is console queue slot `0x12`: it was forwarded to PC slot 18 `GetDesc`, which wrote `Flags|NodeMask<<32` = `0x100000000` into the caller's saved rbx. Mapped to PC slot 16 `GetTimestampFrequency` (same `(this,u64*)` shape); the gen8 queue table (markers 0x0e/0x0f, Signal/Wait 0x10/0x11, ClockCalibration 0x13, GetDesc 0x1c) is translated per d3d12_xs.h (docs/evidence/P-0055). The image now records command lists, reaches the M8 marker `E1K firsttick` (slot 80 frame clock), then faults `0xC0000005` in its recorder/fence path. The process does not live past the first tick -> E1k stays open. |
 | + fence model (P-0056, corrected P-0057) | 0xC0000005 reading `0xc0007` in `d3d12_xs.dll` | The image creates real fences via device `CreateFence` (slot 36, flags=0x1) which we wrap and Signal through queue `0x10` (hr=0x0). After `E1K firsttick` it calls fence slot `0xc`. RE-READ of GDKX `d3d12_xs.h` (line 18196, `D3D12Fence1_Function_Table`): slot 0xb = `GetCreationFlags`, **slot 0xc = `GetGpuAddressX`** (returns the GPU VA of the fence's value word; the title spins on it — console unified memory). The earlier "slot 0xc is OOB" note was WRONG (read only the base table). The `0xc0007` is the UNWRITTEN out-param: our E_NOTIMPL (0x80004001) is dereferenced as the value address (MEASURED: image `call [rax+0x60]` then `mov rdx,[rdi]`, rdi=0x80004001; docs/evidence/P-0057/fault-disasm.txt). |
 | + fence value mirror (P-0057) | NULL write in a `list slot=0x9` descriptor loop | Fix (clean-room, our objwrap idiom): `fence_get_gpu_address` (slot 0xc) returns a per-fence CPU value mirror (stored in `aux`); `fence_get_creation_flags` (0xb) forwards; `fence_signal` (0xa) and `queue_signal` (0x10) update the mirror. MEASURED: the fence `0xc` crash is GONE, the image reaches real texture streaming (3840x2160, 2560x1440 RT). A second fix (texture fallback commits GPU-rendered RT/UAV/DS textures, refuses only CPU-uploaded) cleared the RT-texture assert. The wall is now a `mov dword ptr [0],0` NULL write at `IMG+0x2215c35` on a descriptor-loop thread (0:028) — a different thread from the fence crash (0:042). E1k needs ALL threads past the first tick -> stays open. |
+| + BOP flush fix, completion-driven fence mirror, heap QI (P-0058) | `ApuCreateHeap` returns `E_NOTIMPL`; image aborts at `IMG+0x43ad94e` | Qwen review P0-1/P0-2/P1-2 integrated: BOP flush now uses queue `GetDevice` (PC slot 7), `SetEventOnCompletion(value, event)` order, 32/64-bit widths and an honest timeout; `GetGpuAddressX` is now fed by a `GetCompletedValue` poller (500 us), not by the enqueue; heap QI returns the wrapper for IUnknown/ID3D12Object/DeviceChild/Pageable/DescriptorHeap and `E_NOINTERFACE` otherwise (real IIDs from the local d3d12.h). MEASURED: the `IMG+0x2215c35` NULL write did NOT recur; disasm shows it was a deliberate abort after a NULL callback pointer at `IMG+0x2db96348`. The same thread now stops 18 ms after `E1K firsttick` at the first `ApuCreateHeap(size=0x1c700000, arg2=0x226e00)` call: acphal answers the honest `E_NOTIMPL`, the image tests `eax` with `js` and hits `int3` (docs/evidence/P-0058). The APU heap contract is UNKNOWN, so no fake S_OK. E1k stays open. |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -73,8 +74,8 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 ## What is true locally (MEASURED)
 
 - `target.exe` PE32+, base `0x140000000`, export `__XMemAllocationHooks__` at `0x6844380`, 587 imports from 68 DLLs.
-- `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 88/88, `alloc_shim` 61/61,
-  `gfx_extra` 29/29, `cred_x` 28/28, `rtc` 6/6 (`tools/verify.ps1` ALL PASS, 2026-12-05).
+- `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 90/90, `alloc_shim` 61/61,
+  `gfx_extra` 29/29, `cred_x` 28/28, `rtc` 6/6 (`tools/verify.ps1` ALL PASS, 2026-12-06).
 - All 49 dumped compute containers are `XboxBvhBuilder` DXIL (`dxcxbox 2504.2509.11601.10011`, `cs_6_5`);
   48 compile on the host, the 49th kills the NVIDIA compiler with `FAST_FAIL_INVALID_ARG` (P-0032). The
   `RTC_DEV_COMPUTE_PSO_SUBSTITUTE` placeholder is the only way past it: DIAG, OFF, RT-only, gone before E5.
@@ -108,10 +109,12 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. The wall (P-0057): a `mov dword ptr [0],0` NULL write at `IMG+0x2215c35` on a descriptor-loop
-   thread (0:028), after the fence and texture fixes cleared the other threads. Find which call in
-   the `list slot=0x9 off=0x48` loop returns/uses a NULL base (descriptor heap or fence value), and
-   why. E1k exit = the process living ≥2 s past `E1K firsttick` on ALL threads, not the marker alone.
+1. The wall (P-0058): `ApuCreateHeap` (acphal, import slot 15) is called for the first time with
+   `size=0x1c700000` / `0x226e00` and our stub returns `E_NOTIMPL`; the image aborts at
+   `IMG+0x43ad94e` 18 ms after `E1K firsttick`. Find the measured acphal contract
+   (`ApuCreateHeap` signature and whether a PC-side APU address space can back it) before
+   answering S_OK: a fake heap would hide the next wall. E1k exit = the process living ≥2 s
+   past `E1K firsttick` on ALL threads, not the marker alone.
 2. The 32x 0xE06D7363 D3D12Core throws are non-fatal but unexplained — likely root-signature
    nested-bits (RTC_ROOT_SIG_DUMP) or another caught exception; investigate separately (Phase H).
 3. Then E2: present hook, `F` line, p50/p95/p99.
@@ -124,9 +127,24 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
   `failures=0`, but a corrupt stream returns `E_FAIL` and the image asserts — there is no fallback.
 - The zlib path allocates a temporary buffer per request (capped at 64 MiB); a burst of large
   requests costs memory.
-- G-alt BOP flush (`objwrap.rs`) does a synchronous fence wait (≤5 s) after `ExecuteCommandLists`
-  when deferred writes exist; a submit-thread cost, irrelevant to the current wall (P-0053) but it
-  must be removed before E2/E3.
+- G-alt BOP flush (`objwrap.rs`) now waits on a real fence after `ExecuteCommandLists` when
+  deferred writes exist and drops the writes honestly on timeout. The run so far reaches the
+  audio wall before any submit drains them, so the fixed path is unit/build verified but not
+  run-exercised (P-0058). A submit-thread cost of up to 5 s remains when it does run; remove
+  before E2/E3.
+- The fence value mirror is now written by a 500 us `GetCompletedValue` poller thread, not by the
+  queue enqueue (P-0058). That is the console bottom-of-pipe semantics, but it adds one polling
+  thread and up to ~0.5 ms latency on a title spin; the real-fence reference is held until process
+  exit (policy, like other wrappers). Remeasure any run that depends on fence timing.
+- `heapwrap` QI now answers the wrapper for IUnknown/ID3D12Object/DeviceChild/Pageable/
+  DescriptorHeap and `E_NOINTERFACE` for every other IID instead of forwarding to the real PC
+  heap. An image that needs a PC-side interface on the heap now sees a failure where it used to
+  get a raw pointer; no such failure appears in the P-0058 run, but its causal role in clearing
+  the old NULL wall is not isolated (HYPOTHESIS).
+- The audio heap contract (`ApuCreateHeap`) is UNKNOWN; the stub returns `E_NOTIMPL` and the image
+  aborts. Answering S_OK without a real APU heap is forbidden (P-0007), so the wall is honest.
+- The heap `GetDevice` (slot 7) still returns the raw PC device, not a device wrapper: an image
+  that calls console device slots on it can still mismatch the vtable (P-0058, not fixed).
 - The slot-80 frame clock blocks the image's frame thread (sleep-loop up to TimeOutInMs). Wrong
   cadence or token semantics can stall or mis-time the loop; the post-first-tick fault (P-0055)
   must be checked for dependence on it. `firsttick.log` showed token=1 on a 1000 ms wait — confirm

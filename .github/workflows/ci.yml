@@ -39,6 +39,18 @@ jobs:
           RTC_PROXY_MODULE: gfx_x
         run: cargo test -p rtc-proxy --release --locked
 
+      - name: proxy — test gfx_extra
+        working-directory: proxy
+        env:
+          RTC_PROXY_MODULE: gfx_extra
+        run: cargo test -p rtc-proxy --release --locked
+
+      - name: proxy — test cred_x
+        working-directory: proxy
+        env:
+          RTC_PROXY_MODULE: cred_x
+        run: cargo test -p rtc-proxy --release --locked
+
       - name: proxy — build the pack
         working-directory: proxy
         run: cargo run --release --locked -p rtc-proxy-build -- build --out ../proxy-out

@@ -16,15 +16,19 @@ unsafe extern "system" {
 
 macro_rules! counters {
     ($($name:ident),* $(,)?) => {
+        // Reserved for E2 frame metrics; nothing reads them until the present hook lands.
+        #[allow(dead_code)]
         pub struct Counters {
             $(pub $name: AtomicU64,)*
         }
 
+        #[allow(dead_code)]
         pub static C: Counters = Counters {
             $($name: AtomicU64::new(0),)*
         };
 
         impl Counters {
+            #[allow(dead_code)]
             pub fn snapshot(&self) -> Vec<(&'static str, u64)> {
                 vec![$((stringify!($name), self.$name.load(Relaxed)),)*]
             }

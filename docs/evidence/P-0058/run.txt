@@ -1,0 +1,28 @@
+P-0058 run — patches A/B/C/D/E integrated
+MEASURED 2026-12-06. Launch script: .workbuddy-ai/tmp/run-p0058.ps1 (untracked helper).
+
+Environment: exactly the STATUS.md reproduction stack, plus
+    RTC_DEV_LIST_TRACE=1 RTC_DIAG_VEH=1 RTC_DIAG_UEF=1 RTC_D3D12_DEBUG=1
+    RTC_DEV_ALLOC2_TRACE=1 RTC_ROOT_SIG_DUMP=1 RTC_SLOT85_DIAG=1
+
+Result:
+    launcher exit 0x80000003, elapsed 15.8 s (includes init and dump writing)
+    dump written: %LOCALAPPDATA%\rtc\tmp\<p0058>.dmp (not committed)
+    image base 0x7ff6269e0000
+
+Timeline (QPC seconds, both from MEASURED log lines):
+    95599.896  PFIRST ApuCreateHeap (first call), and the nearby PT line
+    95599.914  crash-log Game Timestamp -> the abort is ~18 ms after the first tick
+    E1K firsttick line (substitute.log, glued to the preceding BOP line because the
+    marker is written without a leading newline):
+        list Write32BOP dst=0x27bc8f8000c v=0x29a5ee15 init=0x0 -> deferred S_OK
+        ret=0x7ff62b8b46aaE1K firsttick WaitFrameEventX period_us=33333 timeout_ms=0
+        token=1
+
+Verdict: the process does NOT live 2 s past E1K firsttick. E1k stays open.
+
+Patch A note: Write32/64BOP calls are deferred and logged, but this run reaches the
+abort before any queue ExecuteCommandLists drains them; no "BOP flush" line exists in
+the log. Patch A is compile/test verified, NOT run-exercised here.
+Patch B note: the run has fence Signals (queue slot=0x10 hr=0x0) and no fence crash;
+the earlier IMG+0x2215c35 NULL write did not recur.

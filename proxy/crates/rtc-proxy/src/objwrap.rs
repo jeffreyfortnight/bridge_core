@@ -24,7 +24,7 @@ use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr::null_mut;
 use std::sync::{Mutex, Once};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 const MAX_SLOTS: usize = 160;
 const S_OK: i32 = 0;
@@ -459,7 +459,8 @@ unsafe extern "system" fn list_execute_bundle(this: *mut c_void, bundle: *mut c_
 // console bottom-of-pipe writes (0x47/0x48) are DEFERRED and flushed with a CPU write after
 // the queue's ExecuteCommandLists fence completes (fence = GPU done, so the write is truly
 // bottom-of-pipe). Correct for init; the synchronous wait is a known submit-thread cost.
-static PENDING_BOP: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+// (dst, value, is64)
+static PENDING_BOP: Mutex<Vec<(usize, u64, bool)>> = Mutex::new(Vec::new());
 static LAST_BOP_RET: AtomicUsize = AtomicUsize::new(0);
 
 #[unsafe(naked)]
@@ -493,7 +494,7 @@ unsafe extern "system" fn list_write32_bop(_this: *mut c_void, dst: u64, value: 
         return E_NOTIMPL;
     }
     let init = if crate::devwrap::writable(dst as usize, 8) { unsafe { *(dst as *const u64) } } else { 0 };
-    PENDING_BOP.lock().unwrap().push((dst as usize, value as u64));
+    PENDING_BOP.lock().unwrap_or_else(|e| e.into_inner()).push((dst as usize, value as u64, false));
     crate::devwrap::diag_line(&format!(
         "list Write32BOP dst={dst:#x} v={value:#x} init={init:#x} -> deferred S_OK ret={:#x}",
         LAST_BOP_RET.load(Relaxed)));
@@ -506,7 +507,7 @@ unsafe extern "system" fn list_write64_bop(_this: *mut c_void, dst: u64, value: 
         return E_NOTIMPL;
     }
     let init = if crate::devwrap::writable(dst as usize, 8) { unsafe { *(dst as *const u64) } } else { 0 };
-    PENDING_BOP.lock().unwrap().push((dst as usize, value));
+    PENDING_BOP.lock().unwrap_or_else(|e| e.into_inner()).push((dst as usize, value, true));
     crate::devwrap::diag_line(&format!(
         "list Write64BOP dst={dst:#x} v={value:#x} init={init:#x} -> deferred S_OK ret={:#x}",
         LAST_BOP_RET.load(Relaxed)));
@@ -556,9 +557,7 @@ unsafe extern "system" fn queue_signal(this: *mut c_void, fence: *mut c_void, va
     let f: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> i32 =
         core::mem::transmute(*vt.add(14));
     let hr = f(w.real, unwrap(fence), value);
-    // Mirror the signalled value into the fence's CPU word so a title spinning on the
-    // GetGpuAddressX address observes it (the GPU will also write the real fence).
-    set_fence_mirror(fence, value);
+    // The GPU-completion poller owns the mirror: an enqueue is not a completion (P-0058).
     crate::devwrap::diag_line(&format!(
         "queue slot=0x10 Signal fence={fence:p} value={value:#x} -> hr={:#x} (PC slot 14)",
         hr as u32
@@ -626,8 +625,9 @@ unsafe extern "system" fn queue_get_desc(this: *mut c_void, out: *mut u8) {
     f(w.real, out);
 }
 
-/// Console ID3D12Fence1 slot 0xb = `GetCreationFlags`; PC has the same shape (slot 11). The
-/// console fences we create use flags=0x1; report NONE so the title's capability check passes.
+/// Console ID3D12Fence1 slot 0xb = `GetCreationFlags`; PC has the same shape (slot 11).
+/// The real PC value is reported as-is: console fences are created with flags=0x1 and no
+/// capability is spoofed here.
 unsafe extern "system" fn fence_get_creation_flags(this: *mut c_void) -> u32 {
     if this.is_null() {
         return 0;
@@ -641,11 +641,46 @@ unsafe extern "system" fn fence_get_creation_flags(this: *mut c_void) -> u32 {
     f(w.real)
 }
 
+/// Fence mirror poller (P-0058): a queue `Signal` only enqueues GPU work, so the mirror must be
+/// updated from `GetCompletedValue`, not from the enqueue. One thread polls every registered
+/// fence every 500 us; sub-millisecond lag is the cost of a CPU-backed console value word.
+static MIRROR_LOCK: Mutex<()> = Mutex::new(());
+static MIRRORS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new()); // (real fence, mirror word)
+static MIRROR_POLLER: Once = Once::new();
+
+unsafe fn fence_addref(real: *mut c_void) {
+    if real.is_null() {
+        return;
+    }
+    let vt = *(real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void) -> u32 = core::mem::transmute(*vt.add(1));
+    f(real);
+}
+unsafe fn fence_completed(real: *mut c_void) -> u64 {
+    let vt = *(real as *const *const usize);
+    let f: unsafe extern "system" fn(*mut c_void) -> u64 = core::mem::transmute(*vt.add(8));
+    f(real)
+}
+fn mirror_poller() {
+    loop {
+        std::thread::sleep(std::time::Duration::from_micros(500));
+        let snapshot: Vec<(usize, usize)> =
+            MIRRORS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (real, word) in snapshot {
+            if real == 0 || word == 0 {
+                continue;
+            }
+            let value = unsafe { fence_completed(real as *mut c_void) };
+            unsafe { (*(word as *const AtomicU64)).store(value, Relaxed) };
+        }
+    }
+}
+
 /// Console ID3D12Fence1 slot 0xc = `GetGpuAddressX`: returns the GPU virtual address of the
 /// fence's value word. On the console (unified memory) that address is CPU-readable and the
 /// title spins on it (MEASURED: image `call [rax+0x60]` then `mov rdx,[rdi]`). PC fences have
-/// no such word, so we back it with a per-fence CPU mirror (stored in `aux`); the title reads
-/// the mirror and sees the value advance. Clean-room, not a GPL port.
+/// no such word, so we back it with a per-fence CPU mirror (stored in `aux`), updated by the
+/// GPU-completion poller. Clean-room, not a GPL port.
 unsafe extern "system" fn fence_get_gpu_address(this: *mut c_void) -> u64 {
     if this.is_null() {
         return 0;
@@ -654,9 +689,20 @@ unsafe extern "system" fn fence_get_gpu_address(this: *mut c_void) -> u64 {
     if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE {
         return 0;
     }
+    let _guard = MIRROR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if w.aux == 0 {
-        let mirror = Box::into_raw(Box::new(0u64));
+        let mirror = Box::into_raw(Box::new(AtomicU64::new(0)));
         w.aux = mirror as u64;
+        if !w.real.is_null() {
+            fence_addref(w.real); // the poller holds the fence alive for the process lifetime
+            MIRRORS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((w.real as usize, mirror as usize));
+            MIRROR_POLLER.call_once(|| {
+                std::thread::spawn(mirror_poller);
+            });
+        }
     }
     w.aux
 }
@@ -667,12 +713,13 @@ pub unsafe fn set_fence_mirror(this: *mut c_void, value: u64) {
     if this.is_null() {
         return;
     }
+    let _guard = MIRROR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let w = &*(this as *const ObjWrap);
     if w.magic & !MAGIC_KIND_MASK != MAGIC_BASE || w.aux == 0 {
         return;
     }
     if readable(w.aux as usize, 8) {
-        *(w.aux as *mut u64) = value;
+        (*(w.aux as *const AtomicU64)).store(value, Relaxed);
     }
 }
 
@@ -723,15 +770,21 @@ unsafe extern "system" fn queue_execute_command_lists(
         core::mem::transmute(*vt.add(10));
     exec(w.real, count, real_lists.as_ptr(), null_mut());
 
-    // Flush deferred bottom-of-pipe writes after the GPU finished the lists.
-    let pending: Vec<(usize, u64)> = PENDING_BOP.lock().unwrap().drain(..).collect();
+    // Flush deferred bottom-of-pipe writes only after the GPU finished the lists.
+    let pending: Vec<(usize, u64, bool)> = {
+        let mut queue = PENDING_BOP.lock().unwrap_or_else(|e| e.into_inner());
+        queue.drain(..).collect()
+    };
     if pending.is_empty() {
         return;
     }
+    // PC queue GetDevice = slot 7 (slot 0 is QueryInterface; a queue does not implement
+    // ID3D12Device, so the old QueryInterface call always failed and dropped the writes).
     let get_dev: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 =
-        core::mem::transmute(*vt);
+        core::mem::transmute(*vt.add(7));
     let mut dev: *mut c_void = null_mut();
     if get_dev(w.real, &IID_PC_DEVICE, &mut dev) < 0 || dev.is_null() {
+        crate::devwrap::diag_line("BOP flush: GetDevice failed -> pending dropped (honest)");
         return;
     }
     let dvt = *(dev as *const *const usize);
@@ -740,6 +793,7 @@ unsafe extern "system" fn queue_execute_command_lists(
     let mut fence: *mut c_void = null_mut();
     if mk_fence(dev, 0, 0, &IID_PC_FENCE, &mut fence) < 0 || fence.is_null() {
         release(dev);
+        crate::devwrap::diag_line("BOP flush: CreateFence failed -> pending dropped (honest)");
         return;
     }
     let signal: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) =
@@ -747,17 +801,32 @@ unsafe extern "system" fn queue_execute_command_lists(
     signal(w.real, fence, 1);
     let ev = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
     let fvt = *(fence as *const *const usize);
-    let set_ev: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) =
+    // PC SetEventOnCompletion(UINT64 Value, HANDLE hEvent) — value first, event second.
+    let set_ev: unsafe extern "system" fn(*mut c_void, u64, *mut c_void) -> i32 =
         core::mem::transmute(*fvt.add(9));
-    set_ev(fence, ev, 1);
-    WaitForSingleObject(ev, 5000);
-    for (dst, value) in pending {
-        if crate::devwrap::writable(dst, 8) {
-            unsafe { *(dst as *mut u64) = value };
-            crate::devwrap::diag_line(&format!("BOP flush cpu dst={dst:#x} v={value:#x}"));
-        } else {
-            crate::devwrap::diag_line(&format!("BOP flush dst={dst:#x} not writable -> skipped"));
+    let hr = set_ev(fence, 1, ev);
+    let wait = if hr >= 0 && !ev.is_null() {
+        WaitForSingleObject(ev, 5000)
+    } else {
+        0x102 // WAIT_TIMEOUT
+    };
+    if wait == 0 {
+        for (dst, value, is64) in pending {
+            if is64 && crate::devwrap::writable(dst, 8) {
+                unsafe { *(dst as *mut u64) = value };
+                crate::devwrap::diag_line(&format!("BOP flush64 cpu dst={dst:#x} v={value:#x}"));
+            } else if !is64 && crate::devwrap::writable(dst, 4) {
+                unsafe { *(dst as *mut u32) = value as u32 }; // 32-bit write must not clobber the neighbour
+                crate::devwrap::diag_line(&format!("BOP flush32 cpu dst={dst:#x} v={value:#x}"));
+            } else {
+                crate::devwrap::diag_line(&format!("BOP flush dst={dst:#x} not writable -> skipped"));
+            }
         }
+    } else {
+        // Honest: the GPU did not finish within 5 s, so do not pretend the write happened.
+        crate::devwrap::diag_line(&format!(
+            "BOP flush: fence wait={wait:#x} hr={hr:#x} -> NOT flushed (honest)"
+        ));
     }
     release(fence);
     release(dev);

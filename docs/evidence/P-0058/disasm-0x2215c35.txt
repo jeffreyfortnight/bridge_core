@@ -1,0 +1,24 @@
+P-0058 — old wall, caller disassembly of the NULL write at IMG+0x2215c35
+MEASURED 2026-12-06. Source: the new dump from the P-0058 run.
+Command (dump path redacted to %LOCALAPPDATA%):
+
+    cdb -z %LOCALAPPDATA%\rtc\tmp\<p0058>.dmp -c "u game_scarlett_master+0x2215bf0 L28; q"
+
+Result (module base game_scarlett_master):
+
+    game_scarlett_master+0x2215c16 e8655ec302      call    game_scarlett_master+0x4e4ba80
+    game_scarlett_master+0x2215c27 488b051a07fa04  mov     rax,qword ptr [game_scarlett_master+0x2db96348]
+    game_scarlett_master+0x2215c2e 4885c0          test    rax,rax
+    game_scarlett_master+0x2215c31 7402            je      game_scarlett_master+0x2215c35
+    game_scarlett_master+0x2215c33 ffd0            call    rax
+    game_scarlett_master+0x2215c35 c704250000000000000000 mov dword ptr [0],0
+    game_scarlett_master+0x2215c40 cc              int     3
+
+Reading: the image loads a global function pointer from IMG+0x2db96348. If it is NULL
+it jumps into a deliberate abort trampoline (`mov dword ptr [0],0; int3`), which is why
+the P-0057 report saw an absolute NULL write. It is a failed-check abort, not a bad
+pointer handed to the image. That global is not set on this run's path; the run now
+stops earlier, at ApuCreateHeap (see disasm-0x43ad94e.txt), so the producer of the NULL
+callback is not exercised any more. HYPOTHESIS: the audio/streaming init behind
+ApuCreateHeap is what registers this callback; a NULL value there would be the next wall
+after the audio heap is answered.

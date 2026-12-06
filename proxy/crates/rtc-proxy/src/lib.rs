@@ -2,7 +2,16 @@
 //!
 //! Loader-lock safety: there is NO DllMain and no code runs at DLL_PROCESS_ATTACH except the static-CRT
 //! init. Everything (policy parsing, forwarder resolution, layer discovery) is lazy, on first call.
-#![allow(non_snake_case, non_camel_case_types, dead_code)]
+// MBI structs are layout-identical (48 bytes) and the isize/pointer Win32 variants are ABI-equal
+// on x64. The fn-item -> usize casts deliberately build vtables. The long-term fix is one shared
+// win module, not behaviour.
+#![allow(
+    non_snake_case,
+    non_camel_case_types,
+    dead_code,
+    clashing_extern_declarations,
+    function_casts_as_integer
+)]
 
 #[path = "../../../shared/proxy_abi.rs"]
 pub mod abi;

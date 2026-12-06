@@ -1,0 +1,49 @@
+P-0058 — new wall: ApuCreateHeap returns E_NOTIMPL, image aborts (int3)
+MEASURED 2026-12-06, P-0058 run, dump from %LOCALAPPDATA%\rtc\tmp\ (not committed).
+
+Exception record (tools/dmp_exc.py):
+    code     0x80000003          (image crash-handler / int3, not an AV)
+    address  game_scarlett_master.exe+0x43ad94e
+    rax      0x80004001          (E_NOTIMPL returned by the last call)
+    thread   the recorder/init thread whose bottom frame is IMG+0x2215eca
+
+Stack (cdb: .ecxr; k):
+    game_scarlett_master+0x43ad94e
+    game_scarlett_master+0x43a657a
+    game_scarlett_master+0x25a4e47
+    game_scarlett_master+0x25a4c98
+    game_scarlett_master+0x1d857a6
+    game_scarlett_master+0x2425dec
+    game_scarlett_master+0x24269d9
+    game_scarlett_master+0x21b8f3e
+    game_scarlett_master+0x63e78
+    game_scarlett_master+0x4eaa05a
+    game_scarlett_master+0x221c29c
+    game_scarlett_master+0x2215eca
+    kernel32!BaseThreadInitThunk+0x17
+    ntdll!RtlUserThreadStart+0x2c
+
+Disassembly of the failing path (cdb: u game_scarlett_master+0x43ad900 L20):
+    game_scarlett_master+0x43ad924 e827ae1ffe      call    game_scarlett_master+0x25a8750
+    game_scarlett_master+0x43ad929 c1e014          shl     eax,14h
+    game_scarlett_master+0x43ad92c ba006e2200      mov     edx,226E00h
+    game_scarlett_master+0x43ad931 89c1            mov     ecx,eax
+    game_scarlett_master+0x43ad933 e86828b901      call    game_scarlett_master+0x5f401a0
+    game_scarlett_master+0x43ad938 85c0            test    eax,eax
+    game_scarlett_master+0x43ad93a 7812            js      game_scarlett_master+0x43ad94e
+    game_scarlett_master+0x43ad94e cc              int     3
+
+The call target 0x5f401a0 is an import thunk:
+    game_scarlett_master+0x5f401a0 ff25ea3f8500  jmp qword ptr [game_scarlett_master+0x6794190]
+
+Launcher log (MEASURED, rtc-<pid>.log):
+    PATCH module=apu_x symbol=ApuCreateHeap slot_rva=0x6794190 idx=15 orig=... dry=false
+    PFIRST module=apu_x symbol=ApuCreateHeap kind=stub fwd_hits=0 caller_rva=0x43ad938
+           ret=0x80004001 a=0x1c700000,0x226e00,0xffffffff00000000,0xffffffff00000000
+
+Reading: the image asks for an APU heap of 0x1c700000 bytes (455 MiB, second argument
+0x226e00), gets the honest E_NOTIMPL from our acphal stub and aborts in its init path.
+Only two argument registers are set, so this call has no visible out-parameter; the
+actual acphal contract is UNKNOWN and no header for it is in the repository. A fake S_OK
+would claim an APU heap that does not exist and would hide the next wall, so the stub
+stays honest. E1k remains open; the wall moved from the NULL callback above to this call.

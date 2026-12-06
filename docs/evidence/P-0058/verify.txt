@@ -1,0 +1,16 @@
+P-0058 verify — MEASURED 2026-12-06
+Command: powershell -NoProfile -File tools/verify.ps1
+
+PASS: rtc build
+PASS: rtc test (6/6)
+PASS: proxy test (alloc_shim) 61/61
+PASS: proxy test (gfx_x) 90/90
+PASS: proxy test (gfx_extra) 29/29
+PASS: proxy test (cred_x) 28/28
+PASS: proxy build (7 modules)
+PASS: proxy check (0 missing imports in 7 modules)
+ALL PASS
+
+Warnings left after the P-0058 hygiene pass: 5 (unused import, unnecessary unsafe,
+two unused mut, one unused assignment in a test). The 66 clashing-extern /
+function-cast warnings are gone via the documented crate-level allow.
