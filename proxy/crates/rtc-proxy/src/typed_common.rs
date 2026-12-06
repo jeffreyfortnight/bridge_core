@@ -529,15 +529,34 @@ pub fn rq5_policy() -> &'static Rq5Policy {
 
 static INIT: Once = Once::new();
 
-/// `RTC_APU=1|heap` turns the DIAG audio memory/object bridge on. Default OFF: every APU
-/// entry point keeps the old honest E_NOTIMPL. One parser for apu_x and audio_x.
-pub fn parse_apu_flag(value: Option<&str>) -> bool {
-    matches!(value.map(str::trim), Some("1") | Some("heap"))
+/// `RTC_APU=1|heap` turns on the DIAG audio memory/object bridge; `RTC_APU=2|nullcodec|silent`
+/// additionally answers ACP SubmitCommand with a diagnostic sink (NO decode, NO messages).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApuMode {
+    Off,
+    Heap,
+    NullCodec,
+}
+
+pub fn parse_apu_mode(value: Option<&str>) -> ApuMode {
+    match value.map(str::trim) {
+        Some("1") | Some("heap") => ApuMode::Heap,
+        Some("2") | Some("nullcodec") | Some("silent") => ApuMode::NullCodec,
+        _ => ApuMode::Off,
+    }
+}
+
+pub fn apu_mode() -> ApuMode {
+    static M: OnceLock<ApuMode> = OnceLock::new();
+    *M.get_or_init(|| parse_apu_mode(std::env::var("RTC_APU").ok().as_deref()))
 }
 
 pub fn apu_bridge_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_apu_flag(std::env::var("RTC_APU").ok().as_deref()))
+    apu_mode() != ApuMode::Off
+}
+
+pub fn apu_nullcodec() -> bool {
+    apu_mode() == ApuMode::NullCodec
 }
 
 /// Вызывается первой строкой каждого typed-wrapper'а. НИКОГДА не из DllMain (loader lock).
@@ -570,12 +589,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn apu_flag_parses_only_the_two_documented_values() {
-        assert!(parse_apu_flag(Some("1")));
-        assert!(parse_apu_flag(Some(" heap ")));
-        assert!(!parse_apu_flag(Some("0")));
-        assert!(!parse_apu_flag(Some("heap2")));
-        assert!(!parse_apu_flag(None));
+    fn apu_mode_parses_only_the_documented_values() {
+        assert_eq!(parse_apu_mode(Some("1")), ApuMode::Heap);
+        assert_eq!(parse_apu_mode(Some(" heap ")), ApuMode::Heap);
+        assert_eq!(parse_apu_mode(Some("2")), ApuMode::NullCodec);
+        assert_eq!(parse_apu_mode(Some("nullcodec")), ApuMode::NullCodec);
+        assert_eq!(parse_apu_mode(Some("silent")), ApuMode::NullCodec);
+        assert_eq!(parse_apu_mode(Some("0")), ApuMode::Off);
+        assert_eq!(parse_apu_mode(None), ApuMode::Off);
     }
 
     #[test]

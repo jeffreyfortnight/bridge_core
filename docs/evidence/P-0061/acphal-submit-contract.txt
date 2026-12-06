@@ -1,0 +1,24 @@
+P-0061 — ACP SubmitCommand and the null-codec contract
+MEASURED 2026-12-06 from the local GDKX headers (same archive as P-0059/P-0060).
+
+IAcpHal::SubmitCommand (acphal.h, #pragma pack(1) around the interface):
+    STDMETHOD(SubmitCommand)(
+        ACP_COMMAND_TYPE command,    // enum, 32-bit
+        UINT64 commandId,
+        UINT32 audioFrame,
+        _In_opt_ const void* data,
+        _In_opt_ APU_ADDRESS notification) PURE;
+    // notification: APU physical address of a UINT32 set non-zero on completion.
+    // ACP_MESSAGE is: UINT32 type; UINT32 droppedMessageCount; UINT32 usec;
+    // union { AUDIO_FRAME_START, FLOWGRAPH_COMPLETED, SHAPE_COMMAND_BLOCKED,
+    //         COMMAND_COMPLETED, FLOWGRAPH_TERMINATED, ERROR } — 12-byte header + union.
+    // PopMessage(ACP_MESSAGE*) returns bool; GetNumMessages() returns UINT32.
+
+Our bridge signature matches the header exactly: (this, u32 type, u64 id, u32 frame, const void*
+data, u32 notification) -> HRESULT. The first measured call is type=2 (REGISTER_MESSAGE), id=0xf0f0f0f0,
+frame=0xffffffff, notification=0, payload starts with a pointer-like blob.
+
+Heap granularity: apu.h does NOT state a rounding rule. The 64 KiB rounding in typed_apu.rs is a
+HYPOTHESIS derived from the measured overflow (declared 0x226e00 vs in-use 0x228580); the log prints
+"ApuAlloc OVERFLOW" whenever the rounded arena covers an overflow. If the console granularity
+is different, that line exposes it.

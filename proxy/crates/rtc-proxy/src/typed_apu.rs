@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use crate::typed_common::{
-    apu_bridge_enabled, ensure_init, read_bytes_guarded, trace, writable_len, E_INVALIDARG,
-    E_NOTIMPL, E_POINTER, S_OK,
+    apu_bridge_enabled, apu_nullcodec, ensure_init, hex, read_bytes_guarded, trace, writable_len,
+    E_INVALIDARG, E_NOTIMPL, E_POINTER, S_OK,
 };
 
 const E_OUTOFMEMORY: i32 = 0x8007_000E_u32 as i32;
@@ -128,6 +128,7 @@ struct Heap {
     cached: Arena,
     noncached: Arena,
     shape: Option<Vec<(u32, u32)>>,
+    declared_noncached: u32,
 }
 
 static HEAP: Mutex<Option<Heap>> = Mutex::new(None);
@@ -142,6 +143,10 @@ unsafe fn commit(base: usize, off: u32, size: u32) -> bool {
     let end = start.saturating_add(size as usize);
     let cend = (end + PAGE - 1) & !(PAGE - 1);
     !VirtualAlloc(cstart as *mut c_void, cend - cstart, MEM_COMMIT, PAGE_READWRITE).is_null()
+}
+
+fn round64k(v: u32) -> u32 {
+    v.saturating_add(0xFFFF) & !0xFFFF
 }
 
 fn valid_alignment(alignment: u32) -> bool {
@@ -162,10 +167,13 @@ pub unsafe extern "system" fn rtc_typed_apu_create_heap(cached: u32, noncached: 
     if cached == 0 {
         return E_INVALIDARG;
     }
-    // Slack for the title's own alignment/fragmentation: the measured noncached calls
-    // (350 XMA contexts + one 0x222e00 ApuAlloc) exceed the declared size by 0x1780.
-    let cached = cached.saturating_add(0x1_0000);
-    let noncached = noncached.saturating_add(0x1_0000);
+    // HYPOTHESIS: the console APU heap rounds each size to 64 KiB. The measured image asks
+    // 0x226e00 non-cached but allocates 0x228580 (350 XMA contexts + one ApuAlloc), which fits
+    // 0x230000. apu.h does not state the granularity; the overflow line below makes it visible.
+    let req_cached = cached;
+    let req_noncached = noncached;
+    let cached = round64k(cached);
+    let noncached = round64k(noncached);
     let total = GUARD as u64 + cached as u64 + noncached as u64;
     if total > u32::MAX as u64 {
         trace(&format!(
@@ -190,9 +198,10 @@ pub unsafe extern "system" fn rtc_typed_apu_create_heap(cached: u32, noncached: 
         cached: Arena::new(GUARD, cached_end),
         noncached: Arena::new(cached_end, cached_end + noncached),
         shape: None,
+        declared_noncached: req_noncached,
     });
     trace(&format!(
-        "ApuCreateHeap cached={cached:#x} noncached={noncached:#x} -> base={base:p} cached_arena=[{GUARD:#x},{cached_end:#x}) noncached_arena=[{cached_end:#x},{:#x}) S_OK (DIAG silent-audio, real VirtualAlloc)",
+        "ApuCreateHeap req={req_cached:#x}/{req_noncached:#x} rounded={cached:#x}/{noncached:#x} -> base={base:p} cached_arena=[{GUARD:#x},{cached_end:#x}) noncached_arena=[{cached_end:#x},{:#x}) S_OK (DIAG silent-audio, real VirtualAlloc, 64K HYPOTHESIS)",
         cached_end + noncached
     ));
     S_OK
@@ -252,6 +261,13 @@ pub unsafe extern "system" fn rtc_typed_apu_alloc(
     *va_out = va;
     if !pa_out.is_null() {
         *pa_out = off;
+    }
+    if flags == APU_ALLOC_NONCACHED && heap.noncached.bytes_in_use() > heap.declared_noncached {
+        trace(&format!(
+            "ApuAlloc OVERFLOW noncached in_use={:#x} > declared={:#x} (covered by 64K rounding; MEASURE the console granularity)",
+            heap.noncached.bytes_in_use(),
+            heap.declared_noncached
+        ));
     }
     trace(&format!(
         "ApuAlloc size={size:#x} align={alignment} flags={flags:#x} -> va={va:p} token={off:#x} pa_out={} S_OK",
@@ -424,6 +440,18 @@ pub unsafe extern "system" fn rtc_typed_acphal_release_shape_contexts() -> i32 {
     S_OK
 }
 
+struct AcpCommand {
+    typ: u32,
+    id: u64,
+    frame: u32,
+    notification: u32,
+    payload: Vec<u8>,
+}
+
+const ACP_BLACKBOX_CAP: usize = 1024;
+static ACP_BLACKBOX: Mutex<Vec<AcpCommand>> = Mutex::new(Vec::new());
+static ACP_SPIN: AtomicU32 = AtomicU32::new(0);
+
 /// `IAcpHal` from acphal.h is a COM-shaped object with SIX methods after creation:
 /// 0 Connect(numCommands, numMessages), 1 Disconnect, 2 SubmitCommand(type, id, frame, data,
 /// notification), 3 PopMessage(msg) -> bool, 4 GetNumMessages -> u32, 5 Release.
@@ -478,18 +506,58 @@ unsafe extern "system" fn acphal_submit(
     } else {
         unsafe { &*(this as *const AcpHalObj) }.connected.load(Ordering::Relaxed) != 0
     };
+    if apu_nullcodec() && connected {
+        let payload = if data.is_null() {
+            Vec::new()
+        } else {
+            read_bytes_guarded(data as usize, 128)
+        };
+        let mut box_ = ACP_BLACKBOX.lock().unwrap_or_else(|e| e.into_inner());
+        if box_.len() < ACP_BLACKBOX_CAP {
+            box_.push(AcpCommand {
+                typ: command,
+                id: command_id,
+                frame: audio_frame,
+                notification,
+                payload: payload.clone(),
+            });
+        } else {
+            trace(&format!(
+                "AcpHal::SubmitCommand BLACKBOX FULL cap={ACP_BLACKBOX_CAP} type={command} -> S_OK (dropped from log)"
+            ));
+        }
+        drop(box_);
+        ACP_SPIN.store(0, Ordering::Relaxed);
+        trace(&format!(
+            "AcpHal::SubmitCommand type={command} id={command_id:#x} frame={audio_frame:#x} notif={notification:#x} data={} -> S_OK (NULLCODEC DIAG sink, NO decode, NO message)",
+            hex(&payload)
+        ));
+        return S_OK;
+    }
     trace(&format!(
-        "AcpHal::SubmitCommand type={command} id={command_id:#x} frame={audio_frame:#x} data={data:p} notification={notification:#x} connected={connected} -> E_NOTIMPL (decode not emulated)"
+        "AcpHal::SubmitCommand type={command} id={command_id:#x} frame={audio_frame:#x} notif={notification:#x} connected={connected} -> E_NOTIMPL (decode not emulated)"
     ));
     E_NOTIMPL
 }
 
 unsafe extern "system" fn acphal_pop_message(this: *mut c_void, _message: *mut c_void) -> bool {
     let _ = this;
+    let n = ACP_SPIN.fetch_add(1, Ordering::Relaxed) + 1;
+    if matches!(n, 1000 | 10_000 | 100_000 | 1_000_000) {
+        trace(&format!(
+            "AcpHal::PopMessage SPIN count={n} no messages produced -> probable HANG (title waits for a message)"
+        ));
+    }
     false
 }
 
 unsafe extern "system" fn acphal_num_messages(_this: *mut c_void) -> u32 {
+    let n = ACP_SPIN.fetch_add(1, Ordering::Relaxed) + 1;
+    if matches!(n, 1000 | 10_000 | 100_000 | 1_000_000) {
+        trace(&format!(
+            "AcpHal::GetNumMessages SPIN count={n} -> probable HANG"
+        ));
+    }
     0
 }
 
@@ -560,6 +628,14 @@ mod tests {
         assert_eq!(SHAPE_PTR_OFF, 24);
         assert_eq!(SHAPE_TOKEN_OFF, 72);
         assert_eq!(SHAPE_ELEMENT.iter().sum::<u32>(), 336);
+    }
+
+    #[test]
+    fn console_64k_rounding_covers_the_measured_noncached_split() {
+        assert_eq!(round64k(0), 0);
+        assert_eq!(round64k(0x226e00), 0x230000);
+        assert_eq!(round64k(0x228580), 0x230000);
+        assert_eq!(round64k(0x1_0000), 0x1_0000);
     }
 
     #[test]

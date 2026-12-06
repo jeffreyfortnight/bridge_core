@@ -1,0 +1,21 @@
+P-0061 callback writer — data breakpoint installed at child module load
+MEASURED 2026-12-06. Command: .workbuddy-ai/tmp/run-callback-start.ps1 (untracked) runs the
+launcher under cdb with:
+
+    .childdbg 1
+    sxe -c "g" 80000003
+    sxe -c "ba w4 game_scarlett_master+0x2db96348; g" ld:game_scarlett_master
+    g
+
+So the write breakpoint is created when game_scarlett_master is loaded, not by a late attach.
+
+Result: NO write to IMG+0x2db96348 was reported before the run ended. The session then stopped on
+an access violation at IMG+0x57f9a81 (`mov [rax+0xFC4],ecx`, rax=0) on the same 0x2215eca thread;
+that AV is an artifact of auto-continuing the image's own int3 abort (`sxe -c "g" 80000003`), not
+the wall of the normal run (normal run exits 0x80000003 at chad_x XDsp...).
+
+Raw log: .workbuddy-ai/tmp/callback-start-raw.txt (untracked, machine paths).
+
+Meaning: the callback global is still not written before the chad_x audio-init failure, even with
+the breakpoint installed from module load. Whether chad_x or later audio init writes it remains
+UNKNOWN; this experiment does not confirm the P-0058 hypothesis.

@@ -1,0 +1,32 @@
+P-0061 run — RTC_APU=2 (null-codec DIAG)
+MEASURED 2026-12-06. Launch script: .workbuddy-ai/tmp/run-p0061.ps1 (untracked helper).
+
+Environment: P-0060 reproduction stack + RTC_DEV_LIST_TRACE=1 RTC_DIAG_VEH=1 RTC_DIAG_UEF=1
+RTC_D3D12_DEBUG=1, with RTC_APU=2.
+
+Result: launcher exit 0x80000003 (MEASURED direct run, 10.7 s), dump written
+%LOCALAPPDATA%\rtc\tmp\... (not committed). No 30 s hang: the process exited.
+
+Typed trace (MEASURED):
+  ApuCreateHeap req=0x1c700000/0x226e00 rounded=0x1c700000/0x230000 -> S_OK
+  AcpHalAllocateShapeContexts counts=[0,0,0,0,350,0] -> S_OK
+  ApuAlloc OVERFLOW noncached in_use=0x228580 > declared=0x226e00
+      (covered by 64K rounding; MEASURE the console granularity)
+  ApuAlloc size=0x222e00 align=2048 flags=0x2 -> S_OK (pa_out=null)
+  AcpHalCreate -> S_OK (IAcpHal object)
+  AcpHal::Connect numCommands=4096 numMessages=4096 -> S_OK
+  AcpHal::SubmitCommand type=2 id=0xf0f0f0f0 frame=0xffffffff notif=0x0
+      -> S_OK (NULLCODEC DIAG sink, NO decode, NO message)
+  XApuConnect input=01 000000 00010000 02000000 00401000 00000000 01000000
+      -> baseData=... len=0x104000 event=0 (options=1, no result event) S_OK
+
+No SPIN lines (PopMessage/GetNumMessages thresholds not reached): the title did not wait for an
+ACP message in the measured window.
+
+Next wall (MEASURED, rtc log):
+  PFIRST module=chad_x symbol=XDspConnectWithMaximumStreamLimit kind=stub
+      caller_rva=0x5b52633 ret=0x80004001
+  -> the image then aborts at game_scarlett_master.exe+0x43ad94e (dump 37e15a37).
+
+Verdict: null-codec proved the title does NOT wait for an ACP result at this point; audio init
+continues into chad_x (Xbox DSP reverb). E1k is still open: the process aborts, not ≥2 s.
