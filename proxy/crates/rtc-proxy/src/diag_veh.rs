@@ -173,7 +173,7 @@ pub fn backtrace_string(_skip: u32, _n: u32) -> String {
 }
 
 #[cfg(windows)]
-pub use win::{backtrace_string, describe_addr, install};
+pub use win::{backtrace_string, install};
 
 // ---------------------------------------------------------------- Windows
 #[cfg(windows)]

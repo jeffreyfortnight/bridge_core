@@ -1,0 +1,15 @@
+P-0059 verify — MEASURED 2026-12-06
+Command: powershell -NoProfile -File tools/verify.ps1
+
+PASS: rtc build
+PASS: rtc test (6/6)
+PASS: proxy test (alloc_shim) 61/61
+PASS: proxy test (gfx_x) 90/90
+PASS: proxy test (gfx_extra) 29/29
+PASS: proxy test (cred_x) 28/28
+PASS: proxy build (7 modules)
+PASS: proxy check (0 missing imports in 7 modules)
+ALL PASS
+
+Only source change in P-0059: the unused `describe_addr` re-export removed (gfx_x warning
+count 5 -> 4). No runtime behaviour changed; no new run was made for this commit.

@@ -1,6 +1,6 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-06 (P-0058). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-06 (P-0059). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
@@ -32,7 +32,8 @@ Thirty walls are closed, one line each in `docs/HISTORY.md`. The M8 marker `E1K 
 | + queue table + frame clock (P-0055) | 0xC0000005 after the first tick | The P-0054 producer is console queue slot `0x12`: it was forwarded to PC slot 18 `GetDesc`, which wrote `Flags|NodeMask<<32` = `0x100000000` into the caller's saved rbx. Mapped to PC slot 16 `GetTimestampFrequency` (same `(this,u64*)` shape); the gen8 queue table (markers 0x0e/0x0f, Signal/Wait 0x10/0x11, ClockCalibration 0x13, GetDesc 0x1c) is translated per d3d12_xs.h (docs/evidence/P-0055). The image now records command lists, reaches the M8 marker `E1K firsttick` (slot 80 frame clock), then faults `0xC0000005` in its recorder/fence path. The process does not live past the first tick -> E1k stays open. |
 | + fence model (P-0056, corrected P-0057) | 0xC0000005 reading `0xc0007` in `d3d12_xs.dll` | The image creates real fences via device `CreateFence` (slot 36, flags=0x1) which we wrap and Signal through queue `0x10` (hr=0x0). After `E1K firsttick` it calls fence slot `0xc`. RE-READ of GDKX `d3d12_xs.h` (line 18196, `D3D12Fence1_Function_Table`): slot 0xb = `GetCreationFlags`, **slot 0xc = `GetGpuAddressX`** (returns the GPU VA of the fence's value word; the title spins on it — console unified memory). The earlier "slot 0xc is OOB" note was WRONG (read only the base table). The `0xc0007` is the UNWRITTEN out-param: our E_NOTIMPL (0x80004001) is dereferenced as the value address (MEASURED: image `call [rax+0x60]` then `mov rdx,[rdi]`, rdi=0x80004001; docs/evidence/P-0057/fault-disasm.txt). |
 | + fence value mirror (P-0057) | NULL write in a `list slot=0x9` descriptor loop | Fix (clean-room, our objwrap idiom): `fence_get_gpu_address` (slot 0xc) returns a per-fence CPU value mirror (stored in `aux`); `fence_get_creation_flags` (0xb) forwards; `fence_signal` (0xa) and `queue_signal` (0x10) update the mirror. MEASURED: the fence `0xc` crash is GONE, the image reaches real texture streaming (3840x2160, 2560x1440 RT). A second fix (texture fallback commits GPU-rendered RT/UAV/DS textures, refuses only CPU-uploaded) cleared the RT-texture assert. The wall is now a `mov dword ptr [0],0` NULL write at `IMG+0x2215c35` on a descriptor-loop thread (0:028) — a different thread from the fence crash (0:042). E1k needs ALL threads past the first tick -> stays open. |
-| + BOP flush fix, completion-driven fence mirror, heap QI (P-0058) | `ApuCreateHeap` returns `E_NOTIMPL`; image aborts at `IMG+0x43ad94e` | Qwen review P0-1/P0-2/P1-2 integrated: BOP flush now uses queue `GetDevice` (PC slot 7), `SetEventOnCompletion(value, event)` order, 32/64-bit widths and an honest timeout; `GetGpuAddressX` is now fed by a `GetCompletedValue` poller (500 us), not by the enqueue; heap QI returns the wrapper for IUnknown/ID3D12Object/DeviceChild/Pageable/DescriptorHeap and `E_NOINTERFACE` otherwise (real IIDs from the local d3d12.h). MEASURED: the `IMG+0x2215c35` NULL write did NOT recur; disasm shows it was a deliberate abort after a NULL callback pointer at `IMG+0x2db96348`. The same thread now stops 18 ms after `E1K firsttick` at the first `ApuCreateHeap(size=0x1c700000, arg2=0x226e00)` call: acphal answers the honest `E_NOTIMPL`, the image tests `eax` with `js` and hits `int3` (docs/evidence/P-0058). The APU heap contract is UNKNOWN, so no fake S_OK. E1k stays open. |
+| + BOP flush fix, completion-driven fence mirror, heap QI (P-0058) | `ApuCreateHeap` returns `E_NOTIMPL`; image aborts at `IMG+0x43ad94e` | Qwen review P0-1/P0-2/P1-2 integrated: BOP flush now uses queue `GetDevice` (PC slot 7), `SetEventOnCompletion(value, event)` order, 32/64-bit widths and an honest timeout; `GetGpuAddressX` is now fed by a `GetCompletedValue` poller (500 us), not by the enqueue; heap QI returns the wrapper for IUnknown/ID3D12Object/DeviceChild/Pageable/DescriptorHeap and `E_NOINTERFACE` otherwise (real IIDs from the local d3d12.h). MEASURED: the `IMG+0x2215c35` NULL write did NOT recur; disasm shows it was a deliberate abort after a NULL callback pointer at `IMG+0x2db96348`. The same thread now stops 18 ms after `E1K firsttick` at the first `ApuCreateHeap(size=0x1c700000, arg2=0x226e00)` call: acphal answers the honest `E_NOTIMPL`, the image tests `eax` with `js` and hits `int3` (docs/evidence/P-0058). The APU heap contract was UNKNOWN then and is measured in P-0059, so no fake S_OK was returned. E1k stays open. |
+| + audio contract (P-0059, evidence only) | same wall, no code change | Local GDKX `apu.h`/`acphal.h`/`mf_x/xapu.h` (MEASURED by extraction from the owner's archive): `ApuCreateHeap(UINT32 cached, UINT32 noncached) -> HRESULT`, one process heap, no out-param; APU_ADDRESS is 32-bit; `ApuAlloc` returns a VA and a physical token; `ApuHeapGetState` exists. The image's `(0x1c700000, 0x226e00)` matches exactly. Disasm of the success path: after the heap, the image calls `AcpHalAllocateShapeContexts` (import slot 0x6794170) and then `XApuConnect` (0x6794140), and aborts on either failure. `XApuConnect` must return `baseData`, an event and a hardware-server handle; commands are decoded by the APU hardware, so a PC translation is a silent-audio subsystem, not one ABI fix. docs/evidence/P-0059. |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -109,12 +110,15 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. The wall (P-0058): `ApuCreateHeap` (acphal, import slot 15) is called for the first time with
-   `size=0x1c700000` / `0x226e00` and our stub returns `E_NOTIMPL`; the image aborts at
-   `IMG+0x43ad94e` 18 ms after `E1K firsttick`. Find the measured acphal contract
-   (`ApuCreateHeap` signature and whether a PC-side APU address space can back it) before
-   answering S_OK: a fake heap would hide the next wall. E1k exit = the process living ≥2 s
-   past `E1K firsttick` on ALL threads, not the marker alone.
+1. The wall (P-0058/P-0059): audio init is a three-call chain — `ApuCreateHeap` (contract
+   MEASURED from local GDKX `apu.h`: two UINT32 sizes, no out-param), then
+   `AcpHalAllocateShapeContexts` (non-cached APU heap), then `XApuConnect` (returns `baseData`,
+   an event and a hardware-server handle; the APU does the decode/convert). E1k cannot be
+   cleared by answering the heap alone: the next two calls fail the same way. Decide whether
+   a PC-side silent-audio emulation (real VA heap + token APU addresses + an XApu stub that
+   never produces results) is in scope; it changes audio output from "absent" to "absent".
+   Do not answer S_OK until the heap memory and the connect out-params are really produced.
+   E1k exit = the process living ≥2 s past `E1K firsttick` on ALL threads.
 2. The 32x 0xE06D7363 D3D12Core throws are non-fatal but unexplained — likely root-signature
    nested-bits (RTC_ROOT_SIG_DUMP) or another caught exception; investigate separately (Phase H).
 3. Then E2: present hook, `F` line, p50/p95/p99.

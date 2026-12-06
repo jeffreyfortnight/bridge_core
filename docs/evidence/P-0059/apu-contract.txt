@@ -1,0 +1,77 @@
+P-0059 — audio-init contract, measured locally from the GDKX headers
+MEASURED 2026-12-06 on this PC. Nothing was written to the image.
+
+Source archive (present locally, read-only):
+    C:\unreal_project\GDKX\Xbox-DEV-2026-10-Microsoft-GDKX-10.0.26100.9661.zip
+    outer entry: Files/2026.10-GDKX-ExtractedforBuildSystems.ZIP
+    inner path:  Microsoft GDK/261000/xbox/include/apu.h
+                 Microsoft GDK/261000/xbox/include/acphal.h
+                 Microsoft GDK/261000/xbox/include/mf_x/xapu.h
+
+Extraction was `tar -xf` into %TEMP%\opencode\gdkx; the zip was not modified.
+
+1) ApuCreateHeap — exact signature (apu.h):
+    typedef UINT32 APU_ADDRESS;
+    #define FACILITY_APU 0xACA
+    #define APU_E_HEAP_ALREADY_ALLOCATED APUERROR(0x001)
+    #define APU_E_HEAP_NOT_ALLOCATED     APUERROR(0x002)
+    static const UINT32 APU_ALLOC_CACHED    = 0x00000001;
+    static const UINT32 APU_ALLOC_NONCACHED = 0x00000002;
+
+    STDAPI ApuCreateHeap(
+        _In_ UINT32 cachedSizeInBytes,
+        _In_opt_ UINT32 nonCachedSizeInBytes = 0);
+    // S_OK | E_INVALIDARG (size == 0) | E_OUTOFMEMORY | APU_E_HEAP_ALREADY_ALLOCATED
+    // One heap per process, lives until exit. Cached = waves + command/message queues;
+    // non-cached = SHAPE contexts + notifications. If any ACP HAL/APU call comes first,
+    // a default 64 MB cached + ~1 MB non-cached heap is created and this call fails.
+
+Image call MEASURED in the P-0058 run:
+    PFIRST ApuCreateHeap a0=0x1c700000 (455 MiB) a1=0x226e00 (2.25 MiB)
+    -> the two UINT32 arguments match the header exactly; there is NO out-parameter.
+    Returning S_OK would therefore not be a fake out-param, but it would claim an APU
+    heap that must then back ApuAlloc/AcpHal allocations.
+
+2) Rest of the APU family (apu.h), needed if the heap is answered:
+    STDAPI ApuAlloc(void** virtualAddress, APU_ADDRESS* physicalAddress,
+                    UINT32 sizeInBytes, UINT32 alignmentInBytes = 4,
+                    UINT32 flags = APU_ALLOC_CACHED);
+    STDAPI_(void) ApuFree(void* virtualAddress);
+    STDAPI_(APU_ADDRESS) ApuMapVirtualAddress(const void* virtualAddress);
+    STDAPI_(void*) ApuMapApuAddress(APU_ADDRESS apuPhysicalAddress);
+    STDAPI_(bool) ApuIsVirtualAddressValid(const void* virtualAddress,
+                                           UINT32 physicalAlignmentInBytes);
+    STDAPI ApuHeapGetState(ApuHeapState* out, UINT32 flags = APU_ALLOC_CACHED);
+    // ApuHeapState = { bytesFree, bytesAllocated, bytesLost,
+    //                  maximumBlockSizeAvailable, allocationCount }, all UINT32.
+    // APU_ADDRESS is a 32-bit token; virtual and physical are two views of one block.
+
+3) The immediate next calls after ApuCreateHeap, from the P-0058 dump (MEASURED):
+    IMG+0x43ad93c call IMG+0x43aec40   -> thunk IMG+0x5f40160 -> IAT 0x6794170
+        = acphal.dll slot rtc_x_0, the AcpHal* entry (AcpHalAllocateShapeContexts shape:
+          `STDAPI AcpHalAllocateShapeContexts(SHAPE_CONTEXTS* contextArrays)` in acphal.h;
+          it allocates from the non-cached APU heap and can return E_OUTOFMEMORY).
+    IMG+0x43ad945 call IMG+0x43aee50   -> thunk IMG+0x5f40110 -> IAT 0x6794140
+        = xapu.dll XApuConnect.
+    Both results are tested; a failure jumps to the same int3 abort at IMG+0x43ad94e.
+    So clearing ApuCreateHeap alone does not pass this wall: the next two calls are
+    audio and will hit the same honest E_NOTIMPL stubs.
+
+4) XApuConnect contract (mf_x/xapu.h, same archive):
+    STDAPI XApuConnect(XApuConnectInputParameters* params,
+                       XApuConnectOutputParameters* data,
+                       XApuHandle* handle);
+    XApuConnectOutputParameters = { void* baseData; HANDLE resultReadyEvent; };
+    // baseData must be a 16-byte aligned allocation the title uses for input/output;
+    // resultReadyEvent is only required with XApuConnectOptions::EnableResultReadyEvent;
+    // the handle belongs to a hardware server connection and is later used by
+    // XApuEnqueueCommand / XApuDequeueResult / XApuGetResultCount / XApuDisconnect.
+    // Commands are decoded/converted by the APU hardware server, not by the title.
+
+Conclusion (MEASURED contract + disasm, design is HYPOTHESIS):
+    The wall is a three-call audio init (ApuCreateHeap -> AcpHalAllocateShapeContexts ->
+    XApuConnect), followed by a hardware-server command/result protocol. A PC translation
+    can give the heap and the connection real memory (VirtualAlloc + token table, like
+    page_pool/phys_map), but the decode/convert server has no PC counterpart: results would
+    have to be produced by a software stub or never produced. That is a subsystem decision
+    (silent audio), not a one-call ABI fix. No S_OK is returned until it is made.
