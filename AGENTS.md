@@ -34,6 +34,7 @@ verified here), UNKNOWN. Never upgrade REPORTED to MEASURED without running the 
 - `docs/REFERENCES.md` — sources of record and what was taken from each.
 - `docs/evidence/<id>/` — the text logs behind MEASURED claims.
 - `README.md` — the flag table: every control is an env flag, default OFF, listed there.
+- `docs/inbox` and `docs/outbox` are frozen archives: read for provenance, never add new files.
 
 Nothing else is required for a change. No patch files, no ADR files, no journal: `git log` is the history.
 
@@ -62,7 +63,9 @@ pre-authorized. Ask only before writing outside the project root or installing t
 3. Smallest reversible change; keep new paths opt-in and default OFF.
 4. Verify with a command; keep the log under `docs/evidence/<id>/`.
 5. Update STATUS when the wall moves; add one line to HISTORY when a wall closes.
-6. Commit: `P-00xx: <what changed> — measured: <command> -> <artifact>`.
+6. Commit: `P-00xx: <what changed> — measured: <command> -> <artifact>`. One wall = one commit:
+   code + evidence + STATUS/HISTORY together. Unrelated small cleanups batch into one hygiene commit
+   per session; no per-file micro-commits.
 
 Local measurement precedes external advice. Never open an outbox request for something this repo can
 answer by reading its own code, running a test, or reading a public header.
