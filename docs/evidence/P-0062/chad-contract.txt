@@ -1,0 +1,47 @@
+P-0062 — XDSP (chad.dll) contract, measured from the local GDKX header
+MEASURED 2026-12-06. Source: local archive
+C:\unreal_project\GDKX\Xbox-DEV-2026-10-Microsoft-GDKX-10.0.26100.9661.zip
+Files/2026.10-GDKX-ExtractedforBuildSystems.ZIP ->
+Microsoft GDK/261000/xbox/include/mf_x/xdspaudio.h
+(The header is packed with #pragma pack(1); only the clean-room signature/layout summary is kept.)
+
+Functions (exact):
+    STDAPI XDspConnectWithMaximumStreamLimit(
+        float* baseBuffer, uint32_t baseBufferLength,
+        uint32_t aggregateImpulseResponseInSeconds,
+        uint32_t maximumStreamCount, uint32_t maximumChannelCount,
+        XDspClientHandle* handle);
+    STDAPI XDspDisconnect(XDspClientHandle handle);
+    STDAPI XDspActivate(XDspClientHandle clientHandle,
+        XDspActivationParameters* params, XDspStatus** status,
+        XDspStreamHandle* streamHandle);
+    STDAPI XDspDeactivate(XDspStreamHandle handle);
+    STDAPI XDspSubmitCommand(XDspStreamHandle handle, XDspCommand* command,
+        uint32_t* commandSequence);
+
+Packed layouts:
+    XDspActivationParameters (28 bytes packed):
+        +0  XDspProcessType type (0=None,1=Convolution,2=ForwardFFT,3=InverseFFT)
+        +4  XDspActivationOptions options
+        +8  uint32_t blockFrameCount     (512/1024 convolution; +2048 FFT)
+        +12 uint32_t channelCount        (1..2 convolution; 1 FFT)
+        +16 uint32_t impulseResponseLengthInFloats
+        +20 float* impulseResponse
+    XDspCommand (32 bytes packed):
+        +0 float beginScale; +4 float endScale;
+        +8 float* inputBlockBuffer; +16 float* outputBlockBuffer;
+        +24 float* blockBufferMultiplier
+    XDspStatus (16 bytes): lastSubmittedCommandSequence, lastProcessedCommandSequence,
+        firstFailedCommandSequence, HRESULT result.
+    Errors: FACILITY_XDSP = 0xAC8; e.g. XDSP_E_NO_DEVICE_RESOURCES = 0x8AC810A2,
+        XDSP_E_NOT_ALL_HANDLES_DEACTIVATED = 0x8AC810A4.
+
+Image call site (MEASURED from the P-0062 dump, IMG+0x5b5262e):
+    rcx = [this+0x490] (baseBuffer), edx = [this+0x498] (length),
+    r8d = caller's ir_seconds, r9d = 0x80 (maximumStreamCount),
+    [rsp+20] = 1 (maximumChannelCount), [rsp+28] = &[this+0x488] (handle out).
+    The caller tests EAX with `sete al`, i.e. it wants a boolean success.
+Our typed_chad.rs uses exactly this 6-argument shape; under RTC_APU=1|2 it returns a real handle.
+
+After Connect succeeds (MEASURED), the run stops later at IMG+0x1d52fa1 (a worker/job assert on
+the same audio thread), before XDspActivate is ever called. No DSP command was submitted yet.

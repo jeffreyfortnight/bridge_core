@@ -528,6 +528,19 @@ unsafe extern "system" fn acphal_submit(
         }
         drop(box_);
         ACP_SPIN.store(0, Ordering::Relaxed);
+        if notification != 0 {
+            let va = rtc_typed_apu_map_apu_address(notification);
+            if !va.is_null() && writable_len(va as usize, 4) >= 4 {
+                core::ptr::write_unaligned(va as *mut u32, 1);
+                trace(&format!(
+                    "AcpHal::SubmitCommand notif={notification:#x} -> completion word set (DIAG dry)"
+                ));
+            } else {
+                trace(&format!(
+                    "AcpHal::SubmitCommand notif={notification:#x} -> NOT an owned APU token (completion not written)"
+                ));
+            }
+        }
         trace(&format!(
             "AcpHal::SubmitCommand type={command} id={command_id:#x} frame={audio_frame:#x} notif={notification:#x} data={} -> S_OK (NULLCODEC DIAG sink, NO decode, NO message)",
             hex(&payload)

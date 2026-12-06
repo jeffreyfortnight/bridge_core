@@ -6,8 +6,8 @@
 # because a fake S_OK propagates silently while a wrong BOOL shows up on the first traced call.
 # Override without rebuilding: RTC_PROXY_RET_CHAD_X_<SYMBOL>=zero|true|arg0|0x<hex>
 default ret=hr_notimpl
-XDspActivate
-XDspConnectWithMaximumStreamLimit
-XDspDeactivate
-XDspDisconnect
-XDspSubmitCommand
+XDspActivate typed=rtc_typed_xdsp_activate
+XDspConnectWithMaximumStreamLimit typed=rtc_typed_xdsp_connect_max_streams
+XDspDeactivate typed=rtc_typed_xdsp_deactivate
+XDspDisconnect typed=rtc_typed_xdsp_disconnect
+XDspSubmitCommand typed=rtc_typed_xdsp_submit_command

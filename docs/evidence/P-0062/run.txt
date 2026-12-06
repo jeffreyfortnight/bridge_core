@@ -1,0 +1,21 @@
+P-0062 run — RTC_APU=2 with the chad dry-bridge
+MEASURED 2026-12-06. Launch script: .workbuddy-ai/tmp/run-p0061.ps1 (same stack, RTC_APU=2).
+
+Result: launcher exit 0x80000003, elapsed 13.8 s, dump %LOCALAPPDATA%\rtc\tmp\... (not committed).
+
+Trace (MEASURED):
+  AcpHal::SubmitCommand type=2 -> S_OK (NULLCODEC DIAG sink)
+  XApuConnect input=01 000000 00010000 02000000 00401000 00000000 01000000
+      -> baseData len=0x104000, options=1, event=0 S_OK
+  XDspConnectWithMaximumStreamLimit base=0x... len=0x60000 ir=30 max=128 ch=1
+      -> handle=0x... S_OK (DIAG dry-DSP)
+  (no XDspActivate / XDspSubmitCommand trace: the title does not reach them)
+
+New stop (MEASURED, dump):
+  code 0x80000003 at game_scarlett_master.exe+0x1d52fa1
+  stack: IMG+0x1d52fa1 <- IMG+0x5b1b738 <- IMG+0x5b1b4fe <- ... <- IMG+0x2215eca
+  The abort is in a worker/job assert after two audio objects are built; rax=0x7694.
+  XDspConnect is not the failing call (it returned S_OK and its handle was accepted).
+
+Verdict: the chad connection no longer blocks audio init; the wall moved deeper into the
+audio worker/job setup. E1k is still open (process aborts; no ≥2 s survival).

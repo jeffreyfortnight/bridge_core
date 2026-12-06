@@ -1,6 +1,6 @@
 # STATUS — bridge_core
 
-Updated: 2026-12-06 (P-0061). This file wins over every other document. One line per closed wall lives in
+Updated: 2026-12-06 (P-0062). This file wins over every other document. One line per closed wall lives in
 `docs/HISTORY.md`; the code history is `git log`.
 
 ## Phase
@@ -36,6 +36,7 @@ Thirty walls are closed, one line each in `docs/HISTORY.md`. The M8 marker `E1K 
 | + audio contract (P-0059, evidence only) | same wall, no code change | Local GDKX `apu.h`/`acphal.h`/`mf_x/xapu.h` (MEASURED by extraction from the owner's archive): `ApuCreateHeap(UINT32 cached, UINT32 noncached) -> HRESULT`, one process heap, no out-param; APU_ADDRESS is 32-bit; `ApuAlloc` returns a VA and a physical token; `ApuHeapGetState` exists. The image's `(0x1c700000, 0x226e00)` matches exactly. Disasm of the success path: after the heap, the image calls `AcpHalAllocateShapeContexts` (import slot 0x6794170) and then `XApuConnect` (0x6794140), and aborts on either failure. `XApuConnect` must return `baseData`, an event and a hardware-server handle; commands are decoded by the APU hardware, so a PC translation is a silent-audio subsystem, not one ABI fix. docs/evidence/P-0059. |
 | + RTC_APU audio memory/object bridge (P-0060) | `AcpHal::SubmitCommand` E_NOTIMPL; abort `IMG+0x43ad94e` | DIAG (`RTC_APU=1`, default OFF): real `VirtualAlloc` cached/noncached APU arenas with 32-bit offset tokens; `ApuAlloc` accepts a NULL physical-address out (the image passes one); `AcpHalAllocateShapeContexts` fills the packed 96-byte `SHAPE_CONTEXTS` from the non-cached arena; `AcpHalCreate` returns a real `IAcpHal` object (Connect/Disconnect/PopMessage/GetNumMessages/Release); `XApuConnect` returns real `baseData` sized from `baseDataLength`, an event and a handle. MEASURED: the image now passes the heap, 350 XMA contexts, its 0x222e00 non-cached `ApuAlloc`, `AcpHalCreate` and `Connect(4096,4096)`, then stops at the first ACP command (`SubmitCommand type=2`) because no decode server exists. `XApuConnect` was not reached on this path. E1k stays open. docs/evidence/P-0060. |
 | + null-codec DIAG + 64K heap rounding (P-0061) | `chad_x XDspConnectWithMaximumStreamLimit` E_NOTIMPL; abort `IMG+0x43ad94e` | `RTC_APU=2` answers ACP `SubmitCommand` with S_OK and a bounded black box (no decode, no messages); PopMessage/GetNumMessages count calls and log a SPIN line at 1k/10k/100k/1M, so a wait is visible. MEASURED: no SPIN; the title does not wait for an ACP message in the window. It proceeds to `XApuConnect` (baseData 0x104000, options=1, no event) and then to `chad_x!XDspConnectWithMaximumStreamLimit`, where the honest E_NOTIMPL aborts the process. Heap sizes now round to 64 KiB (HYPOTHESIS, `apu.h` states no rule) and a loud `ApuAlloc OVERFLOW` line reports in_use=0x228580 > declared=0x226e00. E1k stays open. docs/evidence/P-0061. |
+| + chad_x dry-DSP bridge (P-0062) | worker/job assert `IMG+0x1d52fa1` after `XDspConnect` S_OK | GDKX `mf_x/xdspaudio.h` measured (packed): `XDspConnectWithMaximumStreamLimit(base, len, ir_seconds, max_streams, max_channels, handle*)`, `XDspActivate(client, params, status**, stream*)`, `XDspSubmitCommand(stream, command, u32*)`; activation params 28 bytes, command 32 bytes, status 16. `RTC_APU=1|2` returns a real client/stream object and status block; `RTC_APU=2` SubmitCommand is a dry sink (zero output, sequences advanced, no reverb). MEASURED: the image's `XDspConnect(base=0x…, len=0x60000, ir=30, max=128, ch=1)` now returns S_OK, and the run stops later in an audio worker/job assert at `IMG+0x1d52fa1` before `XDspActivate` is called. larp is GPL and is not used as code; only GDKX + local disasm. E1k stays open. docs/evidence/P-0062. |
 
 What the image does before the stop, all MEASURED: allocates 99776 pages, reserves 6.1 GiB
 `MAPPABLE`, maps every page into it (`ret=1`), creates one CBV, creates root signature #19, builds a
@@ -78,7 +79,7 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 - `target.exe` PE32+, base `0x140000000`, export `__XMemAllocationHooks__` at `0x6844380`, 587 imports from 68 DLLs.
 - `check --exe`: 0 missing imports in 7 modules. Tests: `gfx_x` 91/91, `alloc_shim` 62/62,
-  `gfx_extra` 30/30, `apu_x` 33/33, `audio_x` 28/28, `cred_x` 28/28, `rtc` 6/6
+  `gfx_extra` 30/30, `apu_x` 33/33, `audio_x` 28/28, `chad_x` 28/28, `cred_x` 28/28, `rtc` 6/6
   (`tools/verify.ps1` ALL PASS, 2026-12-06).
 - All 49 dumped compute containers are `XboxBvhBuilder` DXIL (`dxcxbox 2504.2509.11601.10011`, `cs_6_5`);
   48 compile on the host, the 49th kills the NVIDIA compiler with `FAST_FAIL_INVALID_ARG` (P-0032). The
@@ -113,14 +114,12 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 
 ## Next
 
-1. The wall (P-0061): with `RTC_APU=2` the ACP null-codec and `XApuConnect` pass and the title
-   calls `chad_x!XDspConnectWithMaximumStreamLimit` (`base=0x…, len=0x60000, ir_seconds=0x1e,
-   max_streams=0x80`), which the stub refuses; the image aborts at `IMG+0x43ad94e`. The larp
-   project (GPL, behavioural reference only, see REFERENCES) implements this DSP connection and
-   reverb in `crates/larp-hle/src/modules/dsp.rs`; read it for the contract, do not copy code.
-   Next: measure the GDKX `chad` header if the archive has one (or the larp-observed signatures),
-   then decide whether a dry/silent DSP bridge is acceptable for E1k. E1k exit = the process
-   living ≥2 s past `E1K firsttick` on ALL threads.
+1. The wall (P-0062): `XDspConnectWithMaximumStreamLimit` now answers S_OK with a real handle;
+   the image then aborts at `IMG+0x1d52fa1` in a audio worker/job assert (`IMG+0x5b1b738` ->
+   `IMG+0x1d52ec0`), before `XDspActivate`. Characterise that assert (register `rax=0x7694`,
+   two 0x40-byte audio objects built at `IMG+0x5b1b6fe`) and decide whether it is a job-pool
+   limit or an audio object contract. No DSP command has been submitted yet, so the dry sink is
+   unexercised. E1k exit = the process living ≥2 s past `E1K firsttick` on ALL threads.
 2. The 32x 0xE06D7363 D3D12Core throws are non-fatal but unexplained — likely root-signature
    nested-bits (RTC_ROOT_SIG_DUMP) or another caught exception; investigate separately (Phase H).
 3. Then E2: present hook, `F` line, p50/p95/p99.
@@ -150,16 +149,17 @@ the interesting one) and `%TEMP%/rtc-typed-<pid>.log`.
 - The audio heap contract (`ApuCreateHeap`) is UNKNOWN; the stub returns `E_NOTIMPL` and the image
   aborts. Answering S_OK without a real APU heap is forbidden (P-0007), so the wall is honest.
 - `RTC_APU=1|2` is a DIAG silent-audio bridge, not audio support. `1` backs APU memory and the
-  `IAcpHal` object with real allocations; ACP `SubmitCommand` and XApu Enqueue/Dequeue stay
-  `E_NOTIMPL`. `2` adds the null-codec sink: `SubmitCommand` returns S_OK and stores up to 1024
-  commands in a black box, but no message is ever produced and no audio is decoded. Default OFF.
-  `AcpHal::Connect` answers S_OK without backing command/message queues.
+  `IAcpHal`/`XDspClient` objects with real allocations; `2` adds the null-codec sink and the dry
+  DSP sink. No audio is decoded, no reverb is computed, no ACP message is produced. Default OFF.
+  `XDspActivate`/`XDspSubmitCommand` are built from the GDKX header (`mf_x/xdspaudio.h`), not from
+  GPL code; larp/VIctory/XCL stay UNTRUSTED behavioural references only.
 - Heap sizes round up to 64 KiB: the measured image asks for 0x226e00 non-cached but allocates
   0x228580 (350 XMA contexts + one ApuAlloc). `apu.h` states no granularity, so the rounding is a
   HYPOTHESIS; the `ApuAlloc OVERFLOW` trace line exposes the real difference on every run.
-- The live write breakpoint on the NULL-callback global `IMG+0x2db96348` did not fire even when
-  installed at child module load; it is not written before the `chad_x` audio-init failure. Whether
-  chad/later audio init registers it is UNKNOWN (docs/evidence/P-0061/callback-writer-start.txt).
+- The live write breakpoint on the NULL-callback global `IMG+0x2db96348` did not fire even with
+  the breakpoint installed at child module load; it is not written before the `IMG+0x1d52fa1`
+  audio-worker stop. Whether later audio init registers it is UNKNOWN
+  (docs/evidence/P-0062/callback-writer.txt).
 - The heap `GetDevice` (slot 7) still returns the raw PC device, not a device wrapper: an image
   that calls console device slots on it can still mismatch the vtable (P-0058, not fixed).
 - The slot-80 frame clock blocks the image's frame thread (sleep-loop up to TimeOutInMs). Wrong

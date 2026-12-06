@@ -1,0 +1,17 @@
+P-0062 callback writer — from-start write breakpoint, second attempt
+MEASURED 2026-12-06. Command: .workbuddy-ai/tmp/run-callback-start.ps1 with cdb:
+    .childdbg 1
+    sxe -c "g" 80000003
+    sxe -c "ba w4 game_scarlett_master+0x2db96348; g" ld:game_scarlett_master
+    g; k; q
+
+The breakpoint is created at child module load. Result: still NO write to IMG+0x2db96348.
+The debugger stopped on a first-chance access violation at IMG+0x465a75 (`mov dl,[rcx+14h]`,
+rcx=0x205d167f000) on the same 0x2215eca audio thread. That AV is a debugger-visible first-chance
+event; the normal run's wall is the later int3 at IMG+0x1d52fa1. No callback write was observed
+before either stop.
+
+Raw log: .workbuddy-ai/tmp/callback-start-raw.txt (untracked, machine paths).
+
+Meaning: the NULL-callback global is still not written during audio init up to the chad/worker
+wall. The P-0058 hypothesis remains UNKNOWN, not confirmed.

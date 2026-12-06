@@ -34,6 +34,8 @@ $env:RTC_PROXY_MODULE = 'apu_x'
 Step 'proxy test (apu_x)' { cargo test -p rtc-proxy --release --locked }
 $env:RTC_PROXY_MODULE = 'audio_x'
 Step 'proxy test (audio_x)' { cargo test -p rtc-proxy --release --locked }
+$env:RTC_PROXY_MODULE = 'chad_x'
+Step 'proxy test (chad_x)' { cargo test -p rtc-proxy --release --locked }
 $env:RTC_PROXY_MODULE = 'cred_x'
 Step 'proxy test (cred_x)' { cargo test -p rtc-proxy --release --locked }
 Remove-Item Env:RTC_PROXY_MODULE

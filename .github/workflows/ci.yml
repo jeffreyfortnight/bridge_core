@@ -57,6 +57,12 @@ jobs:
           RTC_PROXY_MODULE: audio_x
         run: cargo test -p rtc-proxy --release --locked
 
+      - name: proxy — test chad_x
+        working-directory: proxy
+        env:
+          RTC_PROXY_MODULE: chad_x
+        run: cargo test -p rtc-proxy --release --locked
+
       - name: proxy — test cred_x
         working-directory: proxy
         env:

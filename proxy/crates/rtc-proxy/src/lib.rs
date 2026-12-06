@@ -31,7 +31,8 @@ mod typed_alloc_xmem;
     rtc_module = "gfx_x",
     rtc_module = "gfx_extra",
     rtc_module = "apu_x",
-    rtc_module = "audio_x"
+    rtc_module = "audio_x",
+    rtc_module = "chad_x"
 ))]
 mod typed_common;
 #[cfg(rtc_module = "gfx_extra")]
@@ -41,7 +42,8 @@ mod typed_gfx_extra;
     rtc_module = "gfx_x",
     rtc_module = "gfx_extra",
     rtc_module = "apu_x",
-    rtc_module = "audio_x"
+    rtc_module = "audio_x",
+    rtc_module = "chad_x"
 ))]
 mod diag_veh;
 #[cfg(rtc_module = "gfx_x")]
@@ -78,6 +80,8 @@ mod inflate;
 mod typed_apu;
 #[cfg(rtc_module = "audio_x")]
 mod typed_xapu;
+#[cfg(rtc_module = "chad_x")]
+mod typed_chad;
 
 /// NUL-terminated alias, read by rtc_layer.dll.
 const MODULE_C: &str = concat!(env!("RTC_PROXY_MODULE"), "\0");
