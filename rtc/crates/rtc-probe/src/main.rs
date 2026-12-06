@@ -228,20 +228,7 @@ unsafe fn run(a: &Args) {
         std::process::exit(1);
     }
 
-    // SEC_COMMIT section of the requested size.
     let bytes = a.heap_mb * 1024 * 1024;
-    let section = CreateFileMappingW(
-        INVALID_HANDLE_VALUE,
-        std::ptr::null(),
-        PAGE_READWRITE,
-        (bytes >> 32) as u32,
-        bytes as u32,
-        std::ptr::null(),
-    );
-    println!("CreateFileMappingW {} MiB section={:p}", a.heap_mb, section);
-    if section.is_null() {
-        std::process::exit(1);
-    }
 
     let vt = *(device as *const *const usize);
 
